@@ -7,6 +7,8 @@ import {
 	DishImage,
 	IngredientIconView,
 	PokemonIconView,
+	SUBSKILL_RARITY_STYLE,
+	SubSkillBadge,
 	dishImageUrl,
 	serebiiIconUrl,
 } from "./icons";
@@ -109,5 +111,43 @@ describe("DishImage", () => {
 		expect(img).not.toBeNull();
 		fireEvent.error(img as HTMLImageElement);
 		expect(container.querySelector("img")).toBeNull();
+	});
+});
+
+describe("SubSkillBadge", () => {
+	test("金サブスキルは略称と金色で表示され、正式名が title に残る", () => {
+		render(<SubSkillBadge name="Helping Bonus" />);
+		const badge = screen.getByText("おてボ");
+		expect(badge.getAttribute("data-rarity")).toBe("gold");
+		expect(badge.getAttribute("title")).toBe("おてつだいボーナス");
+		expect(badge.getAttribute("aria-label")).toBe("おてつだいボーナス");
+	});
+
+	test("青・白サブスキルも略称とレアリティが付く", () => {
+		const { rerender } = render(<SubSkillBadge name="Skill Trigger M" />);
+		expect(screen.getByText("スキ確M").getAttribute("data-rarity")).toBe(
+			"blue",
+		);
+		rerender(<SubSkillBadge name="Skill Trigger S" />);
+		expect(screen.getByText("スキ確S").getAttribute("data-rarity")).toBe(
+			"white",
+		);
+		rerender(<SubSkillBadge name="Inventory Up L" />);
+		expect(screen.getByText("所持L").getAttribute("data-rarity")).toBe(
+			"blue",
+		);
+	});
+
+	test("未知のサブスキルは何も表示しない", () => {
+		const { container } = render(
+			<SubSkillBadge name="存在しないサブスキル" />,
+		);
+		expect(container.innerHTML).toBe("");
+	});
+
+	test("レアリティ色は上流の配色と同じ", () => {
+		expect(SUBSKILL_RARITY_STYLE.gold.background).toBe("#fbe778");
+		expect(SUBSKILL_RARITY_STYLE.blue.background).toBe("#d3e9f7");
+		expect(SUBSKILL_RARITY_STYLE.white.background).toBe("#f3f3f3");
 	});
 });

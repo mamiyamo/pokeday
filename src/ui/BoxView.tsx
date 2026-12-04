@@ -45,21 +45,55 @@ import {
 	pokemonNameList,
 	subSkillLabel,
 } from "../data/names";
-import { IngredientIconView, PokemonIconView } from "./icons";
+import { IngredientIconView, PokemonIconView, SubSkillBadge } from "./icons";
 
 const SUBSKILL_OPTIONS = ["", ...SubSkill.allSubSkills.map((s) => s.name)];
 const NATURE_OPTIONS = Nature.allNatures.map((n) => n.name);
 
-function formatSubSkills(entry: BoxEntry): string {
+/** ボックス項目のサブスキルを「Lv10 バッジ」の並びで表示する。 */
+function SubSkillBadges({ entry }: { entry: BoxEntry }): React.JSX.Element {
 	const props = entry.item.iv.subSkills.toProps();
-	const parts: string[] = [];
+	const items: React.JSX.Element[] = [];
 	for (const level of SUBSKILL_SLOT_LEVELS) {
 		const skill = props[`lv${level}`];
 		if (skill !== null) {
-			parts.push(`Lv${level} ${subSkillLabel(skill.name)}`);
+			items.push(
+				<Box
+					key={level}
+					component="span"
+					sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}
+				>
+					<Typography
+						component="span"
+						variant="caption"
+						color="text.secondary"
+					>
+						Lv{level}
+					</Typography>
+					<SubSkillBadge name={skill.name} />
+				</Box>,
+			);
 		}
 	}
-	return parts.length === 0 ? "—" : parts.join(" / ");
+	if (items.length === 0) {
+		return (
+			<Typography component="span" variant="body2" color="text.secondary">
+				—
+			</Typography>
+		);
+	}
+	return (
+		<Box
+			sx={{
+				display: "flex",
+				flexWrap: "wrap",
+				gap: 0.75,
+				alignItems: "center",
+			}}
+		>
+			{items}
+		</Box>
+	);
 }
 
 function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
@@ -193,6 +227,14 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 					<Select
 						label={`サブスキル Lv${slotLevel}`}
 						value={subSkills[slotLevel] ?? ""}
+						renderValue={(value) => {
+							const selected = value as string;
+							return selected === "" ? (
+								"なし"
+							) : (
+								<SubSkillBadge name={selected} />
+							);
+						}}
 						onChange={(e) =>
 							setSubSkills((prev) => ({
 								...prev,
@@ -203,7 +245,12 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 						<MenuItem value="">なし</MenuItem>
 						{SUBSKILL_OPTIONS.filter((name) => name !== "").map((name) => (
 							<MenuItem key={name} value={name}>
-								{subSkillLabel(name)}
+								<Box
+									sx={{ display: "flex", alignItems: "center", gap: 1 }}
+								>
+									<SubSkillBadge name={name} />
+									{subSkillLabel(name)}
+								</Box>
 							</MenuItem>
 						))}
 					</Select>
@@ -406,9 +453,7 @@ export default function BoxView({
 										/>
 									))}
 								</Typography>
-								<Typography variant="body2" color="text.secondary">
-									{formatSubSkills(entry)}
-								</Typography>
+								<SubSkillBadges entry={entry} />
 							</Paper>
 						))}
 					</Stack>
@@ -482,7 +527,9 @@ export default function BoxView({
 									<TableCell>
 										{natureLabel(entry.item.iv.nature.name)}
 									</TableCell>
-									<TableCell>{formatSubSkills(entry)}</TableCell>
+									<TableCell>
+										<SubSkillBadges entry={entry} />
+									</TableCell>
 									<TableCell>
 										<Button size="small" color="error" onClick={removeEntry(index)}>
 											削除

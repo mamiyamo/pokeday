@@ -2,9 +2,9 @@
 // ボックスUIのテスト：貼り付け取り込み・候補チェック・削除・手入力追加。
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { PokemonBoxItem, PokemonIv } from "../calc/upstream";
+import { PokemonBoxItem, PokemonIv, SubSkill, SubSkillList } from "../calc/upstream";
 import BoxView from "./BoxView";
-import type { BoxEntry } from "../calc/box";
+import { createBoxEntry, type BoxEntry } from "../calc/box";
 
 /** useMediaQuery 用に window.matchMedia を差し替える。 */
 function stubMatchMedia(matchesNarrow: boolean) {
@@ -130,5 +130,37 @@ describe("BoxView", () => {
 		expect(onChange.mock.calls[0]?.[0][0]?.enabled).toBe(false);
 		fireEvent.click(screen.getByRole("button", { name: "削除" }));
 		expect(onChange.mock.calls[1]?.[0]).toHaveLength(0);
+	});
+
+	test("サブスキルは長い名前ではなく金・青・白のバッジで表示される", () => {
+		const entry = createBoxEntry(
+			new PokemonIv({
+				pokemonName: "Venusaur",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+					lv25: new SubSkill("Berry Finding S"),
+					lv50: new SubSkill("Skill Trigger M"),
+				}),
+			}),
+		);
+		render(<BoxView entries={[entry]} onChange={() => {}} />);
+		expect(screen.getByText("おてボ").getAttribute("data-rarity")).toBe(
+			"gold",
+		);
+		expect(screen.getByText("きのS").getAttribute("data-rarity")).toBe(
+			"gold",
+		);
+		expect(screen.getByText("スキ確M").getAttribute("data-rarity")).toBe(
+			"blue",
+		);
+		expect(screen.getByText("Lv10")).toBeTruthy();
+		expect(screen.getByText("Lv25")).toBeTruthy();
+		// 長い名前は表示テキストとしては出ない（title 属性にだけ残る）。
+		expect(screen.queryByText("おてつだいボーナス")).toBeNull();
+		expect(screen.queryByText("きのみの数S")).toBeNull();
+		expect(screen.queryByText("スキル確率アップM")).toBeNull();
 	});
 });
