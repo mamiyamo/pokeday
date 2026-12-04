@@ -90,8 +90,7 @@ describe('Pokeday', () => {
         expect((boosted.oil?.total ?? 0)).toBeGreaterThan(base.oil?.total ?? 0);
     });
 
-    test('baseline energyPerDay for 4 recipes (subskill unlock levels)', () => {
-        // 基準ポケモンのサブスキル解放レベルを上流に合わせた
+    test('baseline energyPerDay for 4 recipes (subskill unlock levels)', () => {        // 基準ポケモンのサブスキル解放レベルを上流に合わせた
         // [10, 25, 50, 70, 80] へ修正した際の回帰ゲート。
         // Lv60 の基準では解放済み枠は 10/25/50 の3枠だけで、
         // 旧仕様 [10, 25, 50, 75, 100] と数値は変わらない。
@@ -149,6 +148,121 @@ describe('Pokeday', () => {
                 expect(totalDays).not.toBeNull();
                 const energyPerDay =
                     (finalEnergy * mealCount) / (totalDays as number);
+                expect(energyPerDay).toBeCloseTo(expectedValue, 6);
+            }
+        }
+    });
+
+    test('new recipes: 3 added recipes compute baseline efficiency', () => {
+        // 追加した3品（2026-08-10 / 2026-11-16 実装の新レシピ）。
+        // 各カテゴリの Lv1 エナジー上位6品をそろえるための追加。
+        // 条件は上の回帰テストと同じ：レシピLv30・ボーナス25%・
+        // フィールド0・イベントなし・食数3・基準は既定（Lv60・サブスキルなし）。
+        const allRecipes = pokedayRecipeGroups.flatMap(
+            (group) => group.recipes,
+        );
+        expect(allRecipes).toHaveLength(20);
+
+        const expectedRecipes: Record<
+            string,
+            { baseEnergy: number; ingredients: [string, number][] }
+        > = {
+            'とびはねるカレーうどん': {
+                baseEnergy: 25539,
+                ingredients: [
+                    ['ginger', 39],
+                    ['mushroom', 31],
+                    ['herb', 22],
+                    ['sausage', 20],
+                ],
+            },
+            'くさむすびサラダラップ': {
+                baseEnergy: 26350,
+                ingredients: [
+                    ['ginger', 36],
+                    ['tomato', 33],
+                    ['nuts', 30],
+                    ['avocado', 22],
+                ],
+            },
+            'おいしいシッポロールケーキ': {
+                baseEnergy: 19846,
+                ingredients: [
+                    ['egg', 33],
+                    ['nuts', 26],
+                    ['soy', 22],
+                    ['tail', 10],
+                ],
+            },
+        };
+        for (const [title, expected] of Object.entries(expectedRecipes)) {
+            const recipe = allRecipes.find((r) => r.title === title);
+            expect(recipe).toBeDefined();
+            expect(recipe?.baseEnergy).toBe(expected.baseEnergy);
+            expect(
+                recipe?.ingredients.map((i) => [i.name, i.count]),
+            ).toEqual(expected.ingredients);
+        }
+
+        const parameter = createStrengthParameter({
+            recipeLevel: 30,
+            recipeBonus: 25,
+            fieldBonus: 0,
+            isEnergyAlwaysFull: true,
+            sleepScore: 100,
+        });
+        const helpParameter = createPokedayHelpParameter();
+        const mealCount = 3 as const;
+        const ingredientNames = new Set<string>();
+        for (const recipe of allRecipes) {
+            for (const ingredient of recipe.ingredients) {
+                ingredientNames.add(ingredient.name);
+            }
+        }
+        const baselineDetailMaps = getIngredientBaselineDetailMaps(
+            helpParameter,
+            [...ingredientNames] as Parameters<
+                typeof getIngredientBaselineDetailMaps
+            >[1],
+        );
+        // 新食材の基準供給量が 0 でないこと（nuts: エルフーン AAA、
+        // tail: メタモン AAC）。0 だと基準の LP が解けなくなる。
+        expect(
+            baselineDetailMaps['nuts']?.['nuts']?.total ?? 0,
+        ).toBeGreaterThan(0);
+        expect(
+            baselineDetailMaps['tail']?.['tail']?.total ?? 0,
+        ).toBeGreaterThan(0);
+
+        // 新3品の基準稼働効率を固定し、全20品が有限の正の値になること
+        // （既存17品の計算が壊れていないことの確認も兼ねる）。
+        const expectedEnergyPerDay: Record<string, number> = {
+            'とびはねるカレーうどん': 30466.466767668662,
+            'くさむすびサラダラップ': 29346.476683346213,
+            'おいしいシッポロールケーキ': 18068.11512887924,
+        };
+        for (const recipe of allRecipes) {
+            const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
+            const requirements = recipe.ingredients.map(
+                (ingredient) => ingredient.count * mealCount,
+            );
+            const baselineRows = recipe.ingredients.map((ingredient) =>
+                recipe.ingredients.map(
+                    (target) =>
+                        baselineDetailMaps[ingredient.name]?.[target.name]
+                            ?.total ?? 0,
+                ),
+            );
+            const totalDays =
+                calculateMinimumWorkDaysDetail(requirements, baselineRows)
+                    ?.totalDays ?? null;
+            expect(totalDays).not.toBeNull();
+            const energyPerDay =
+                (finalEnergy * mealCount) / (totalDays as number);
+            expect(Number.isFinite(energyPerDay)).toBe(true);
+            expect(energyPerDay).toBeGreaterThan(0);
+            const expectedValue = expectedEnergyPerDay[recipe.title];
+            if (expectedValue !== undefined) {
                 expect(energyPerDay).toBeCloseTo(expectedValue, 6);
             }
         }

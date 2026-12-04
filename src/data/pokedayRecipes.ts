@@ -1,7 +1,7 @@
 // 食材シミュで使うレシピ定義。
 // 各レシピに必要なのは baseEnergy（Lv1 のエナジー）と食材4種までの必要数。
 // 上流 nitoyon/pokesleep-tool にはレシピ一覧がないため、ここで管理する。
-// 全レシピ対応するには、ここに行を追加するだけ（残り64品分のデータ収集が別途必要）。
+// 全レシピ対応するには、ここに行を追加するだけ（残り61品分のデータ収集が別途必要）。
 // 元ファイル: mamiyamo/jibunyou-pokesuri-tool src/util/Pokeday.ts
 
 import type { IngredientName } from '../../upstream/src/data/pokemons';
@@ -18,6 +18,8 @@ export type PokedayRecipe = {
     title: string;
     name: string;
     baseEnergy: number;
+    /** public/dishes/ にある料理画像のファイル名。 */
+    image: string;
     ingredients: PokedayIngredient[];
 };
 
@@ -32,8 +34,22 @@ export const pokedayRecipeGroups: {
         recipes: [
             {
                 category: 'curry',
+                title: 'とびはねるカレーうどん',
+                name: 'とびはねるカレーうどん',
+                image: 'bouncecurryudon.webp',
+                baseEnergy: 25539,
+                ingredients: [
+                    { name: 'ginger', count: 39 },
+                    { name: 'mushroom', count: 31 },
+                    { name: 'herb', count: 22 },
+                    { name: 'sausage', count: 20 },
+                ],
+            },
+            {
+                category: 'curry',
                 title: 'しんりょくアボカドグラタン',
                 name: 'しんりょくアボカドグラタン',
+                image: 'overgrowavocadogratin.webp',
                 baseEnergy: 24802,
                 ingredients: [
                     { name: 'avocado', count: 22 },
@@ -46,6 +62,7 @@ export const pokedayRecipeGroups: {
                 category: 'curry',
                 title: 'いあいぎりすき焼きカレー',
                 name: 'いあいぎりすき焼きカレー',
+                image: 'cutsukiyakicurry.webp',
                 baseEnergy: 20655,
                 ingredients: [
                     { name: 'leek', count: 27 },
@@ -58,6 +75,7 @@ export const pokedayRecipeGroups: {
                 category: 'curry',
                 title: 'めざめるパワーシチュー',
                 name: 'めざめるパワーシチュー',
+                image: 'hiddenpower-perk-upstew_0.png',
                 baseEnergy: 19061,
                 ingredients: [
                     { name: 'soy', count: 28 },
@@ -70,6 +88,7 @@ export const pokedayRecipeGroups: {
                 category: 'curry',
                 title: 'なりきりバケッチャシチュー',
                 name: 'なりきりバケッチャシチュー',
+                image: 'roleplaypumpkaboostew.png',
                 baseEnergy: 15621,
                 ingredients: [
                     { name: 'pumpkin', count: 10 },
@@ -82,6 +101,7 @@ export const pokedayRecipeGroups: {
                 category: 'curry',
                 title: 'れんごくコーンキーマカレー',
                 name: 'れんごくコーンキーマカレー',
+                image: 'infernocornkeemacurry.png',
                 baseEnergy: 13690,
                 ingredients: [
                     { name: 'herb', count: 27 },
@@ -98,8 +118,22 @@ export const pokedayRecipeGroups: {
         recipes: [
             {
                 category: 'salad',
+                title: 'くさむすびサラダラップ',
+                name: 'くさむすびサラダラップ',
+                image: 'grassknotsaladwrap.webp',
+                baseEnergy: 26350,
+                ingredients: [
+                    { name: 'ginger', count: 36 },
+                    { name: 'tomato', count: 33 },
+                    { name: 'nuts', count: 30 },
+                    { name: 'avocado', count: 22 },
+                ],
+            },
+            {
+                category: 'salad',
                 title: 'ごろごろねっとうサラダ',
                 name: 'ごろごろねっとうサラダ',
+                image: 'scaldchunkysalad.webp',
                 baseEnergy: 25356,
                 ingredients: [
                     { name: 'pumpkin', count: 20 },
@@ -112,6 +146,7 @@ export const pokedayRecipeGroups: {
                 category: 'salad',
                 title: 'じならしワカモレチップス',
                 name: 'じならしワカモレチップス',
+                image: 'bulldozeguacamoleandchips.webp',
                 baseEnergy: 25162,
                 ingredients: [
                     { name: 'avocado', count: 28 },
@@ -124,6 +159,7 @@ export const pokedayRecipeGroups: {
                 category: 'salad',
                 title: 'まけんきコーヒーサラダ',
                 name: 'まけんきコーヒーサラダ',
+                image: 'defiantcoffee-dressedsalad_0.webp',
                 baseEnergy: 20218,
                 ingredients: [
                     { name: 'coffee', count: 28 },
@@ -136,6 +172,7 @@ export const pokedayRecipeGroups: {
                 category: 'salad',
                 title: 'りんごさんヨーグルト',
                 name: 'りんごさんヨーグルト',
+                image: 'appleacidyogurt-dressedsalad.webp',
                 baseEnergy: 19293,
                 ingredients: [
                     { name: 'egg', count: 35 },
@@ -148,6 +185,7 @@ export const pokedayRecipeGroups: {
                 category: 'salad',
                 title: 'はなふぶきミモザ',
                 name: 'はなふぶきミモザ',
+                image: 'petalblizzardlayeredsalad.webp',
                 baseEnergy: 11881,
                 ingredients: [
                     { name: 'egg', count: 25 },
@@ -160,6 +198,7 @@ export const pokedayRecipeGroups: {
                 category: 'salad',
                 title: 'ワカクササラダ',
                 name: 'ワカクササラダ',
+                image: 'greengrasssalad.webp',
                 baseEnergy: 11393,
                 ingredients: [
                     { name: 'oil', count: 22 },
@@ -178,6 +217,7 @@ export const pokedayRecipeGroups: {
                 category: 'dessert',
                 title: 'みつあつめチョコワッフル',
                 name: 'みつあつめチョコワッフル',
+                image: 'honeygatherchocolatewaffles.webp',
                 baseEnergy: 25484,
                 ingredients: [
                     { name: 'honey', count: 38 },
@@ -190,6 +230,7 @@ export const pokedayRecipeGroups: {
                 category: 'dessert',
                 title: 'ドキドキこわいかおパンケーキ',
                 name: 'ドキドキこわいかおパンケーキ',
+                image: 'scaryfacepancakes.webp',
                 baseEnergy: 24354,
                 ingredients: [
                     { name: 'pumpkin', count: 18 },
@@ -202,6 +243,7 @@ export const pokedayRecipeGroups: {
                 category: 'dessert',
                 title: 'ドオーのエクレア',
                 name: 'ドオーのエクレア',
+                image: 'clodsireeclair.webp',
                 baseEnergy: 20885,
                 ingredients: [
                     { name: 'cacao', count: 30 },
@@ -212,8 +254,22 @@ export const pokedayRecipeGroups: {
             },
             {
                 category: 'dessert',
+                title: 'おいしいシッポロールケーキ',
+                name: 'おいしいシッポロールケーキ',
+                image: 'slowpoketailrollcake.webp',
+                baseEnergy: 19846,
+                ingredients: [
+                    { name: 'egg', count: 33 },
+                    { name: 'nuts', count: 26 },
+                    { name: 'soy', count: 22 },
+                    { name: 'tail', count: 10 },
+                ],
+            },
+            {
+                category: 'dessert',
                 title: 'スパークスパイスコーラ',
                 name: 'スパークスパイスコーラ',
+                image: 'zingzapspicedcola_0.png',
                 baseEnergy: 17494,
                 ingredients: [
                     { name: 'apple', count: 35 },
@@ -226,6 +282,7 @@ export const pokedayRecipeGroups: {
                 category: 'dessert',
                 title: 'おちゃかいコーンスコーン',
                 name: 'おちゃかいコーンスコーン',
+                image: 'teatimecornscones.webp',
                 baseEnergy: 10925,
                 ingredients: [
                     { name: 'apple', count: 20 },
@@ -238,6 +295,7 @@ export const pokedayRecipeGroups: {
                 category: 'dessert',
                 title: 'フラワーギフトマカロン',
                 name: 'フラワーギフトマカロン',
+                image: 'flowergiftmacarons.png',
                 baseEnergy: 13834,
                 ingredients: [
                     { name: 'cacao', count: 25 },

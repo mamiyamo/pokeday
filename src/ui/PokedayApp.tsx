@@ -55,11 +55,13 @@ import {
 import BoxView from "./BoxView";
 import {
 	createStrengthParameter,
+	pokemonIdFormByName,
 	upstreamEvents,
 	type PokemonBoxItem,
 } from "../calc/upstream";
 import { pokedayRecipeGroups, type PokedayRecipe } from "../data/pokedayRecipes";
 import { eventLabel, ingredientLabel, pokemonLabel } from "../data/names";
+import { DishImage, IngredientIconView, PokemonIconView } from "./icons";
 
 function formatNumber(value: number): string {
 	return Math.round(value).toLocaleString("ja-JP");
@@ -82,8 +84,8 @@ type RecipeRow = {
 	boxEnergyPerDay: number | null;
 	/** 自分のボックスの稼働効率と基準の差（%）。ボックス未使用時は null。 */
 	boxDiffPercent: number | null;
-	/** レシピに使われた自分のチーム（名前と稼働日数）。 */
-	boxTeam: { name: string; workDays: number }[];
+	/** レシピに使われた自分のチーム（アイコン用の idForm と稼働日数）。 */
+	boxTeam: { name: string; idForm: number; workDays: number }[];
 	/** 手動チームかどうか（false なら自動選択）。 */
 	isManual: boolean;
 	/** ピッカーに表示中のチーム（枠順のシリアライズ文字列、空き枠は null）。 */
@@ -201,10 +203,23 @@ function RecipeTeamPicker({
 											key={item.serialize()}
 											value={item.serialize()}
 										>
-											{pokemonLabel(item.iv.pokemonName)}
-											（1日{" "}
-											{recipeSupplyPerDay(item, row.recipe).toFixed(1)}
-											個）
+											<Box
+												sx={{
+													display: "flex",
+													alignItems: "center",
+													gap: 1,
+												}}
+											>
+												<PokemonIconView
+													idForm={item.iv.idForm}
+													size={28}
+													label={pokemonLabel(item.iv.pokemonName)}
+												/>
+												{pokemonLabel(item.iv.pokemonName)}
+												（1日{" "}
+												{recipeSupplyPerDay(item, row.recipe).toFixed(1)}
+												個）
+											</Box>
 										</MenuItem>
 									))}
 							</Select>
@@ -220,6 +235,8 @@ type RecipeDetailProps = {
 	row: RecipeRow;
 	mealCount: 1 | 3;
 	baselineDetailMaps: IngredientBaselineDetailMaps;
+	/** 食材名→基準ポケモンの idForm（アイコン用）。 */
+	baselineIdFormByIngredient: Map<string, number>;
 	hasCheckedBoxItems: boolean;
 	pickerBoxItems: PokemonBoxItem[];
 	recipeSupplyPerDay: (item: PokemonBoxItem, recipe: PokedayRecipe) => number;
@@ -227,11 +244,14 @@ type RecipeDetailProps = {
 	onReset: (recipeName: string) => void;
 };
 
-/** レシピ1品分の詳細：必要食材・自分のチーム・チーム選択。 */
+/** レシピ1品分の詳細：必要食材・自分のチーム・チーム選択。
+ * 食材はアイコン＋個数が主で、名前はアイコンの説明に入れる。
+ * 基準の1日供給量と基準ポケモンはアイコンで示す。 */
 function RecipeDetail({
 	row,
 	mealCount,
 	baselineDetailMaps,
+	baselineIdFormByIngredient,
 	hasCheckedBoxItems,
 	pickerBoxItems,
 	recipeSupplyPerDay,
@@ -240,36 +260,84 @@ function RecipeDetail({
 }: RecipeDetailProps): React.JSX.Element {
 	return (
 		<Box>
-			<Typography variant="body2">
-				{row.recipe.title}：
-				{row.recipe.ingredients
-					.map(
-						(ingredient) =>
-							`${ingredientLabel(ingredient.name)}×${
+			<Box
+				sx={{
+					display: "flex",
+					flexWrap: "wrap",
+					gap: 1.5,
+					alignItems: "center",
+				}}
+			>
+				{row.recipe.ingredients.map((ingredient) => {
+					const baselineIdForm = baselineIdFormByIngredient.get(
+						ingredient.name,
+					);
+					return (
+						<Box
+							key={ingredient.name}
+							sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+							title={`${ingredientLabel(ingredient.name)}×${
 								ingredient.count * mealCount
-							}（基準1日${
-								baselineDetailMaps[ingredient.name]?.[
+							}`}
+						>
+							<IngredientIconView
+								name={ingredient.name}
+								size={22}
+								label={ingredientLabel(ingredient.name)}
+							/>
+							<Typography variant="body2" sx={{ fontWeight: 700 }}>
+								×{ingredient.count * mealCount}
+							</Typography>
+							<Typography variant="caption" color="text.secondary">
+								基準
+								{baselineDetailMaps[ingredient.name]?.[
 									ingredient.name
-								]?.total?.toFixed(1) ?? "—"
-							}個・${
-								pokemonLabel(
-									ingredientBaselineSources[ingredient.name]
-										?.pokemonName ?? "",
-								) || "—"
-							}）`,
-					)
-					.join("、")}
-			</Typography>
+								]?.total?.toFixed(1) ?? "—"}
+								/日
+							</Typography>
+							{baselineIdForm !== undefined && (
+								<PokemonIconView
+									idForm={baselineIdForm}
+									size={24}
+									label={pokemonLabel(
+										ingredientBaselineSources[ingredient.name]
+											?.pokemonName ?? "",
+									)}
+								/>
+							)}
+						</Box>
+					);
+				})}
+			</Box>
 			{row.boxTeam.length > 0 && (
-				<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-					自分のチーム：
-					{row.boxTeam
-						.map(
-							(member) =>
-								`${member.name}（${member.workDays.toFixed(2)}日）`,
-						)
-						.join("、")}
-				</Typography>
+				<Box
+					sx={{
+						display: "flex",
+						flexWrap: "wrap",
+						gap: 1,
+						alignItems: "center",
+						mt: 0.5,
+					}}
+				>
+					<Typography variant="body2" color="text.secondary">
+						自分のチーム：
+					</Typography>
+					{row.boxTeam.map((member) => (
+						<Box
+							key={member.name}
+							sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+						>
+							<PokemonIconView
+								idForm={member.idForm}
+								size={28}
+								label={member.name}
+							/>
+							<Typography variant="body2">
+								{member.name}（{member.workDays.toFixed(2)}日）
+							</Typography>
+						</Box>
+					))}
+				</Box>
 			)}
 			{hasCheckedBoxItems && (
 				<RecipeTeamPicker
@@ -312,6 +380,11 @@ function RecipeCard(props: RecipeCardProps): React.JSX.Element {
 					<Box
 						sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}
 					>
+						<DishImage
+							image={row.recipe.image}
+							title={row.recipe.title}
+							size={56}
+						/>
 						<Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
 							{row.recipe.title}
 						</Typography>
@@ -541,6 +614,7 @@ export default function PokedayApp(): React.JSX.Element {
 					boxDiffPercent,
 					boxTeam: boxResult.team.map((item, index) => ({
 						name: pokemonLabel(item.iv.pokemonName),
+						idForm: item.iv.idForm,
 						workDays: boxResult.workDaysByPokemon[index] ?? 0,
 					})),
 					isManual,
@@ -566,6 +640,20 @@ export default function PokedayApp(): React.JSX.Element {
 		boxDetailMaps,
 		manualTeams,
 	]);
+
+	// 基準ポケモンのアイコン用 idForm（食材名→idForm）。
+	// 基準の顔ぶれは固定なので一度だけ計算する。
+	const baselineIdFormByIngredient = React.useMemo(() => {
+		const map = new Map<string, number>();
+		for (const [ingredientName, source] of Object.entries(
+			ingredientBaselineSources,
+		)) {
+			if (source?.pokemonName !== undefined && source.pokemonName !== "") {
+				map.set(ingredientName, pokemonIdFormByName(source.pokemonName));
+			}
+		}
+		return map;
+	}, []);
 
 	// チームピッカーの選択肢。同じ内容のボックス項目が複数あると
 	// シリアライズ文字列が重複するため、重複は1つにまとめる。
@@ -823,6 +911,7 @@ export default function PokedayApp(): React.JSX.Element {
 										row={row}
 										mealCount={mealCount}
 										baselineDetailMaps={baselineDetailMaps}
+										baselineIdFormByIngredient={baselineIdFormByIngredient}
 										hasCheckedBoxItems={checkedBoxItems.length > 0}
 										pickerBoxItems={pickerBoxItems}
 										recipeSupplyPerDay={recipeSupplyPerDay}
@@ -850,7 +939,22 @@ export default function PokedayApp(): React.JSX.Element {
 										<TableBody>
 											{rows.map((row) => (
 												<TableRow key={row.recipe.name}>
-													<TableCell>{row.recipe.title}</TableCell>
+													<TableCell>
+														<Box
+															sx={{
+																display: "flex",
+																alignItems: "center",
+																gap: 1,
+															}}
+														>
+															<DishImage
+																image={row.recipe.image}
+																title={row.recipe.title}
+																size={40}
+															/>
+															{row.recipe.title}
+														</Box>
+													</TableCell>
 													<TableCell align="right">
 														{formatNumber(row.finalEnergy * mealCount)}
 													</TableCell>
@@ -894,6 +998,9 @@ export default function PokedayApp(): React.JSX.Element {
 												row={row}
 												mealCount={mealCount}
 												baselineDetailMaps={baselineDetailMaps}
+												baselineIdFormByIngredient={
+													baselineIdFormByIngredient
+												}
 												hasCheckedBoxItems={checkedBoxItems.length > 0}
 												pickerBoxItems={pickerBoxItems}
 												recipeSupplyPerDay={recipeSupplyPerDay}

@@ -12,6 +12,7 @@
 //   いなかったため、Pokeday 側では落としてある（実効するのは pityProc、既定 true）
 
 export { default as Nature } from "../../upstream/src/util/Nature";
+import PokemonIv from "../../upstream/src/util/PokemonIv";
 export { default as PokemonIv } from "../../upstream/src/util/PokemonIv";
 export type { IngredientType } from "../../upstream/src/util/PokemonIv";
 export {
@@ -38,6 +39,28 @@ export {
 export { PokemonBoxItem, deserializeBoxItem } from "../../upstream/src/util/Box/PokemonBox";
 export { default as upstreamEvents } from "../../upstream/src/data/events";
 export { IngredientTypes } from "../../upstream/src/util/PokemonIv";
+export {
+	default as PokemonIcon,
+	createIconElements,
+} from "../../upstream/src/ui/IvCalc/PokemonIcon";
+export { default as PokemonIconData } from "../../upstream/src/ui/IvCalc/PokemonIconData";
+export { default as IngredientIcon } from "../../upstream/src/ui/IvCalc/IngredientIcon";
+
+/**
+ * ポケモン名（英語キー）から idForm を求める。
+ * PokemonIv のコンストラクタが名前から図鑑番号・フォームを解決する。
+ * フォーム違い（ヒスイなど）は idForm にエンコードされたまま返す。
+ * 上流の PokemonIcon は idForm を受け取り、フォーム専用データがなければ
+ * 図鑑番号にフォールバックする。
+ */
+export function pokemonIdFormByName(pokemonName: string): number {
+	return new PokemonIv({
+		pokemonName,
+		level: 1,
+		skillLevel: 1,
+		ingredient: "AAA",
+	}).idForm;
+}
 
 /**
  * サブスキルの解放レベル（上流が正）。

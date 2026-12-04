@@ -36,13 +36,16 @@ import {
 	PokemonIv,
 	SubSkill,
 	SubSkillList,
+	pokemonIdFormByName,
 } from "../calc/upstream";
 import {
+	ingredientLabel,
 	natureLabel,
 	pokemonLabel,
 	pokemonNameList,
 	subSkillLabel,
 } from "../data/names";
+import { IngredientIconView, PokemonIconView } from "./icons";
 
 const SUBSKILL_OPTIONS = ["", ...SubSkill.allSubSkills.map((s) => s.name)];
 const NATURE_OPTIONS = Nature.allNatures.map((n) => n.name);
@@ -68,6 +71,16 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 	const [subSkills, setSubSkills] = React.useState<Record<number, string>>({});
 	const [nickname, setNickname] = React.useState("");
 	const [error, setError] = React.useState("");
+
+	// ポケモン名→idForm（アイコン用）。一覧は上流のデータから来るので、
+	// ここで一度だけ計算する。
+	const idFormByName = React.useMemo(() => {
+		const map = new Map<string, number>();
+		for (const name of pokemonNameList) {
+			map.set(name, pokemonIdFormByName(name));
+		}
+		return map;
+	}, []);
 
 	const handleAdd = () => {
 		try {
@@ -110,7 +123,16 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 				>
 					{pokemonNameList.map((name) => (
 						<MenuItem key={name} value={name}>
-							{pokemonLabel(name)}
+							<Box
+								sx={{ display: "flex", alignItems: "center", gap: 1 }}
+							>
+								<PokemonIconView
+									idForm={idFormByName.get(name) ?? 0}
+									size={28}
+									label={pokemonLabel(name)}
+								/>
+								{pokemonLabel(name)}
+							</Box>
 						</MenuItem>
 					))}
 				</Select>
@@ -350,6 +372,11 @@ export default function BoxView({
 											"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
 										}}
 									/>
+									<PokemonIconView
+										idForm={entry.item.iv.idForm}
+										size={32}
+										label={pokemonLabel(entry.item.iv.pokemonName)}
+									/>
 									<Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
 										{pokemonLabel(entry.item.iv.pokemonName)}
 										{entry.item.nickname !== "" &&
@@ -369,7 +396,15 @@ export default function BoxView({
 									Lv{entry.item.iv.level}・スキルLv
 									{entry.item.iv.skillLevel}・食材
 									{entry.item.iv.ingredient}・
-									{natureLabel(entry.item.iv.nature.name)}
+									{natureLabel(entry.item.iv.nature.name)}{" "}
+									{entry.item.iv.getIngredients(false).map((name) => (
+										<IngredientIconView
+											key={name}
+											name={name}
+											size={18}
+											label={ingredientLabel(name)}
+										/>
+									))}
 								</Typography>
 								<Typography variant="body2" color="text.secondary">
 									{formatSubSkills(entry)}
@@ -404,15 +439,46 @@ export default function BoxView({
 										/>
 									</TableCell>
 									<TableCell>
-										{pokemonLabel(entry.item.iv.pokemonName)}
-										{entry.item.nickname !== "" &&
-											`（${entry.item.nickname}）`}
+										<Box
+											sx={{
+												display: "flex",
+												alignItems: "center",
+												gap: 0.5,
+											}}
+										>
+											<PokemonIconView
+												idForm={entry.item.iv.idForm}
+												size={32}
+												label={pokemonLabel(entry.item.iv.pokemonName)}
+											/>
+											{pokemonLabel(entry.item.iv.pokemonName)}
+											{entry.item.nickname !== "" &&
+												`（${entry.item.nickname}）`}
+										</Box>
 									</TableCell>
 									<TableCell align="right">{entry.item.iv.level}</TableCell>
 									<TableCell align="right">
 										{entry.item.iv.skillLevel}
 									</TableCell>
-									<TableCell>{entry.item.iv.ingredient}</TableCell>
+									<TableCell>
+										<Box
+											sx={{
+												display: "flex",
+												alignItems: "center",
+												gap: 0.5,
+											}}
+										>
+											{entry.item.iv.ingredient}
+											{entry.item.iv.getIngredients(false).map((name) => (
+												<IngredientIconView
+													key={name}
+													name={name}
+													size={20}
+													label={ingredientLabel(name)}
+												/>
+											))}
+										</Box>
+									</TableCell>
 									<TableCell>
 										{natureLabel(entry.item.iv.nature.name)}
 									</TableCell>
