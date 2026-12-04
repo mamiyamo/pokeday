@@ -61,7 +61,12 @@ import {
 } from "../calc/upstream";
 import { pokedayRecipeGroups, type PokedayRecipe } from "../data/pokedayRecipes";
 import { eventLabel, ingredientLabel, pokemonLabel } from "../data/names";
-import { DishImage, IngredientIconView, PokemonIconView } from "./icons";
+import {
+	DishImage,
+	IngredientIconView,
+	PokemonIconView,
+	SubSkillBadge,
+} from "./icons";
 
 function formatNumber(value: number): string {
 	return Math.round(value).toLocaleString("ja-JP");
@@ -834,7 +839,7 @@ export default function PokedayApp(): React.JSX.Element {
 								}
 							/>
 						}
-						label="食材確率アップM"
+						label={<SubSkillBadge name="Ingredient Finder M" />}
 					/>
 					<FormControlLabel
 						control={
@@ -848,7 +853,7 @@ export default function PokedayApp(): React.JSX.Element {
 								}
 							/>
 						}
-						label="食材確率アップS"
+						label={<SubSkillBadge name="Ingredient Finder S" />}
 					/>
 					<FormControlLabel
 						control={
@@ -862,7 +867,7 @@ export default function PokedayApp(): React.JSX.Element {
 								}
 							/>
 						}
-						label="おてつだいスピードM"
+						label={<SubSkillBadge name="Helping Speed M" />}
 					/>
 					<FormControlLabel
 						control={
@@ -876,7 +881,7 @@ export default function PokedayApp(): React.JSX.Element {
 								}
 							/>
 						}
-						label="おてつだいスピードS"
+						label={<SubSkillBadge name="Helping Speed S" />}
 					/>
 				</Box>
 			</Paper>

@@ -2,6 +2,7 @@
 // ポケモン・食材のアイコンは上流（nitoyon/pokesleep-tool）の自作 SVG で、
 // submodule 経由で import するだけ（ダウンロード不要・オフライン可）。
 // 料理画像だけは public/dishes/ にバンドルした外部画像を使う。
+// サブスキルバッジは自作の小さい色付きチップ（メインスキルは対象外）。
 import Box from "@mui/material/Box";
 import React from "react";
 import {
@@ -10,6 +11,66 @@ import {
 	PokemonIv,
 	type IngredientName,
 } from "../calc/upstream";
+import {
+	getSubSkillBadge,
+	type SubSkillRarity,
+} from "../data/subSkillBadges";
+import { subSkillLabel } from "../data/names";
+
+/**
+ * サブスキルのレアリティ色。上流の SubSkillControl.tsx と同じ配色
+ * （金 #fbe778 / 青 #d3e9f7 / 白 #f3f3f3）。淡い背景＋濃い文字の
+ * 固定色なので、ライト・ダークどちらのテーマでも読める。
+ */
+export const SUBSKILL_RARITY_STYLE: Record<
+	SubSkillRarity,
+	{ background: string; borderColor: string }
+> = {
+	gold: { background: "#fbe778", borderColor: "#c19255" },
+	blue: { background: "#d3e9f7", borderColor: "#5e7da0" },
+	white: { background: "#f3f3f3", borderColor: "#999999" },
+};
+
+/**
+ * サブスキルの短縮バッジ（自作アイコン風チップ）。
+ * 短縮ラベルと金・青・白の色で示し、正式名は title / aria-label に残す。
+ * 未知の名前の場合は何も表示しない。
+ */
+export function SubSkillBadge({
+	name,
+}: {
+	name: string;
+}): React.JSX.Element | null {
+	const badge = getSubSkillBadge(name);
+	if (badge === null) {
+		return null;
+	}
+	const style = SUBSKILL_RARITY_STYLE[badge.rarity];
+	return (
+		<Box
+			component="span"
+			data-rarity={badge.rarity}
+			title={subSkillLabel(name)}
+			aria-label={subSkillLabel(name)}
+			sx={{
+				display: "inline-flex",
+				alignItems: "center",
+				flexShrink: 0,
+				padding: "1px 6px",
+				border: `1px solid ${style.borderColor}`,
+				borderRadius: "0.4rem",
+				background: style.background,
+				color: "#212121",
+				fontSize: "0.75rem",
+				fontWeight: 700,
+				lineHeight: 1.6,
+				whiteSpace: "nowrap",
+			}}
+		>
+			{badge.short}
+		</Box>
+	);
+}
 
 /** 料理画像の URL。Vite は public/ をそのまま dist に写す。 */
 export function dishImageUrl(image: string): string {
