@@ -20,7 +20,6 @@ import TableCell from "@mui/material/TableCell";
 import TableContainer from "@mui/material/TableContainer";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
-import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Toolbar from "@mui/material/Toolbar";
@@ -54,9 +53,15 @@ import {
 } from "../calc/box";
 import BoxView from "./BoxView";
 import {
+	loadHelpSettings,
+	saveHelpSettings,
+	type PokedayHelpSettings,
+} from "../calc/settings";
+import {
 	createStrengthParameter,
 	pokemonIdFormByName,
 	upstreamEvents,
+	NoTap,
 	type PokemonBoxItem,
 } from "../calc/upstream";
 import { pokedayRecipeGroups, type PokedayRecipe } from "../data/pokedayRecipes";
@@ -67,6 +72,19 @@ import {
 	PokemonIconView,
 	SubSkillBadge,
 } from "./icons";
+import NumericTextField from "./NumericTextField";
+
+/** タップ頻度の選択肢（上流の TapFrequencyControl と同じ刻み）。
+ * 1=常時タップ、0=タップなし、それ以外は分単位。 */
+const TAP_FREQUENCY_OPTIONS: { value: number; label: string }[] = [
+	{ value: 1, label: "常時タップ" },
+	{ value: 30, label: "30分ごと" },
+	{ value: 60, label: "1時間ごと" },
+	{ value: 120, label: "2時間ごと" },
+	{ value: 180, label: "3時間ごと" },
+	{ value: 300, label: "5時間ごと" },
+	{ value: 0, label: "タップなし" },
+];
 
 function formatNumber(value: number): string {
 	return Math.round(value).toLocaleString("ja-JP");
@@ -468,8 +486,9 @@ export default function PokedayApp(): React.JSX.Element {
 			defaultIngredientBaselinePokemonConfig,
 		);
 
-	// 計算パラメータ。おてつだいの前提は Pokeday 既定のまま固定する
-	// （24時間・常時タップ・元気は常時満タン・睡眠スコア100・好物のきのみなし）。
+	// 料理の最終エナジー用のパラメータ（レシピレベル・ボーナス・
+	// フィールド・イベント）。元気・睡眠スコアは最終エナジーには
+	// 効かないため、ここでは既定値のままにする。
 	const parameter = React.useMemo(
 		() =>
 			createStrengthParameter({
@@ -482,13 +501,31 @@ export default function PokedayApp(): React.JSX.Element {
 			}),
 		[recipeLevel, recipeBonus, fieldBonus, event],
 	);
+
+	// おてつだいの条件（ステップ1）。localStorage（キー PokedayHelpSettings）
+	// に保存する。既定値は従来の固定の前提と同じ。
+	const [helpSettings, setHelpSettings] =
+		React.useState<PokedayHelpSettings>(() => loadHelpSettings());
+	React.useEffect(() => {
+		saveHelpSettings(helpSettings);
+	}, [helpSettings]);
+	const updateHelpSettings = (patch: Partial<PokedayHelpSettings>) => {
+		setHelpSettings((prev) => ({ ...prev, ...patch }));
+	};
 	const helpParameter = React.useMemo(
 		() =>
 			createPokedayHelpParameterWith({
-				helpBonusCount: 0,
-				baseParameter: { event },
+				helpBonusCount: helpSettings.helpBonusCount,
+				baseParameter: {
+					event,
+					tapFrequencyAwake: helpSettings.tapFrequencyAwake,
+					tapFrequencyAsleep: helpSettings.tapFrequencyAsleep,
+					isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
+					isEnergyAlwaysFull: helpSettings.isEnergyAlwaysFull,
+					sleepScore: helpSettings.sleepScore,
+				},
 			}),
-		[event],
+		[event, helpSettings],
 	);
 
 	const ingredientNames = React.useMemo(() => {
@@ -745,31 +782,24 @@ export default function PokedayApp(): React.JSX.Element {
 							gap: 2,
 						}}
 					>
-					<TextField
+					<NumericTextField
 						label="レシピレベル"
-						type="number"
-						size="small"
 						value={recipeLevel}
-						onChange={(e) =>
-							setRecipeLevel(
-								Math.max(1, Math.min(65, Number(e.target.value) || 1)),
-							)
-						}
-						slotProps={{ htmlInput: { min: 1, max: 65 } }}
+						min={1}
+						max={65}
+						onChange={(v) => setRecipeLevel(v)}
 					/>
-					<TextField
+					<NumericTextField
 						label="レシピボーナス (%)"
-						type="number"
-						size="small"
 						value={recipeBonus}
-						onChange={(e) => setRecipeBonus(Number(e.target.value) || 0)}
+						min={0}
+						onChange={(v) => setRecipeBonus(v)}
 					/>
-					<TextField
+					<NumericTextField
 						label="フィールドボーナス (%)"
-						type="number"
-						size="small"
 						value={fieldBonus}
-						onChange={(e) => setFieldBonus(Number(e.target.value) || 0)}
+						min={0}
+						onChange={(v) => setFieldBonus(v)}
 					/>
 					<FormControl size="small" sx={{ minWidth: 200 }}>
 						<InputLabel>イベント</InputLabel>
@@ -799,15 +829,118 @@ export default function PokedayApp(): React.JSX.Element {
 							<MenuItem value={3}>3食</MenuItem>
 						</Select>
 					</FormControl>
-					<TextField
+					<NumericTextField
 						label="大成功率 (%)"
-						type="number"
-						size="small"
 						value={greatSuccessRatePercent}
-						onChange={(e) =>
-							setGreatSuccessRatePercent(Number(e.target.value) || 0)
-						}
+						min={0}
+						max={100}
+						onChange={(v) => setGreatSuccessRatePercent(v)}
 					/>
+				</Box>
+				<Typography variant="subtitle2" sx={{ mt: 2 }}>
+					おてつだいの条件
+				</Typography>
+				<Typography variant="body2" color="text.secondary" gutterBottom>
+					1日の食材獲得量に効きます。基準と自分のボックスの両方に同じ条件を使います。
+				</Typography>
+				<Box
+					sx={{
+						display: "flex",
+						flexDirection: { xs: "column", sm: "row" },
+						flexWrap: "wrap",
+						gap: 2,
+						alignItems: { sm: "center" },
+					}}
+				>
+					<FormControl size="small" sx={{ minWidth: 180 }}>
+						<InputLabel>タップ頻度（起きている間）</InputLabel>
+						<Select
+							label="タップ頻度（起きている間）"
+							value={helpSettings.tapFrequencyAwake}
+							onChange={(e) =>
+								updateHelpSettings({
+									tapFrequencyAwake: Number(e.target.value),
+								})
+							}
+						>
+							{TAP_FREQUENCY_OPTIONS.map((option) => (
+								<MenuItem key={option.value} value={option.value}>
+									{option.label}
+								</MenuItem>
+							))}
+						</Select>
+					</FormControl>
+					<FormControl size="small" sx={{ minWidth: 180 }}>
+						<InputLabel>タップ頻度（寝ている間）</InputLabel>
+						<Select
+							label="タップ頻度（寝ている間）"
+							value={helpSettings.tapFrequencyAsleep}
+							disabled={helpSettings.tapFrequencyAwake === NoTap}
+							onChange={(e) =>
+								updateHelpSettings({
+									tapFrequencyAsleep: Number(e.target.value),
+								})
+							}
+						>
+							{TAP_FREQUENCY_OPTIONS.map((option) => (
+								<MenuItem key={option.value} value={option.value}>
+									{option.label}
+								</MenuItem>
+							))}
+						</Select>
+					</FormControl>
+					<FormControlLabel
+						control={
+							<Checkbox
+								checked={helpSettings.isGoodCampTicketSet}
+								onChange={(e) =>
+									updateHelpSettings({
+										isGoodCampTicketSet: e.target.checked,
+									})
+								}
+							/>
+						}
+						label="よいキャンプチケット"
+					/>
+					<FormControlLabel
+						control={
+							<Checkbox
+								checked={helpSettings.isEnergyAlwaysFull}
+								onChange={(e) =>
+									updateHelpSettings({
+										isEnergyAlwaysFull: e.target.checked,
+									})
+								}
+							/>
+						}
+						label="元気は常時満タン"
+					/>
+					<NumericTextField
+						label="睡眠スコア"
+						value={helpSettings.sleepScore}
+						min={0}
+						max={100}
+						disabled={helpSettings.isEnergyAlwaysFull}
+						onChange={(v) => updateHelpSettings({ sleepScore: v })}
+					/>
+					<FormControl size="small" sx={{ minWidth: 160 }}>
+						<InputLabel>おてつだいボーナス</InputLabel>
+						<Select
+							label="おてつだいボーナス"
+							value={helpSettings.helpBonusCount}
+							onChange={(e) =>
+								updateHelpSettings({
+									helpBonusCount: Number(e.target.value),
+								})
+							}
+						>
+							{[0, 1, 2, 3, 4].map((count) => (
+								<MenuItem key={count} value={count}>
+									{count === 0 ? "なし" : `${count}匹分`}
+								</MenuItem>
+							))}
+						</Select>
+					</FormControl>
 				</Box>
 				<Typography variant="subtitle2" sx={{ mt: 2 }}>
 					基準ポケモン
@@ -1025,7 +1158,9 @@ export default function PokedayApp(): React.JSX.Element {
 				合計稼働日数はチーム合計の稼働日数（並行稼働の合計）で、カレンダー日数ではない。
 				自分のボックスでは、チェックしたポケモンのうち、そのレシピの食材供給量が多い上位5匹をチームとして自動選択する。
 				各レシピの詳細にあるチーム選択で枠を変えると、そのレシピだけ手動チームになり「手動」と表示される。
-				おてつだいの前提は24時間・常時タップ・元気は常時満タン・睡眠スコア100・好物のきのみなし。
+				おてつだいの前提は24時間・好物のきのみなしです。タップ頻度・
+				キャンプチケット・元気・睡眠スコア・おてつだいボーナスは
+				ステップ1の「おてつだいの条件」で変えられます。
 			</Typography>
 		</Container>
 		</>

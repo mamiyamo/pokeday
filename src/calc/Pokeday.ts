@@ -28,6 +28,15 @@ import {
     type PokedayRecipeCategory,
 } from '../data/pokedayRecipes';
 
+/**
+ * 1日供給量の計算に渡せる上流パラメータのうち、Pokeday 側で
+ * ユーザー設定として公開するもの。おてつだい条件（タップ頻度・
+ * キャンチケ・元気・睡眠スコア）はここを通して helpParameter に流れる。
+ */
+export type PokedayHelpParameterOverrides = Pick<StrengthParameter,
+    'event'|'fieldIndex'|'expertEffect'|'isGoodCampTicketSet'|
+    'isEnergyAlwaysFull'|'sleepScore'|'tapFrequencyAwake'|'tapFrequencyAsleep'>;
+
 export type PokedayIngredientDailyDetail = {
     base: number;
     skill: number;
@@ -314,7 +323,7 @@ export function getDailyIngredientCount(
     boxItem: PokemonBoxItem,
     ingredient: IngredientName,
     options?: {
-        parameter?: Pick<StrengthParameter, 'event'|'fieldIndex'|'expertEffect'|'isGoodCampTicketSet'>;
+        parameter?: PokedayHelpParameterOverrides;
     }
 ): number {
     const countMap = getDailyIngredientCountMap(boxItem, options);
@@ -324,7 +333,7 @@ export function getDailyIngredientCount(
 export function getDailyIngredientCountMap(
     boxItem: PokemonBoxItem,
     options?: {
-        parameter?: Pick<StrengthParameter, 'event'|'fieldIndex'|'expertEffect'|'isGoodCampTicketSet'>;
+        parameter?: PokedayHelpParameterOverrides;
     }
 ): Partial<Record<IngredientName, number>> {
     const detailMap = getDailyIngredientDetailMap(boxItem, options);
@@ -339,7 +348,7 @@ export function getDailyIngredientDetailMap(
     boxItem: PokemonBoxItem,
     options?: {
         helpBonusCount?: number;
-        parameter?: Pick<StrengthParameter, 'event'|'fieldIndex'|'expertEffect'|'isGoodCampTicketSet'>;
+        parameter?: PokedayHelpParameterOverrides;
     }
 ): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
     const helpBonusCount = options?.helpBonusCount ?? 0;

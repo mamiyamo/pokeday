@@ -124,7 +124,9 @@ describe("BoxView", () => {
 		render(<BoxView entries={entries} onChange={onChange} />);
 		// 表ではなくカードで、名前と Lv・食材タイプ・性格が1枚にまとまる。
 		expect(screen.getByText("フシギバナ")).toBeTruthy();
-		expect(screen.getByText(/Lv60・スキルLv1・食材AAA/)).toBeTruthy();
+		expect(screen.getByText("Lv60")).toBeTruthy();
+		expect(screen.getByText("スキルLv1")).toBeTruthy();
+		expect(screen.getByText(/食材AAA/)).toBeTruthy();
 		expect(screen.queryByText("スキルLv")).toBeNull();
 		fireEvent.click(screen.getByLabelText(/フシギバナを候補にする/));
 		expect(onChange.mock.calls[0]?.[0][0]?.enabled).toBe(false);
@@ -162,5 +164,70 @@ describe("BoxView", () => {
 		expect(screen.queryByText("おてつだいボーナス")).toBeNull();
 		expect(screen.queryByText("きのみの数S")).toBeNull();
 		expect(screen.queryByText("スキル確率アップM")).toBeNull();
+	});
+
+	test("並べ替えで一覧の順番が変わる", () => {
+		const entries: BoxEntry[] = [
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Venusaur",
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Bulbasaur",
+						level: 50,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+		];
+		const { container } = render(<BoxView entries={entries} onChange={() => {}} />);
+		const firstRowName = () =>
+			container.querySelector("tbody tr")?.textContent ?? "";
+		// 既定はレベル降順：フシギバナ（Lv60）が先。
+		expect(firstRowName()).toContain("フシギバナ");
+		// 昇順に変えるとフシギダネ（Lv50）が先になる。
+		fireEvent.click(screen.getByRole("button", { name: "降順 ↓" }));
+		expect(firstRowName()).toContain("フシギダネ");
+		// 名前に変えて降順に戻すとフシギバナが先になる。
+		fireEvent.mouseDown(screen.getByRole("combobox"));
+		fireEvent.click(screen.getByText("名前"));
+		fireEvent.click(screen.getByRole("button", { name: "昇順 ↑" }));
+		expect(firstRowName()).toContain("フシギバナ");
+	});
+
+	test("一覧と取り込みは折りたたみできる", () => {
+		const entries: BoxEntry[] = [
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Venusaur",
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+		];
+		render(<BoxView entries={entries} onChange={() => {}} />);
+		const listSummary = screen.getByRole("button", { name: /一覧（/ });
+		expect(listSummary.getAttribute("aria-expanded")).toBe("true");
+		fireEvent.click(listSummary);
+		expect(listSummary.getAttribute("aria-expanded")).toBe("false");
+		const importSummary = screen.getByRole("button", { name: "取り込み" });
+		expect(importSummary.getAttribute("aria-expanded")).toBe("true");
+		fireEvent.click(importSummary);
+		expect(importSummary.getAttribute("aria-expanded")).toBe("false");
 	});
 });
