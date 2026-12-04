@@ -129,11 +129,18 @@ describe("BoxView", () => {
 		const onChange = vi.fn();
 		stubMatchMedia(true);
 		render(<BoxView entries={entries} onChange={onChange} />);
-		// 表ではなくカードで、名前と Lv・食材タイプ・性格が1枚にまとまる。
+		// 表ではなくカードで、名前と Lv・食材・性格が1枚にまとまる。
 		expect(screen.getByText("フシギバナ")).toBeTruthy();
 		expect(screen.getByText("Lv60")).toBeTruthy();
 		expect(screen.getByText("スキルLv1")).toBeTruthy();
-		expect(screen.getByText(/食材AAA/)).toBeTruthy();
+		// 食材タイプの文字（AAA）は出さず、スロット順の食材アイコンを
+		// 並べる。フシギバナ AAA は全枠あまいミツなので3つ出る。
+		expect(screen.queryByText(/食材AAA/)).toBeNull();
+		expect(screen.getAllByRole("img", { name: "あまいミツ" })).toHaveLength(3);
+		// 性格は名前ではなく効果表示（中立のまじめは「—」）。
+		expect(
+			screen.getByRole("img", { name: /まじめ（補正なし）/ }),
+		).toBeTruthy();
 		expect(screen.queryByText("スキルLv")).toBeNull();
 		fireEvent.click(screen.getByLabelText(/フシギバナを候補にする/));
 		expect(onChange.mock.calls[0]?.[0][0]?.enabled).toBe(false);
@@ -423,7 +430,7 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 		expect(screen.getByText("フシギバナ")).toBeTruthy();
 	});
 
-	test("ミント使用中は一覧に（ミント）と表示される", () => {
+	test("ミント使用中は一覧の性格表示が補正なし（ミント）になる", () => {
 		const entry: BoxEntry = {
 			item: new PokemonBoxItem(
 				buildBoxEntryIv({
@@ -440,7 +447,11 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 			enabled: true,
 		};
 		render(<BoxView entries={[entry]} onChange={vi.fn()} />);
-		expect(screen.getByText(/（ミント）/)).toBeTruthy();
+		// 性格は効果表示になり、ミントで無効化されると「—」＋
+		// aria-label にミントと補正なしが入る。
+		const view = screen.getByRole("img", { name: /ミント/ });
+		expect(view.getAttribute("aria-label")).toContain("補正なし");
+		expect(view.textContent).toBe("—");
 	});
 
 	test("手入力フォームにミントのチェックがあり、中立性格では無効", () => {

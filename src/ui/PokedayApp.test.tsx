@@ -80,6 +80,32 @@ describe("PokedayApp", () => {
 		expect(screen.getAllByText(/フシギバナ/).length).toBeGreaterThan(0);
 		// 自分の稼働効率の列に数値が入る（ボックスなしの「—」だけではない）。
 		expect(screen.getAllByText("稼働効率（自分）").length).toBe(3);
+		// 項目7の構造確認：「自分のチーム：」ラベルはメンバーと同じ
+		// flex 行に入っていない（1匹目だけ右にずれる原因だった）。
+		// フシギバナ＋キテルグマを含むチーム表示ブロック（＝チョコ
+		// ワッフルの4匹チーム）を取り出し、ラベルとメンバー行が
+		// 兄弟要素として分かれていることを確認する。
+		const teamBlock = screen
+			.getAllByText(/自分のチーム：/)
+			.map((label) => label.parentElement as HTMLElement)
+			.find(
+				(block) =>
+					within(block).queryByText(/フシギバナ（/) !== null &&
+					within(block).queryByText(/キテルグマ（/) !== null,
+			);
+		expect(teamBlock).toBeDefined();
+		// 子は「ラベル」と「メンバー行コンテナ」の2つだけ。
+		expect(teamBlock!.children).toHaveLength(2);
+		expect(teamBlock!.children[0]?.textContent).toContain("自分のチーム：");
+		const membersContainer = teamBlock!.children[1] as HTMLElement;
+		expect(
+			within(membersContainer).queryByText(/自分のチーム：/),
+		).toBeNull();
+		// メンバー全員が同じコンテナの直接の子として並ぶ。
+		expect(membersContainer.children.length).toBeGreaterThan(1);
+		expect(
+			within(membersContainer).getByText(/フシギバナ（/),
+		).toBeTruthy();
 	});
 
 	test("食材を「持ち越し」にすると基準の稼働日数が減り、設定が保存される", async () => {
@@ -127,9 +153,11 @@ describe("PokedayApp", () => {
 		expect(
 			await screen.findByText("食材からレシピを探す"),
 		).toBeTruthy();
+		// 閉じている間は中身を描画しない（unmountOnExit）ため、開いてから確認する。
+		fireEvent.click(screen.getByText("食材からレシピを探す"));
 		// ハチミツの行にチョコワッフル（×38・Lv1 25,484）が出る。
 		expect(
-			screen.getByText("みつあつめチョコワッフル ×38（Lv1 25,484）"),
+			await screen.findByText("みつあつめチョコワッフル ×38（Lv1 25,484）"),
 		).toBeTruthy();
 		// ナッツの行には新レシピのタネばくだんナンカレーが出る。
 		expect(
@@ -165,8 +193,11 @@ describe("PokedayApp", () => {
 			.getByText("みつあつめチョコワッフル")
 			.closest("tr") as HTMLElement;
 		const ownCells = () => within(row).getAllByRole("cell");
+		// 稼働日数は供給量だけで決まるため従来どおり。効率は UI 既定値が
+		// レシピLv65・フィールド95（2026-12-05 変更）になった分だけ上がる
+		// （旧既定 Lv30・フィールド0 では 27,911 だった）。
 		expect(ownCells()[5]?.textContent).toContain("4.41日");
-		expect(ownCells()[6]?.textContent).toContain("27,911");
+		expect(ownCells()[6]?.textContent).toContain("112,910");
 
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		const slotComboboxes = () =>
@@ -185,7 +216,7 @@ describe("PokedayApp", () => {
 
 		// 手動チーム（フシギバナ＋アブソル）の稼働日数・効率に変わる。
 		expect(ownCells()[5]?.textContent).toContain("139.43日");
-		expect(ownCells()[6]?.textContent).toContain("883");
+		expect(ownCells()[6]?.textContent).toContain("3,571");
 		expect(within(picker).getByText("手動")).toBeTruthy();
 		expect(
 			JSON.parse(
@@ -198,7 +229,7 @@ describe("PokedayApp", () => {
 		// 自動に戻すと自動チームの値に戻り、手動表示が消える。
 		fireEvent.click(within(picker).getByText("自動に戻す"));
 		expect(ownCells()[5]?.textContent).toContain("4.41日");
-		expect(ownCells()[6]?.textContent).toContain("27,911");
+		expect(ownCells()[6]?.textContent).toContain("112,910");
 		expect(within(picker).queryByText("手動")).toBeNull();
 		expect(within(picker).queryByText("自動に戻す")).toBeNull();
 		expect(
@@ -244,7 +275,7 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 		const card = screen
 			.getByText("みつあつめチョコワッフル")
 			.closest(".MuiAccordion-root") as HTMLElement;
-		expect(within(card).getAllByText("27,911").length).toBeGreaterThan(0);
+		expect(within(card).getAllByText("112,910").length).toBeGreaterThan(0);
 		// カードを開くとチームとピッカーが出る。
 		fireEvent.click(screen.getByText("みつあつめチョコワッフル"));
 		expect(
@@ -301,7 +332,7 @@ describe("PokedayApp のボックス編集", () => {
 		const ownCells = () => within(recipeRow()).getAllByRole("cell");
 		// 手動チーム（フシギバナ＋アブソル）の値。
 		expect(ownCells()[5]?.textContent).toContain("139.43日");
-		expect(ownCells()[6]?.textContent).toContain("883");
+		expect(ownCells()[6]?.textContent).toContain("3,571");
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		expect(within(picker).getByText("手動")).toBeTruthy();
 
@@ -333,10 +364,10 @@ describe("PokedayApp のボックス編集", () => {
 		const expected = calculateBoxRecipeResult({
 			items: entries.map((entry) => entry.item),
 			recipe,
+			// UI の既定値（レシピLv65・フィールド95）と同じ条件で期待値を出す。
 			parameter: createStrengthParameter({
-				recipeLevel: 30,
-				recipeBonus: 25,
-				fieldBonus: 0,
+				recipeLevel: 65,
+				fieldBonus: 95,
 				event: "none",
 				isEnergyAlwaysFull: true,
 				sleepScore: 100,

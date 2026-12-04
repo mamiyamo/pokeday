@@ -1,8 +1,15 @@
 // おてつだい条件の設定（ステップ1）。
 // 上流の EnergyParameter のうち、1日の食材獲得量に効くもの。
 // 既定値は従来の固定の前提と同じ（常時タップ・キャンチケなし・
-// 元気は常時満タン・睡眠スコア100・おてつだいボーナス0）で、
-// 既存の回帰ゲートの数値が動かないようにしてある。
+// 元気は常時満タン）で、既存の回帰ゲートの数値が動かないようにしてある。
+//
+// 睡眠スコアとおてつだいボーナス人数はステップ1から外した（2026-12-05）:
+// - 睡眠スコアは内部で常に100を使う。上流の Energy 計算では、
+//   「元気は常時満タン」のとき元気イベントが100に固定されるため
+//   睡眠スコアは結果に効かない（効くのは満タンOFFのときだけ）。
+//   過去に PokedayHelpSettings へ保存された sleepScore は読み込まない。
+// - おてつだいボーナス人数は編成（チーム）ごとに数えるため、
+//   ここでは持たない。過去に保存された helpBonusCount も読み込まない。
 import { AlwaysTap } from "./upstream";
 
 export type PokedayHelpSettings = {
@@ -10,14 +17,10 @@ export type PokedayHelpSettings = {
 	tapFrequencyAwake: number;
 	/** 寝ている間のタップ頻度（分）。1=常時タップ、0=タップなし。 */
 	tapFrequencyAsleep: number;
-	/** よいキャンプチケットを使うか（持ち越し上限×1.2）。 */
+	/** 良いキャンプチケットを使うか（持ち越し上限×1.2）。 */
 	isGoodCampTicketSet: boolean;
-	/** 元気は常時満タンか。オフにすると睡眠スコアが効いてくる。 */
+	/** 元気は常時満タンか。 */
 	isEnergyAlwaysFull: boolean;
-	/** 睡眠スコア（0-100）。元気が常時満タンでないときに効く。 */
-	sleepScore: number;
-	/** おてつだいボーナスの人数（0-4）。 */
-	helpBonusCount: number;
 };
 
 export const DEFAULT_POKEDAY_HELP_SETTINGS: PokedayHelpSettings = {
@@ -25,8 +28,6 @@ export const DEFAULT_POKEDAY_HELP_SETTINGS: PokedayHelpSettings = {
 	tapFrequencyAsleep: AlwaysTap,
 	isGoodCampTicketSet: false,
 	isEnergyAlwaysFull: true,
-	sleepScore: 100,
-	helpBonusCount: 0,
 };
 
 export const HELP_SETTINGS_STORAGE_KEY = "PokedayHelpSettings";
@@ -38,13 +39,19 @@ export function loadHelpSettings(): PokedayHelpSettings {
 			return { ...DEFAULT_POKEDAY_HELP_SETTINGS };
 		}
 		const parsed = JSON.parse(raw) as Partial<PokedayHelpSettings>;
+		// sleepScore / helpBonusCount が保存されていても無視する
+		// （型に無いキーはここで明示的に落とす）。
 		return {
-			...DEFAULT_POKEDAY_HELP_SETTINGS,
-			...parsed,
 			tapFrequencyAwake: clampTapFrequency(parsed.tapFrequencyAwake),
 			tapFrequencyAsleep: clampTapFrequency(parsed.tapFrequencyAsleep),
-			sleepScore: clampNumber(parsed.sleepScore, 0, 100, 100),
-			helpBonusCount: clampNumber(parsed.helpBonusCount, 0, 4, 0),
+			isGoodCampTicketSet:
+				typeof parsed.isGoodCampTicketSet === "boolean"
+					? parsed.isGoodCampTicketSet
+					: DEFAULT_POKEDAY_HELP_SETTINGS.isGoodCampTicketSet,
+			isEnergyAlwaysFull:
+				typeof parsed.isEnergyAlwaysFull === "boolean"
+					? parsed.isEnergyAlwaysFull
+					: DEFAULT_POKEDAY_HELP_SETTINGS.isEnergyAlwaysFull,
 		};
 	} catch {
 		return { ...DEFAULT_POKEDAY_HELP_SETTINGS };
@@ -71,16 +78,4 @@ function clampTapFrequency(value: unknown): number {
 		return value;
 	}
 	return Math.max(2, Math.min(1440, Math.floor(value)));
-}
-
-function clampNumber(
-	value: unknown,
-	min: number,
-	max: number,
-	fallback: number,
-): number {
-	if (typeof value !== "number" || Number.isNaN(value)) {
-		return fallback;
-	}
-	return Math.max(min, Math.min(max, Math.floor(value)));
 }

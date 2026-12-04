@@ -11,6 +11,7 @@ import {
 	calculateMinimumWorkDaysDetail,
 	createPokedayHelpParameterWith,
 	getDailyIngredientDetailMap,
+	getDailyIngredientDetailMapWithStrengthParameter,
 	getRecipeFinalEnergy,
 } from "./Pokeday";
 import {
@@ -19,7 +20,9 @@ import {
 	boxEntryToFormValues,
 	buildBoxEntryIv,
 	calculateBoxRecipeResult,
+	countTeamHelpingBonus,
 	createBoxEntry,
+	getIngredientSlotNames,
 	isFavoriteEntry,
 	loadBoxEntries,
 	loadBoxSort,
@@ -334,6 +337,149 @@ describe("calculateBoxRecipeResult", () => {
 		expect(result.totalDays).toBeNull();
 		expect(result.energyPerDay).toBeNull();
 		expect(result.team).toEqual([]);
+	});
+
+	test("おてつだいボーナスはチームのメンバーから数えて適用する", () => {
+		// フシギバナとキテルグマが「おてつだいボーナス」を解放済み
+		// （Lv10枠・Lv60）で持つボックス。人数は2になるはず。
+		const withBonus = (pokemonName: string) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel: 1,
+					ingredient: "AAA",
+					subSkills: new SubSkillList({
+						lv10: new SubSkill("Helping Bonus"),
+					}),
+				}),
+			);
+		const items = [
+			withBonus("Venusaur"),
+			withBonus("Bewear"),
+			makeItem("Toxicroak"),
+			makeItem("Absol"),
+		];
+		const result = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(result.helpBonusCount).toBe(2);
+		// ボーナスなしの同じ顔ぶれより稼働日数が減り、効率が上がる。
+		const plain = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(plain.helpBonusCount).toBe(0);
+		expect(result.totalDays).toBeLessThan(plain.totalDays ?? Infinity);
+		expect(result.energyPerDay).toBeGreaterThan(plain.energyPerDay ?? 0);
+		// 配線チェック：helpBonusCount=2 で供給量を取り直した直接計算と一致する。
+		const requirements = recipe.ingredients.map(
+			(ingredient) => ingredient.count * 3,
+		);
+		const rates = result.team.map((item) =>
+			recipe.ingredients.map(
+				(ingredient) =>
+					getDailyIngredientDetailMapWithStrengthParameter(
+						item,
+						helpParameter,
+						2,
+					)[ingredient.name]?.total ?? 0,
+			),
+		);
+		const direct = calculateMinimumWorkDaysDetail(requirements, rates);
+		expect(result.totalDays).toBeCloseTo(direct?.totalDays ?? 0, 9);
+	});
+});
+
+describe("countTeamHelpingBonus", () => {
+	const withSubSkill = (
+		pokemonName: string,
+		level: number,
+		slot: "lv10" | "lv50",
+		skillName: string,
+	) =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					[slot]: new SubSkill(skillName as never),
+				}),
+			}),
+		);
+
+	test("解放済みのおてつだいボーナスの匹数を数える", () => {
+		const team = [
+			withSubSkill("Venusaur", 60, "lv10", "Helping Bonus"),
+			withSubSkill("Bewear", 60, "lv10", "Helping Bonus"),
+			makeItem("Absol"),
+		];
+		expect(countTeamHelpingBonus(team)).toBe(2);
+	});
+
+	test("まだ解放されていない枠のおてつだいボーナスは数えない", () => {
+		// Lv50枠は Lv30 では未解放。
+		const team = [withSubSkill("Venusaur", 30, "lv50", "Helping Bonus")];
+		expect(countTeamHelpingBonus(team)).toBe(0);
+	});
+
+	test("別のサブスキルは数えず、上限は4", () => {
+		expect(
+			countTeamHelpingBonus([
+				withSubSkill("Venusaur", 60, "lv10", "Helping Speed M"),
+			]),
+		).toBe(0);
+		const five = ["Venusaur", "Bewear", "Toxicroak", "Absol", "Pikachu"].map(
+			(name) => withSubSkill(name, 60, "lv10", "Helping Bonus"),
+		);
+		expect(countTeamHelpingBonus(five)).toBe(4);
+	});
+});
+
+describe("getIngredientSlotNames", () => {
+	test("食材タイプの文字順にスロットの食材を返す", () => {
+		const ivAbc = new PokemonIv({
+			pokemonName: "Venusaur",
+			level: 60,
+			skillLevel: 1,
+			ingredient: "ABC",
+		});
+		expect(getIngredientSlotNames(ivAbc)).toEqual([
+			ivAbc.pokemon.ing1.name,
+			ivAbc.pokemon.ing2.name,
+			ivAbc.pokemon.ing3!.name,
+		]);
+		const ivAac = new PokemonIv({
+			pokemonName: "Venusaur",
+			level: 60,
+			skillLevel: 1,
+			ingredient: "AAC",
+		});
+		expect(getIngredientSlotNames(ivAac)).toEqual([
+			ivAac.pokemon.ing1.name,
+			ivAac.pokemon.ing1.name,
+			ivAac.pokemon.ing3!.name,
+		]);
+		const ivAaa = new PokemonIv({
+			pokemonName: "Venusaur",
+			level: 60,
+			skillLevel: 1,
+			ingredient: "AAA",
+		});
+		expect(getIngredientSlotNames(ivAaa)).toEqual([
+			ivAaa.pokemon.ing1.name,
+			ivAaa.pokemon.ing1.name,
+			ivAaa.pokemon.ing1.name,
+		]);
 	});
 });
 
