@@ -41,20 +41,27 @@ import {
 } from "../calc/Pokeday";
 import {
 	calculateBoxRecipeResult,
+	loadAutoTeams,
 	loadBoxEntries,
 	loadIngredientEnabled,
 	loadManualTeams,
+	migrateAutoTeams,
 	migrateManualTeams,
+	pruneAutoTeams,
 	pruneManualTeams,
+	resolveAutoTeam,
 	resolveManualTeam,
+	saveAutoTeams,
 	saveBoxEntries,
 	saveIngredientEnabled,
 	saveManualTeams,
 	selectRecipeTeam,
 	setIngredientEnabled,
 	RECIPE_TEAM_SIZE,
+	type AutoTeams,
 	type BoxDetailMaps,
 	type BoxEntry,
+	type BoxRecipeResult,
 	type ManualTeams,
 	type RecipeIngredientEnabled,
 } from "../calc/box";
@@ -194,7 +201,7 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 				)}
 			</Box>
 			<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-				枠ごとにポケモンを選べます。何も選ばなければ自動選択（供給量が多い上位5匹）になります。
+				枠ごとにポケモンを選べます。何も選ばなければ「自動編成」のチームになります。
 			</Typography>
 			<Box
 				sx={{
@@ -585,10 +592,10 @@ const EMPTY_INGREDIENT_ENABLED: Partial<Record<string, boolean>> = {};
 export default function PokedayApp(): React.JSX.Element {
 	const theme = useTheme();
 	const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
-	// 既定値は現在のゲーム内最大（レシピレベル65・フィールドボーナス95）。
+	// 既定値は現在のゲーム内最大（レシピレベル70・フィールドボーナス95）。
 	// この2つは localStorage に保存していないため、既定値の変更が
 	// そのまま全員に効く（保存済みの値に上書きされることはない）。
-	const [recipeLevel, setRecipeLevel] = React.useState(65);
+	const [recipeLevel, setRecipeLevel] = React.useState(70);
 	const [fieldBonus, setFieldBonus] = React.useState(95);
 	const [event, setEvent] = React.useState("none");
 	const [mealCount, setMealCount] = React.useState<1 | 3>(3);
@@ -678,6 +685,9 @@ export default function PokedayApp(): React.JSX.Element {
 		setManualTeams((prev) =>
 			migrateManualTeams(prev, boxEntriesRef.current, nextEntries),
 		);
+		setAutoTeams((prev) =>
+			migrateAutoTeams(prev, boxEntriesRef.current, nextEntries),
+		);
 		setBoxEntries(nextEntries);
 	}, []);
 
@@ -688,6 +698,17 @@ export default function PokedayApp(): React.JSX.Element {
 	React.useEffect(() => {
 		saveManualTeams(manualTeams);
 	}, [manualTeams]);
+
+	// 自動編成のスナップショット：localStorage（キー PokedayAutoTeams）
+	// から読み込み、変更時に保存する。「自動編成」ボタンを押した
+	// ときだけ中身が作り直され、それ以外の操作ではチームも
+	// 計算対象の食材も変わらない。
+	const [autoTeams, setAutoTeams] = React.useState<AutoTeams>(() =>
+		loadAutoTeams(),
+	);
+	React.useEffect(() => {
+		saveAutoTeams(autoTeams);
+	}, [autoTeams]);
 
 	// 食材の集める／持ち越し：localStorage（キー PokedayIngredientEnabled）
 	// から読み込み、変更時に保存する。既定はすべて ON。
@@ -705,10 +726,11 @@ export default function PokedayApp(): React.JSX.Element {
 		[],
 	);
 
-	// ボックスから消えたポケモンを手動チームから落とす。
-	// チェックOFFだけでは落とさない（再チェックで復活する）。
+	// ボックスから消えたポケモンを手動チーム・自動編成スナップショット
+	// から落とす。チェックOFFだけでは落とさない（再チェックで復活する）。
 	React.useEffect(() => {
 		setManualTeams((prev) => pruneManualTeams(prev, boxEntries));
+		setAutoTeams((prev) => pruneAutoTeams(prev, boxEntries));
 	}, [boxEntries]);
 
 	// 計算の「候補」にチェックしたポケモンだけを使う。
@@ -770,6 +792,33 @@ export default function PokedayApp(): React.JSX.Element {
 		[helpParameter, ingredientNames, baselineConfig],
 	);
 
+	// 「自動編成」ボタン：現在のボックス・食材ON/OFF・おてつだい条件で
+	// 全レシピのチームを組み直し、スナップショットとして固定する。
+	// 自動選択が走るのはこのタイミングだけ。
+	const handleAutoTeam = React.useCallback(() => {
+		const next: AutoTeams = {};
+		for (const group of pokedayRecipeGroups) {
+			for (const recipe of group.recipes) {
+				const enabledIngredients = filterEnabledIngredients(
+					recipe,
+					ingredientEnabled[recipe.name],
+				);
+				const team = selectRecipeTeam(
+					checkedBoxItems,
+					{ ...recipe, ingredients: enabledIngredients },
+					boxDetailMaps,
+				);
+				next[recipe.name] = {
+					members: team.map((item) => item.serialize()),
+					ingredients: enabledIngredients.map(
+						(ingredient) => ingredient.name,
+					),
+				};
+			}
+		}
+		setAutoTeams(next);
+	}, [checkedBoxItems, boxDetailMaps, ingredientEnabled]);
+
 	const rowsByGroup = React.useMemo(() => {
 		return pokedayRecipeGroups.map((group) => {
 			const rows: RecipeRow[] = group.recipes.map((recipe) => {
@@ -804,30 +853,58 @@ export default function PokedayApp(): React.JSX.Element {
 					baselineTotalDays === null || baselineTotalDays <= 0
 						? null
 						: (finalEnergy * mealCount) / baselineTotalDays;
-				// 自分のボックス：手動チームがあればそれを使い、なければ
-				// チェック済みのポケモンから供給量上位5匹を自動選択し、
-				// 同じLPで最小稼働日数を求める。チーム選択・LP ともに
-				// ON の食材だけを対象にする。
-				const autoTeam = selectRecipeTeam(
-					checkedBoxItems,
-					enabledRecipe,
-					boxDetailMaps,
-				);
+				// 自分のボックス：手動チームがあればそれを使い（従来どおり
+				// 現在の ON の食材で計算する）、なければ「自動編成」の
+				// スナップショットのチームを使う。スナップショットが
+				// 無い（まだボタンを押していない）レシピは「—」表示。
+				// スナップショットがある場合は、編成した時点で ON だった
+				// 食材の顔ぶれで計算するので、後から食材を ON/OFF しても
+				// チームも数値も変わらない（次にボタンを押すまで）。
 				const manual = resolveManualTeam(
 					manualTeams[recipe.name],
 					checkedBoxItems,
 				);
 				const isManual = manual.isManual;
-				const displayTeam = isManual ? manual.team : autoTeam;
-				const boxResult = calculateBoxRecipeResult({
-					items: checkedBoxItems,
-					recipe: enabledRecipe,
-					parameter,
-					helpParameter,
-					mealCount,
-					detailMaps: boxDetailMaps,
-					team: displayTeam,
-				});
+				const snapshot = autoTeams[recipe.name];
+				const displayTeam = isManual
+					? manual.team
+					: resolveAutoTeam(snapshot, checkedBoxItems);
+				let boxResult: BoxRecipeResult;
+				if (isManual) {
+					boxResult = calculateBoxRecipeResult({
+						items: checkedBoxItems,
+						recipe: enabledRecipe,
+						parameter,
+						helpParameter,
+						mealCount,
+						detailMaps: boxDetailMaps,
+						team: displayTeam,
+					});
+				} else if (snapshot === undefined || displayTeam.length === 0) {
+					boxResult = {
+						team: [],
+						totalDays: null,
+						energyPerDay: null,
+						workDaysByPokemon: [],
+						helpBonusCount: 0,
+					};
+				} else {
+					const snapshotRecipe = {
+						...recipe,
+						ingredients: recipe.ingredients.filter((ingredient) =>
+							snapshot.ingredients.includes(ingredient.name),
+						),
+					};
+					boxResult = calculateBoxRecipeResult({
+						items: checkedBoxItems,
+						recipe: snapshotRecipe,
+						parameter,
+						helpParameter,
+						mealCount,
+						detailMaps: boxDetailMaps,
+						team: displayTeam,
+					});
+				}
 				const boxDiffPercent =
 					boxResult.energyPerDay === null || energyPerDay === null
 						? null
@@ -869,6 +946,7 @@ export default function PokedayApp(): React.JSX.Element {
 		checkedBoxItems,
 		boxDetailMaps,
 		manualTeams,
+		autoTeams,
 		ingredientEnabled,
 	]);
 
@@ -985,7 +1063,7 @@ export default function PokedayApp(): React.JSX.Element {
 						label="レシピレベル"
 						value={recipeLevel}
 						min={1}
-						max={65}
+						max={70}
 						onChange={(v) => setRecipeLevel(v)}
 					/>
 					<NumericTextField
@@ -1207,6 +1285,29 @@ export default function PokedayApp(): React.JSX.Element {
 				エナジーが多い料理です。「基準」は決まった強いポケモン、「自分」はボックスの
 				ポケモンで計算しています。
 			</Typography>
+			<Box
+				sx={{
+					display: "flex",
+					alignItems: "center",
+					gap: 1,
+					flexWrap: "wrap",
+					mb: 1,
+				}}
+			>
+				<Button
+					variant="contained"
+					onClick={handleAutoTeam}
+					disabled={checkedBoxItems.length === 0}
+					sx={{ minHeight: 44 }}
+				>
+					自動編成
+				</Button>
+				<Typography variant="body2" color="text.secondary">
+					{Object.keys(autoTeams).length > 0
+						? "チームは「自動編成」を押した時点のものです。ボックスや食材のON/OFFを変えたら、もう一度押すと組み直します。"
+						: "ボックスのポケモンで料理ごとのチームを組みます。押すまでは「自分」の欄は「—」です。"}
+				</Typography>
+			</Box>
 
 			{rowsByGroup.map(({ group, rows }) => (
 				<Accordion key={group.category} defaultExpanded>
@@ -1406,8 +1507,12 @@ export default function PokedayApp(): React.JSX.Element {
 			<Typography variant="caption" color="text.secondary" sx={{ mt: 2, display: "block" }}>
 				稼働効率＝最終エナジー×食数÷合計稼働日数。大きいほど効率がよい。
 				合計稼働日数はチーム合計の稼働日数（並行稼働の合計）で、カレンダー日数ではない。
-				自分のボックスでは、チェックしたポケモンのうち、そのレシピの食材供給量が多い上位5匹をチームとして自動選択する。
-				各レシピの詳細にあるチーム選択で枠を変えると、そのレシピだけ手動チームになり「手動」と表示される。
+				自分のボックスのチームは、ステップ3の「自動編成」を押したときだけ組みます。
+				必要な食材をすべて持って来られる顔ぶれを優先し、そのうえで稼働日数が少なくなるように選びます。
+				食材のON/OFFやボックスの変更は、次にボタンを押すまで自分のチームには反映されません
+				（削除したポケモンだけはその場でチームから外れます）。
+				各レシピの詳細にあるチーム選択で枠を変えると、そのレシピだけ手動チームになり「手動」と表示されます。
+				「自動に戻す」と、スナップショットのチームに戻ります。
 				各レシピの食材のスイッチで「持ち越し」にすると、その食材は
 				最初から持っている前提として必要数から外れる（集める手間が
 				いらない分、稼働日数が短くなる）。
