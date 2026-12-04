@@ -3,8 +3,6 @@ import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
 import Box from "@mui/material/Box";
-import Card from "@mui/material/Card";
-import CardContent from "@mui/material/CardContent";
 import Checkbox from "@mui/material/Checkbox";
 import Container from "@mui/material/Container";
 import FormControl from "@mui/material/FormControl";
@@ -27,11 +25,20 @@ import {
 	calculateMinimumWorkDaysDetail,
 	createPokedayHelpParameterWith,
 	defaultIngredientBaselinePokemonConfig,
+	getDailyIngredientDetailMap,
 	getIngredientBaselineDetailMaps,
 	getRecipeFinalEnergy,
 	ingredientBaselineSources,
 	type IngredientBaselinePokemonConfig,
 } from "../calc/Pokeday";
+import {
+	calculateBoxRecipeResult,
+	loadBoxEntries,
+	saveBoxEntries,
+	type BoxDetailMaps,
+	type BoxEntry,
+} from "../calc/box";
+import BoxView from "./BoxView";
 import {
 	createStrengthParameter,
 	upstreamEvents,
@@ -56,6 +63,12 @@ type RecipeRow = {
 	greatSuccessExpectedEnergy: number;
 	baselineTotalDays: number | null;
 	energyPerDay: number | null;
+	boxTotalDays: number | null;
+	boxEnergyPerDay: number | null;
+	/** 自分のボックスの稼働効率と基準の差（%）。ボックス未使用時は null。 */
+	boxDiffPercent: number | null;
+	/** レシピに使われた自分のチーム（名前と稼働日数）。 */
+	boxTeam: { name: string; workDays: number }[];
 };
 
 export default function PokedayApp(): React.JSX.Element {
@@ -107,6 +120,32 @@ export default function PokedayApp(): React.JSX.Element {
 		>[1];
 	}, []);
 
+	// ボックス：localStorage（キー PokedayBox）から読み込み、変更時に保存する。
+	const [boxEntries, setBoxEntries] = React.useState<BoxEntry[]>(() =>
+		loadBoxEntries(),
+	);
+	React.useEffect(() => {
+		saveBoxEntries(boxEntries);
+	}, [boxEntries]);
+
+	// 計算の「候補」にチェックしたポケモンだけを使う。
+	const checkedBoxItems = React.useMemo(
+		() => boxEntries.filter((entry) => entry.enabled).map((entry) => entry.item),
+		[boxEntries],
+	);
+
+	// チェック済みボックスの1日あたり食材供給量（全レシピで一度だけ計算する）。
+	const boxDetailMaps: BoxDetailMaps = React.useMemo(() => {
+		const maps: BoxDetailMaps = new Map();
+		for (const item of checkedBoxItems) {
+			maps.set(
+				item.id,
+				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+			);
+		}
+		return maps;
+	}, [checkedBoxItems, helpParameter]);
+
 	// 基準ポケモンの1日あたり食材供給量（全レシピの食材分を一度だけ計算する）。
 	const baselineDetailMaps = React.useMemo(
 		() =>
@@ -143,12 +182,33 @@ export default function PokedayApp(): React.JSX.Element {
 					baselineTotalDays === null || baselineTotalDays <= 0
 						? null
 						: (finalEnergy * mealCount) / baselineTotalDays;
+				// 自分のボックス：チェック済みのポケモンから供給量上位5匹を
+				// チームとして自動選択し、同じLPで最小稼働日数を求める。
+				const boxResult = calculateBoxRecipeResult({
+					items: checkedBoxItems,
+					recipe,
+					parameter,
+					helpParameter,
+					mealCount,
+					detailMaps: boxDetailMaps,
+				});
+				const boxDiffPercent =
+					boxResult.energyPerDay === null || energyPerDay === null
+						? null
+						: ((boxResult.energyPerDay - energyPerDay) / energyPerDay) * 100;
 				return {
 					recipe,
 					finalEnergy,
 					greatSuccessExpectedEnergy,
 					baselineTotalDays,
 					energyPerDay,
+					boxTotalDays: boxResult.totalDays,
+					boxEnergyPerDay: boxResult.energyPerDay,
+					boxDiffPercent,
+					boxTeam: boxResult.team.map((item, index) => ({
+						name: pokemonLabel(item.iv.pokemonName),
+						workDays: boxResult.workDaysByPokemon[index] ?? 0,
+					})),
 				};
 			});
 			// 稼働効率が高い順に並べる。
@@ -157,14 +217,13 @@ export default function PokedayApp(): React.JSX.Element {
 		});
 	}, [
 		parameter,
+		helpParameter,
 		mealCount,
 		greatSuccessRatePercent,
 		baselineDetailMaps,
+		checkedBoxItems,
+		boxDetailMaps,
 	]);
-
-	// boxItems は計算層では受け取れる形にしてある（MVP では空）。
-	// ボックス入力 UI はフェーズ2で追加する。
-	const boxItems: never[] = [];
 
 	return (
 		<Container maxWidth="md" sx={{ py: 3 }}>
@@ -174,7 +233,8 @@ export default function PokedayApp(): React.JSX.Element {
 			<Typography variant="body2" color="text.secondary" gutterBottom>
 				料理の最終エナジーと、必要な食材を集めるのにかかる稼働時間から、
 				料理ごとの稼働効率（エナジー ÷ 稼働日数）を見ます。
-				基準ポケモンでの比較です。自分のボックスでの計算は準備中です。
+				基準ポケモンと自分のボックスの両方で比べられます。
+				ボックスが空のときは基準のみ表示します。
 			</Typography>
 
 			<Paper sx={{ p: 2, mb: 2 }}>
@@ -322,19 +382,7 @@ export default function PokedayApp(): React.JSX.Element {
 				</Box>
 			</Paper>
 
-			<Card sx={{ mb: 2 }}>
-				<CardContent>
-					<Typography variant="subtitle1" gutterBottom>
-						ボックス入力（準備中）
-					</Typography>
-					<Typography variant="body2" color="text.secondary">
-						自分のボックスのポケモンでの計算は、後のフェーズで追加します。
-						計算層はすでにボックス（{boxItems.length}
-						匹）を受け取れる形になっています。
-						取り込み方法は、既存ツールのボックスJSONの貼り付けを予定しています。
-					</Typography>
-				</CardContent>
-			</Card>
+			<BoxView entries={boxEntries} onChange={setBoxEntries} />
 
 			{rowsByGroup.map(({ group, rows }) => (
 				<Accordion key={group.category} defaultExpanded>
@@ -350,6 +398,9 @@ export default function PokedayApp(): React.JSX.Element {
 									<TableCell align="right">大成功期待値</TableCell>
 									<TableCell align="right">合計稼働日数（基準）</TableCell>
 									<TableCell align="right">稼働効率（基準）</TableCell>
+									<TableCell align="right">合計稼働日数（自分）</TableCell>
+									<TableCell align="right">稼働効率（自分）</TableCell>
+									<TableCell align="right">差（自分/基準）</TableCell>
 								</TableRow>
 							</TableHead>
 							<TableBody>
@@ -371,6 +422,21 @@ export default function PokedayApp(): React.JSX.Element {
 											{row.energyPerDay === null
 												? "—"
 												: formatNumber(row.energyPerDay)}
+										</TableCell>
+										<TableCell align="right">
+											{row.boxTotalDays === null
+												? "—"
+												: formatDays(row.boxTotalDays)}
+										</TableCell>
+										<TableCell align="right">
+											{row.boxEnergyPerDay === null
+												? "—"
+												: formatNumber(row.boxEnergyPerDay)}
+										</TableCell>
+										<TableCell align="right">
+											{row.boxDiffPercent === null
+												? "—"
+												: `${row.boxDiffPercent >= 0 ? "+" : ""}${row.boxDiffPercent.toFixed(1)}%`}
 										</TableCell>
 									</TableRow>
 								))}
@@ -399,6 +465,17 @@ export default function PokedayApp(): React.JSX.Element {
 											)
 											.join("、")}
 									</Typography>
+									{row.boxTeam.length > 0 && (
+										<Typography variant="body2" color="text.secondary">
+											自分のチーム：
+											{row.boxTeam
+												.map(
+													(member) =>
+														`${member.name}（${member.workDays.toFixed(2)}日）`,
+												)
+												.join("、")}
+										</Typography>
+									)}
 								</Box>
 							))}
 						</Box>
@@ -408,6 +485,7 @@ export default function PokedayApp(): React.JSX.Element {
 			<Typography variant="caption" color="text.secondary" sx={{ mt: 2, display: "block" }}>
 				稼働効率＝最終エナジー×食数÷合計稼働日数。大きいほど効率がよい。
 				合計稼働日数はチーム合計の稼働日数（並行稼働の合計）で、カレンダー日数ではない。
+				自分のボックスでは、チェックしたポケモンのうち、そのレシピの食材供給量が多い上位5匹をチームとして自動選択する。
 				おてつだいの前提は24時間・常時タップ・元気は常時満タン・睡眠スコア100・好物のきのみなし。
 			</Typography>
 		</Container>

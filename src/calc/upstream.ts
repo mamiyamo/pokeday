@@ -35,5 +35,16 @@ export {
 	IngredientNames,
 	type IngredientName,
 } from "../../upstream/src/data/pokemons";
-export { PokemonBoxItem } from "../../upstream/src/util/Box/PokemonBox";
+export { PokemonBoxItem, deserializeBoxItem } from "../../upstream/src/util/Box/PokemonBox";
 export { default as upstreamEvents } from "../../upstream/src/data/events";
+export { IngredientTypes } from "../../upstream/src/util/PokemonIv";
+
+/**
+ * サブスキルの解放レベル（上流が正）。
+ * 出典: upstream/src/util/SubSkillList.ts の SubSkillListProps
+ * （lv10 / lv25 / lv50 / lv70 / lv80）と getActiveSubSkills(level)。
+ * 旧コードで使われていた [10, 25, 50, 75, 100] は古い仕様で、
+ * lv75 / lv100 は上流の SubSkillList には存在しない（コンストラクタで無視される）。
+ */
+export const SUBSKILL_UNLOCK_LEVELS = [10, 25, 50, 70, 80] as const;
+export type SubSkillUnlockLevel = (typeof SUBSKILL_UNLOCK_LEVELS)[number];

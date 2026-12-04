@@ -16,6 +16,7 @@ import {
     noFavoriteFieldIndex,
     recipeLevelBonus,
     StrengthParameter,
+    SUBSKILL_UNLOCK_LEVELS,
     SubSkill,
     SubSkillList,
     SubSkillListProps,
@@ -110,7 +111,12 @@ function buildIngredientBaselineSubSkills(
     if (config.helpingSpeedS) {
         selectedSkills.push(new SubSkill('Helping Speed S'));
     }
-    const activeLevels: (10|25|50|75|100)[] = config.level === 30 ? [10, 25] : [10, 25, 50, 75, 100];
+    // 解放済みのサブスキル枠だけに割り当てる（上流の解放レベルが正）。
+    // Lv30 → [10, 25]、Lv60 → [10, 25, 50]。4個目の選択スキルは
+    // Lv60 では未解放のため、どちらの仕様でも計算には入らない。
+    const activeLevels = SUBSKILL_UNLOCK_LEVELS.filter(
+        (level) => level <= config.level,
+    );
     const props: Partial<SubSkillListProps> = {};
     activeLevels.forEach((level, index) => {
         const subSkill = selectedSkills[index];
