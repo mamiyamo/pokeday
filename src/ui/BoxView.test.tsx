@@ -1,10 +1,27 @@
 // @vitest-environment jsdom
 // ボックスUIのテスト：貼り付け取り込み・候補チェック・削除・手入力追加。
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { PokemonBoxItem, PokemonIv } from "../calc/upstream";
 import BoxView from "./BoxView";
 import type { BoxEntry } from "../calc/box";
+
+/** useMediaQuery 用に window.matchMedia を差し替える。 */
+function stubMatchMedia(matchesNarrow: boolean) {
+	vi.stubGlobal(
+		"matchMedia",
+		(query: string) => ({
+			matches: matchesNarrow && query.includes("max-width:599.95px"),
+			media: query,
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false,
+		}),
+	);
+}
 
 function serialized(pokemonName: string, level = 60): string {
 	return new PokemonBoxItem(
@@ -15,6 +32,10 @@ function serialized(pokemonName: string, level = 60): string {
 describe("BoxView", () => {
 	beforeEach(() => {
 		vi.stubGlobal("confirm", () => true);
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
 	});
 
 	test("JSONを貼り付けて取り込める", () => {
@@ -82,5 +103,32 @@ describe("BoxView", () => {
 		expect(onChange.mock.calls[0]?.[0][0]?.item.iv.pokemonName).toBe(
 			"Bulbasaur",
 		);
+	});
+
+	test("狭い画面ではカード表示になり、候補チェックと削除ができる", () => {
+		const entries: BoxEntry[] = [
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Venusaur",
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+		];
+		const onChange = vi.fn();
+		stubMatchMedia(true);
+		render(<BoxView entries={entries} onChange={onChange} />);
+		// 表ではなくカードで、名前と Lv・食材タイプ・性格が1枚にまとまる。
+		expect(screen.getByText("フシギバナ")).toBeTruthy();
+		expect(screen.getByText(/Lv60・スキルLv1・食材AAA/)).toBeTruthy();
+		expect(screen.queryByText("スキルLv")).toBeNull();
+		fireEvent.click(screen.getByLabelText(/フシギバナを候補にする/));
+		expect(onChange.mock.calls[0]?.[0][0]?.enabled).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "削除" }));
+		expect(onChange.mock.calls[1]?.[0]).toHaveLength(0);
 	});
 });

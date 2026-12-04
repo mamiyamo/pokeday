@@ -6,12 +6,14 @@ import AccordionSummary from "@mui/material/AccordionSummary";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
+import Chip from "@mui/material/Chip";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import FormControl from "@mui/material/FormControl";
 import InputLabel from "@mui/material/InputLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
 import Select from "@mui/material/Select";
+import Stack from "@mui/material/Stack";
 import Table from "@mui/material/Table";
 import TableBody from "@mui/material/TableBody";
 import TableCell from "@mui/material/TableCell";
@@ -19,6 +21,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
+import { useMediaQuery, useTheme } from "@mui/material";
 import React from "react";
 import {
 	MAX_BOX_ENTRIES,
@@ -98,7 +101,7 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 
 	return (
 		<Box sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}>
-			<FormControl size="small" sx={{ minWidth: 180 }}>
+			<FormControl size="small" sx={{ minWidth: 180, width: { xs: "100%", sm: "auto" } }}>
 				<InputLabel>ポケモン</InputLabel>
 				<Select
 					label="ポケモン"
@@ -119,7 +122,7 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 				value={level}
 				onChange={(e) => setLevel(Number(e.target.value) || 1)}
 				slotProps={{ htmlInput: { min: 1, max: 60 } }}
-				sx={{ width: 90 }}
+				sx={{ width: { xs: "100%", sm: 90 } }}
 			/>
 			<TextField
 				label="スキルレベル"
@@ -128,9 +131,9 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 				value={skillLevel}
 				onChange={(e) => setSkillLevel(Number(e.target.value) || 1)}
 				slotProps={{ htmlInput: { min: 1, max: 8 } }}
-				sx={{ width: 110 }}
+				sx={{ width: { xs: "100%", sm: 110 } }}
 			/>
-			<FormControl size="small" sx={{ minWidth: 110 }}>
+			<FormControl size="small" sx={{ minWidth: 110, width: { xs: "100%", sm: "auto" } }}>
 				<InputLabel>食材タイプ</InputLabel>
 				<Select
 					label="食材タイプ"
@@ -144,7 +147,7 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 					))}
 				</Select>
 			</FormControl>
-			<FormControl size="small" sx={{ minWidth: 130 }}>
+			<FormControl size="small" sx={{ minWidth: 130, width: { xs: "100%", sm: "auto" } }}>
 				<InputLabel>性格</InputLabel>
 				<Select
 					label="性格"
@@ -159,7 +162,11 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 				</Select>
 			</FormControl>
 			{SUBSKILL_SLOT_LEVELS.map((slotLevel) => (
-				<FormControl key={slotLevel} size="small" sx={{ minWidth: 170 }}>
+				<FormControl
+					key={slotLevel}
+					size="small"
+					sx={{ minWidth: 170, width: { xs: "100%", sm: "auto" } }}
+				>
 					<InputLabel>{`サブスキル Lv${slotLevel}`}</InputLabel>
 					<Select
 						label={`サブスキル Lv${slotLevel}`}
@@ -185,8 +192,14 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 				size="small"
 				value={nickname}
 				onChange={(e) => setNickname(e.target.value)}
+				sx={{ width: { xs: "100%", sm: "auto" } }}
 			/>
-			<Button variant="contained" size="small" onClick={handleAdd}>
+			<Button
+				variant="contained"
+				size="small"
+				sx={{ minHeight: 44, px: 2 }}
+				onClick={handleAdd}
+			>
 				追加する
 			</Button>
 			{error !== "" && (
@@ -253,12 +266,17 @@ export default function BoxView({
 	};
 
 	const enabledCount = entries.filter((entry) => entry.enabled).length;
+	const theme = useTheme();
+	const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
 
 	return (
-		<Paper sx={{ p: 2, mb: 2 }}>
-			<Typography variant="subtitle1" gutterBottom>
-				ボックス（自分のポケモン）
-			</Typography>
+		<Paper sx={{ p: { xs: 1.5, sm: 2 }, mb: 2 }}>
+			<Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+				<Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+					ボックス（自分のポケモン）
+				</Typography>
+				<Chip label="ステップ 2" size="small" variant="outlined" />
+			</Box>
 			<Typography variant="body2" color="text.secondary" gutterBottom>
 				既存ツール（PstPokeBox）の JSON
 				を貼り付けて取り込むか、下のフォームから手入力で追加できます。
@@ -282,6 +300,7 @@ export default function BoxView({
 				<Button
 					variant="contained"
 					size="small"
+					sx={{ minHeight: 44, px: 2 }}
 					onClick={handleImport}
 					disabled={importText.trim() === ""}
 				>
@@ -291,6 +310,7 @@ export default function BoxView({
 					variant="outlined"
 					size="small"
 					color="error"
+					sx={{ minHeight: 44, px: 2 }}
 					onClick={handleClearAll}
 					disabled={entries.length === 0}
 				>
@@ -307,24 +327,22 @@ export default function BoxView({
 				</Typography>
 			)}
 
-			{entries.length > 0 && (
-				<Table size="small" sx={{ mb: 2 }}>
-					<TableHead>
-						<TableRow>
-							<TableCell>候補</TableCell>
-							<TableCell>ポケモン</TableCell>
-							<TableCell align="right">Lv</TableCell>
-							<TableCell align="right">スキルLv</TableCell>
-							<TableCell>食材</TableCell>
-							<TableCell>性格</TableCell>
-							<TableCell>サブスキル</TableCell>
-							<TableCell />
-						</TableRow>
-					</TableHead>
-					<TableBody>
+			{entries.length > 0 &&
+				(isSmallScreen ? (
+					<Stack spacing={1} sx={{ mb: 2 }}>
 						{entries.map((entry, index) => (
-							<TableRow key={`${entry.item.serialize()}:${index}`}>
-								<TableCell padding="checkbox">
+							<Paper
+								key={`${entry.item.serialize()}:${index}`}
+								variant="outlined"
+								sx={{ p: 1.5 }}
+							>
+								<Box
+									sx={{
+										display: "flex",
+										alignItems: "center",
+										gap: 0.5,
+									}}
+								>
 									<Checkbox
 										checked={entry.enabled}
 										onChange={toggleEnabled(index)}
@@ -332,31 +350,83 @@ export default function BoxView({
 											"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
 										}}
 									/>
-								</TableCell>
-								<TableCell>
-									{pokemonLabel(entry.item.iv.pokemonName)}
-									{entry.item.nickname !== "" &&
-										`（${entry.item.nickname}）`}
-								</TableCell>
-								<TableCell align="right">{entry.item.iv.level}</TableCell>
-								<TableCell align="right">
-									{entry.item.iv.skillLevel}
-								</TableCell>
-								<TableCell>{entry.item.iv.ingredient}</TableCell>
-								<TableCell>
-									{natureLabel(entry.item.iv.nature.name)}
-								</TableCell>
-								<TableCell>{formatSubSkills(entry)}</TableCell>
-								<TableCell>
-									<Button size="small" color="error" onClick={removeEntry(index)}>
+									<Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+										{pokemonLabel(entry.item.iv.pokemonName)}
+										{entry.item.nickname !== "" &&
+											`（${entry.item.nickname}）`}
+									</Typography>
+									<Box sx={{ flexGrow: 1 }} />
+									<Button
+										size="small"
+										color="error"
+										sx={{ minHeight: 44 }}
+										onClick={removeEntry(index)}
+									>
 										削除
 									</Button>
-								</TableCell>
-							</TableRow>
+								</Box>
+								<Typography variant="body2" color="text.secondary">
+									Lv{entry.item.iv.level}・スキルLv
+									{entry.item.iv.skillLevel}・食材
+									{entry.item.iv.ingredient}・
+									{natureLabel(entry.item.iv.nature.name)}
+								</Typography>
+								<Typography variant="body2" color="text.secondary">
+									{formatSubSkills(entry)}
+								</Typography>
+							</Paper>
 						))}
-					</TableBody>
-				</Table>
-			)}
+					</Stack>
+				) : (
+					<Table size="small" sx={{ mb: 2 }}>
+						<TableHead>
+							<TableRow>
+								<TableCell>候補</TableCell>
+								<TableCell>ポケモン</TableCell>
+								<TableCell align="right">Lv</TableCell>
+								<TableCell align="right">スキルLv</TableCell>
+								<TableCell>食材</TableCell>
+								<TableCell>性格</TableCell>
+								<TableCell>サブスキル</TableCell>
+								<TableCell />
+							</TableRow>
+						</TableHead>
+						<TableBody>
+							{entries.map((entry, index) => (
+								<TableRow key={`${entry.item.serialize()}:${index}`}>
+									<TableCell padding="checkbox">
+										<Checkbox
+											checked={entry.enabled}
+											onChange={toggleEnabled(index)}
+											inputProps={{
+												"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
+											}}
+										/>
+									</TableCell>
+									<TableCell>
+										{pokemonLabel(entry.item.iv.pokemonName)}
+										{entry.item.nickname !== "" &&
+											`（${entry.item.nickname}）`}
+									</TableCell>
+									<TableCell align="right">{entry.item.iv.level}</TableCell>
+									<TableCell align="right">
+										{entry.item.iv.skillLevel}
+									</TableCell>
+									<TableCell>{entry.item.iv.ingredient}</TableCell>
+									<TableCell>
+										{natureLabel(entry.item.iv.nature.name)}
+									</TableCell>
+									<TableCell>{formatSubSkills(entry)}</TableCell>
+									<TableCell>
+										<Button size="small" color="error" onClick={removeEntry(index)}>
+											削除
+										</Button>
+									</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				))}
 
 			<Accordion>
 				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
