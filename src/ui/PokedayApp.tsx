@@ -1,9 +1,12 @@
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import AppBar from "@mui/material/AppBar";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
+import Chip from "@mui/material/Chip";
 import Container from "@mui/material/Container";
 import FormControl from "@mui/material/FormControl";
 import FormControlLabel from "@mui/material/FormControlLabel";
@@ -14,12 +17,15 @@ import Select from "@mui/material/Select";
 import Table from "@mui/material/Table";
 import TableBody from "@mui/material/TableBody";
 import TableCell from "@mui/material/TableCell";
+import TableContainer from "@mui/material/TableContainer";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
+import Toolbar from "@mui/material/Toolbar";
 import Typography from "@mui/material/Typography";
+import { useMediaQuery, useTheme } from "@mui/material";
 import React from "react";
 import {
 	calculateMinimumWorkDaysDetail,
@@ -29,19 +35,28 @@ import {
 	getIngredientBaselineDetailMaps,
 	getRecipeFinalEnergy,
 	ingredientBaselineSources,
+	type IngredientBaselineDetailMaps,
 	type IngredientBaselinePokemonConfig,
 } from "../calc/Pokeday";
 import {
 	calculateBoxRecipeResult,
 	loadBoxEntries,
+	loadManualTeams,
+	pruneManualTeams,
+	resolveManualTeam,
 	saveBoxEntries,
+	saveManualTeams,
+	selectRecipeTeam,
+	RECIPE_TEAM_SIZE,
 	type BoxDetailMaps,
 	type BoxEntry,
+	type ManualTeams,
 } from "../calc/box";
 import BoxView from "./BoxView";
 import {
 	createStrengthParameter,
 	upstreamEvents,
+	type PokemonBoxItem,
 } from "../calc/upstream";
 import { pokedayRecipeGroups, type PokedayRecipe } from "../data/pokedayRecipes";
 import { eventLabel, ingredientLabel, pokemonLabel } from "../data/names";
@@ -69,9 +84,301 @@ type RecipeRow = {
 	boxDiffPercent: number | null;
 	/** レシピに使われた自分のチーム（名前と稼働日数）。 */
 	boxTeam: { name: string; workDays: number }[];
+	/** 手動チームかどうか（false なら自動選択）。 */
+	isManual: boolean;
+	/** ピッカーに表示中のチーム（枠順のシリアライズ文字列、空き枠は null）。 */
+	teamSlots: (string | null)[];
 };
 
+/** カード表示の数値1つ分（ラベル＋太字の値）。 */
+function RecipeStat({
+	label,
+	value,
+	valueColor,
+}: {
+	label: string;
+	value: string;
+	valueColor?: string;
+}): React.JSX.Element {
+	return (
+		<Box>
+			<Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+				{label}
+			</Typography>
+			<Typography
+				variant="body1"
+				sx={{ fontWeight: 700, color: valueColor }}
+			>
+				{value}
+			</Typography>
+		</Box>
+	);
+}
+
+type TeamPickerProps = {
+	row: RecipeRow;
+	pickerBoxItems: PokemonBoxItem[];
+	recipeSupplyPerDay: (item: PokemonBoxItem, recipe: PokedayRecipe) => number;
+	onSlotChange: (
+		recipeName: string,
+		slotIndex: number,
+		value: string,
+		currentSlots: (string | null)[],
+	) => void;
+	onReset: (recipeName: string) => void;
+};
+
+/** レシピの5枠チーム選択。元のダイアログと同じくレスポンシブな
+ * グリッドに並べ、狭い画面では1列（＝タップしやすい大きさ）になる。 */
+function RecipeTeamPicker({
+	row,
+	pickerBoxItems,
+	recipeSupplyPerDay,
+	onSlotChange,
+	onReset,
+}: TeamPickerProps): React.JSX.Element {
+	return (
+		<Box sx={{ mt: 1 }} data-testid={`team-picker-${row.recipe.name}`}>
+			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+				<Typography variant="subtitle2">チーム選択</Typography>
+				{row.isManual && (
+					<Chip label="手動" size="small" color="primary" />
+				)}
+				{row.isManual && (
+					<Button
+						size="small"
+						sx={{ minHeight: 44 }}
+						onClick={() => onReset(row.recipe.name)}
+					>
+						自動に戻す
+					</Button>
+				)}
+			</Box>
+			<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+				枠ごとにポケモンを選べます。何も選ばなければ自動選択（供給量が多い上位5匹）になります。
+			</Typography>
+			<Box
+				sx={{
+					display: "grid",
+					gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+					gap: 1,
+					mt: 1,
+				}}
+			>
+				{row.teamSlots.map((slotValue, slotIndex) => {
+					// 他の枠で選ばれているポケモンは選べない。
+					const chosenElsewhere = new Set(
+						row.teamSlots.filter((_, index) => index !== slotIndex),
+					);
+					return (
+						<FormControl key={slotIndex} size="small" fullWidth>
+							<InputLabel>{`枠${slotIndex + 1}`}</InputLabel>
+							<Select
+								label={`枠${slotIndex + 1}`}
+								value={slotValue ?? ""}
+								onChange={(e) =>
+									onSlotChange(
+										row.recipe.name,
+										slotIndex,
+										e.target.value,
+										row.teamSlots,
+									)
+								}
+							>
+								<MenuItem value="">
+									<em>なし</em>
+								</MenuItem>
+								{pickerBoxItems
+									.filter((item) => {
+										const serialized = item.serialize();
+										return (
+											serialized === slotValue ||
+											!chosenElsewhere.has(serialized)
+										);
+									})
+									.map((item) => (
+										<MenuItem
+											key={item.serialize()}
+											value={item.serialize()}
+										>
+											{pokemonLabel(item.iv.pokemonName)}
+											（1日{" "}
+											{recipeSupplyPerDay(item, row.recipe).toFixed(1)}
+											個）
+										</MenuItem>
+									))}
+							</Select>
+						</FormControl>
+					);
+				})}
+			</Box>
+		</Box>
+	);
+}
+
+type RecipeDetailProps = {
+	row: RecipeRow;
+	mealCount: 1 | 3;
+	baselineDetailMaps: IngredientBaselineDetailMaps;
+	hasCheckedBoxItems: boolean;
+	pickerBoxItems: PokemonBoxItem[];
+	recipeSupplyPerDay: (item: PokemonBoxItem, recipe: PokedayRecipe) => number;
+	onSlotChange: TeamPickerProps["onSlotChange"];
+	onReset: (recipeName: string) => void;
+};
+
+/** レシピ1品分の詳細：必要食材・自分のチーム・チーム選択。 */
+function RecipeDetail({
+	row,
+	mealCount,
+	baselineDetailMaps,
+	hasCheckedBoxItems,
+	pickerBoxItems,
+	recipeSupplyPerDay,
+	onSlotChange,
+	onReset,
+}: RecipeDetailProps): React.JSX.Element {
+	return (
+		<Box>
+			<Typography variant="body2">
+				{row.recipe.title}：
+				{row.recipe.ingredients
+					.map(
+						(ingredient) =>
+							`${ingredientLabel(ingredient.name)}×${
+								ingredient.count * mealCount
+							}（基準1日${
+								baselineDetailMaps[ingredient.name]?.[
+									ingredient.name
+								]?.total?.toFixed(1) ?? "—"
+							}個・${
+								pokemonLabel(
+									ingredientBaselineSources[ingredient.name]
+										?.pokemonName ?? "",
+								) || "—"
+							}）`,
+					)
+					.join("、")}
+			</Typography>
+			{row.boxTeam.length > 0 && (
+				<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+					自分のチーム：
+					{row.boxTeam
+						.map(
+							(member) =>
+								`${member.name}（${member.workDays.toFixed(2)}日）`,
+						)
+						.join("、")}
+				</Typography>
+			)}
+			{hasCheckedBoxItems && (
+				<RecipeTeamPicker
+					row={row}
+					pickerBoxItems={pickerBoxItems}
+					recipeSupplyPerDay={recipeSupplyPerDay}
+					onSlotChange={onSlotChange}
+					onReset={onReset}
+				/>
+			)}
+		</Box>
+	);
+}
+
+type RecipeCardProps = RecipeDetailProps & {
+	mealCount: 1 | 3;
+};
+
+/** 狭い画面（iPhone 13 mini など 375px）用のレシピカード。
+ * 横長の表の代わりに、1品ずつカードで見せる。タップで詳細が開く。 */
+function RecipeCard(props: RecipeCardProps): React.JSX.Element {
+	const { row, mealCount } = props;
+	const diffText =
+		row.boxDiffPercent === null
+			? "—"
+			: `${row.boxDiffPercent >= 0 ? "+" : ""}${row.boxDiffPercent.toFixed(1)}%`;
+	return (
+		<Accordion
+			disableGutters
+			sx={{
+				mb: 1,
+				border: 1,
+				borderColor: "divider",
+				borderRadius: 1,
+				"&:before": { display: "none" },
+			}}
+		>
+			<AccordionSummary expandIcon={<ExpandMoreIcon />}>
+				<Box sx={{ width: "100%", pr: 1 }}>
+					<Box
+						sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}
+					>
+						<Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+							{row.recipe.title}
+						</Typography>
+						{row.isManual && (
+							<Chip label="手動" size="small" color="primary" />
+						)}
+					</Box>
+					<Box
+						sx={{
+							display: "grid",
+							gridTemplateColumns: "1fr 1fr",
+							gap: 0.5,
+							mt: 0.5,
+						}}
+					>
+						<RecipeStat
+							label="最終エナジー"
+							value={formatNumber(row.finalEnergy * mealCount)}
+						/>
+						<RecipeStat
+							label="稼働効率（基準）"
+							value={
+								row.energyPerDay === null
+									? "—"
+									: formatNumber(row.energyPerDay)
+							}
+						/>
+						<RecipeStat
+							label="稼働効率（自分）"
+							value={
+								row.boxEnergyPerDay === null
+									? "—"
+									: formatNumber(row.boxEnergyPerDay)
+							}
+						/>
+						<RecipeStat
+							label="差（自分/基準）"
+							value={diffText}
+							valueColor={
+								row.boxDiffPercent === null
+									? undefined
+									: row.boxDiffPercent >= 0
+										? "success.main"
+										: "error.main"
+							}
+						/>
+					</Box>
+				</Box>
+			</AccordionSummary>
+			<AccordionDetails>
+				<Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+					合計稼働日数：基準{" "}
+					{row.baselineTotalDays === null
+						? "—"
+						: formatDays(row.baselineTotalDays)}
+					／ 自分{" "}
+					{row.boxTotalDays === null ? "—" : formatDays(row.boxTotalDays)}
+				</Typography>
+				<RecipeDetail {...props} />
+			</AccordionDetails>
+		</Accordion>
+	);
+}
+
 export default function PokedayApp(): React.JSX.Element {
+	const theme = useTheme();
+	const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
 	const [recipeLevel, setRecipeLevel] = React.useState(30);
 	const [recipeBonus, setRecipeBonus] = React.useState(25);
 	const [fieldBonus, setFieldBonus] = React.useState(0);
@@ -128,6 +435,20 @@ export default function PokedayApp(): React.JSX.Element {
 		saveBoxEntries(boxEntries);
 	}, [boxEntries]);
 
+	// 手動チーム：localStorage（キー PokedayManualTeams）から読み込み、変更時に保存する。
+	const [manualTeams, setManualTeams] = React.useState<ManualTeams>(() =>
+		loadManualTeams(),
+	);
+	React.useEffect(() => {
+		saveManualTeams(manualTeams);
+	}, [manualTeams]);
+
+	// ボックスから消えたポケモンを手動チームから落とす。
+	// チェックOFFだけでは落とさない（再チェックで復活する）。
+	React.useEffect(() => {
+		setManualTeams((prev) => pruneManualTeams(prev, boxEntries));
+	}, [boxEntries]);
+
 	// 計算の「候補」にチェックしたポケモンだけを使う。
 	const checkedBoxItems = React.useMemo(
 		() => boxEntries.filter((entry) => entry.enabled).map((entry) => entry.item),
@@ -182,8 +503,20 @@ export default function PokedayApp(): React.JSX.Element {
 					baselineTotalDays === null || baselineTotalDays <= 0
 						? null
 						: (finalEnergy * mealCount) / baselineTotalDays;
-				// 自分のボックス：チェック済みのポケモンから供給量上位5匹を
-				// チームとして自動選択し、同じLPで最小稼働日数を求める。
+				// 自分のボックス：手動チームがあればそれを使い、なければ
+				// チェック済みのポケモンから供給量上位5匹を自動選択し、
+				// 同じLPで最小稼働日数を求める。
+				const autoTeam = selectRecipeTeam(
+					checkedBoxItems,
+					recipe,
+					boxDetailMaps,
+				);
+				const manual = resolveManualTeam(
+					manualTeams[recipe.name],
+					checkedBoxItems,
+				);
+				const isManual = manual.isManual;
+				const displayTeam = isManual ? manual.team : autoTeam;
 				const boxResult = calculateBoxRecipeResult({
 					items: checkedBoxItems,
 					recipe,
@@ -191,6 +524,7 @@ export default function PokedayApp(): React.JSX.Element {
 					helpParameter,
 					mealCount,
 					detailMaps: boxDetailMaps,
+					team: displayTeam,
 				});
 				const boxDiffPercent =
 					boxResult.energyPerDay === null || energyPerDay === null
@@ -209,6 +543,13 @@ export default function PokedayApp(): React.JSX.Element {
 						name: pokemonLabel(item.iv.pokemonName),
 						workDays: boxResult.workDaysByPokemon[index] ?? 0,
 					})),
+					isManual,
+					// ピッカーの初期表示は現在使っているチーム（手動がなければ自動）。
+					// 枠を変えるまで手動にはならず、保存もしない。
+					teamSlots: Array.from(
+						{ length: RECIPE_TEAM_SIZE },
+						(_, index) => displayTeam[index]?.serialize() ?? null,
+					),
 				};
 			});
 			// 稼働効率が高い順に並べる。
@@ -223,25 +564,94 @@ export default function PokedayApp(): React.JSX.Element {
 		baselineDetailMaps,
 		checkedBoxItems,
 		boxDetailMaps,
+		manualTeams,
 	]);
 
-	return (
-		<Container maxWidth="md" sx={{ py: 3 }}>
-			<Typography variant="h5" component="h1" gutterBottom>
-				食材シミュ (Pokeday)
-			</Typography>
-			<Typography variant="body2" color="text.secondary" gutterBottom>
-				料理の最終エナジーと、必要な食材を集めるのにかかる稼働時間から、
-				料理ごとの稼働効率（エナジー ÷ 稼働日数）を見ます。
-				基準ポケモンと自分のボックスの両方で比べられます。
-				ボックスが空のときは基準のみ表示します。
-			</Typography>
+	// チームピッカーの選択肢。同じ内容のボックス項目が複数あると
+	// シリアライズ文字列が重複するため、重複は1つにまとめる。
+	const pickerBoxItems = React.useMemo(
+		() =>
+			[...new Map(checkedBoxItems.map((item) => [item.serialize(), item])).values()],
+		[checkedBoxItems],
+	);
 
-			<Paper sx={{ p: 2, mb: 2 }}>
-				<Typography variant="subtitle1" gutterBottom>
-					設定
+	// ポケモン1匹の、そのレシピの食材に対する1日供給量の合計。
+	const recipeSupplyPerDay = (item: PokemonBoxItem, recipe: PokedayRecipe): number => {
+		let total = 0;
+		for (const ingredient of recipe.ingredients) {
+			total += boxDetailMaps.get(item.id)?.[ingredient.name]?.total ?? 0;
+		}
+		return total;
+	};
+
+	// ピッカーの枠を変更する。現在表示中のチームを土台に、その枠だけを
+	// 置き換えて保存する。ここで初めてそのレシピが手動になる。
+	// 全枠「なし」にした場合は手動のキーを消し、自動に戻す。
+	const handleTeamSlotChange = (
+		recipeName: string,
+		slotIndex: number,
+		value: string,
+		currentSlots: (string | null)[],
+	) => {
+		setManualTeams((prev) => {
+			const nextSlots = [...currentSlots];
+			nextSlots[slotIndex] = value === "" ? null : value;
+			const next = { ...prev };
+			if (nextSlots.every((slot) => slot === null)) {
+				delete next[recipeName];
+			} else {
+				next[recipeName] = nextSlots;
+			}
+			return next;
+		});
+	};
+
+	// 手動チームを消し、自動選択に戻す。
+	const handleResetTeam = (recipeName: string) => {
+		setManualTeams((prev) => {
+			if (!(recipeName in prev)) {
+				return prev;
+			}
+			const next = { ...prev };
+			delete next[recipeName];
+			return next;
+		});
+	};
+
+	return (
+		<>
+			<AppBar position="sticky">
+				<Toolbar variant="dense" sx={{ minHeight: 48 }}>
+					<Typography variant="h6" component="div" sx={{ fontWeight: 700 }}>
+						食材シミュ (Pokeday)
+					</Typography>
+				</Toolbar>
+			</AppBar>
+			<Container maxWidth="md" sx={{ px: { xs: 1.5, sm: 3 }, py: 2 }}>
+				<Typography variant="body2" color="text.secondary" gutterBottom>
+					料理の最終エナジーと、必要な食材を集めるのにかかる稼働時間から、
+					料理ごとの稼働効率（エナジー ÷ 稼働日数）を見ます。
+					基準ポケモンと自分のボックスの両方で比べられます。
+					ボックスが空のときは基準のみ表示します。
 				</Typography>
-				<Box sx={{ display: "flex", flexWrap: "wrap", gap: 2 }}>
+
+				<Paper sx={{ p: { xs: 1.5, sm: 2 }, mb: 2 }}>
+					<Box
+						sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}
+					>
+						<Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+							設定
+						</Typography>
+						<Chip label="ステップ 1" size="small" variant="outlined" />
+					</Box>
+					<Box
+						sx={{
+							display: "flex",
+							flexDirection: { xs: "column", sm: "row" },
+							flexWrap: "wrap",
+							gap: 2,
+						}}
+					>
 					<TextField
 						label="レシピレベル"
 						type="number"
@@ -314,6 +724,7 @@ export default function PokedayApp(): React.JSX.Element {
 						size="small"
 						exclusive
 						value={baselineConfig.level}
+						sx={{ "& .MuiToggleButton-root": { minHeight: 44, px: 2 } }}
 						onChange={(_e, value) => {
 							if (value === 30 || value === 60) {
 								setBaselineConfig({ ...baselineConfig, level: value });
@@ -384,101 +795,116 @@ export default function PokedayApp(): React.JSX.Element {
 
 			<BoxView entries={boxEntries} onChange={setBoxEntries} />
 
+			<Box
+				sx={{ display: "flex", alignItems: "center", gap: 1, mt: 1, mb: 0.5 }}
+			>
+				<Typography variant="h6" sx={{ fontWeight: 700 }}>
+					料理の比較
+				</Typography>
+				<Chip label="ステップ 3" size="small" variant="outlined" />
+			</Box>
+			<Typography variant="body2" color="text.secondary" gutterBottom>
+				稼働効率＝エナジー ÷ 稼働日数。数字が大きいほど、食材集めの手間に対して
+				エナジーが多い料理です。「基準」は決まった強いポケモン、「自分」はボックスの
+				ポケモンで計算しています。
+			</Typography>
+
 			{rowsByGroup.map(({ group, rows }) => (
 				<Accordion key={group.category} defaultExpanded>
 					<AccordionSummary expandIcon={<ExpandMoreIcon />}>
 						<Typography variant="subtitle1">{group.title}</Typography>
 					</AccordionSummary>
 					<AccordionDetails sx={{ p: 0 }}>
-						<Table size="small">
-							<TableHead>
-								<TableRow>
-									<TableCell>料理</TableCell>
-									<TableCell align="right">最終エナジー</TableCell>
-									<TableCell align="right">大成功期待値</TableCell>
-									<TableCell align="right">合計稼働日数（基準）</TableCell>
-									<TableCell align="right">稼働効率（基準）</TableCell>
-									<TableCell align="right">合計稼働日数（自分）</TableCell>
-									<TableCell align="right">稼働効率（自分）</TableCell>
-									<TableCell align="right">差（自分/基準）</TableCell>
-								</TableRow>
-							</TableHead>
-							<TableBody>
+						{isSmallScreen ? (
+							<Box sx={{ p: 1.5 }}>
 								{rows.map((row) => (
-									<TableRow key={row.recipe.name}>
-										<TableCell>{row.recipe.title}</TableCell>
-										<TableCell align="right">
-											{formatNumber(row.finalEnergy * mealCount)}
-										</TableCell>
-										<TableCell align="right">
-											{formatNumber(row.greatSuccessExpectedEnergy)}
-										</TableCell>
-										<TableCell align="right">
-											{row.baselineTotalDays === null
-												? "—"
-												: formatDays(row.baselineTotalDays)}
-										</TableCell>
-										<TableCell align="right">
-											{row.energyPerDay === null
-												? "—"
-												: formatNumber(row.energyPerDay)}
-										</TableCell>
-										<TableCell align="right">
-											{row.boxTotalDays === null
-												? "—"
-												: formatDays(row.boxTotalDays)}
-										</TableCell>
-										<TableCell align="right">
-											{row.boxEnergyPerDay === null
-												? "—"
-												: formatNumber(row.boxEnergyPerDay)}
-										</TableCell>
-										<TableCell align="right">
-											{row.boxDiffPercent === null
-												? "—"
-												: `${row.boxDiffPercent >= 0 ? "+" : ""}${row.boxDiffPercent.toFixed(1)}%`}
-										</TableCell>
-									</TableRow>
+									<RecipeCard
+										key={row.recipe.name}
+										row={row}
+										mealCount={mealCount}
+										baselineDetailMaps={baselineDetailMaps}
+										hasCheckedBoxItems={checkedBoxItems.length > 0}
+										pickerBoxItems={pickerBoxItems}
+										recipeSupplyPerDay={recipeSupplyPerDay}
+										onSlotChange={handleTeamSlotChange}
+										onReset={handleResetTeam}
+									/>
 								))}
-							</TableBody>
-						</Table>
-						<Box sx={{ p: 2 }}>
-							{rows.map((row) => (
-								<Box key={row.recipe.name} sx={{ mb: 1 }}>
-									<Typography variant="body2">
-										{row.recipe.title}：
-										{row.recipe.ingredients
-											.map(
-												(ingredient) =>
-													`${ingredientLabel(ingredient.name)}×${
-														ingredient.count * mealCount
-													}（基準1日${
-														baselineDetailMaps[ingredient.name]?.[
-															ingredient.name
-														]?.total?.toFixed(1) ?? "—"
-													}個・${
-														pokemonLabel(
-															ingredientBaselineSources[ingredient.name]
-																?.pokemonName ?? "",
-														) || "—"
-													}）`,
-											)
-											.join("、")}
-									</Typography>
-									{row.boxTeam.length > 0 && (
-										<Typography variant="body2" color="text.secondary">
-											自分のチーム：
-											{row.boxTeam
-												.map(
-													(member) =>
-														`${member.name}（${member.workDays.toFixed(2)}日）`,
-												)
-												.join("、")}
-										</Typography>
-									)}
+							</Box>
+						) : (
+							<>
+								<TableContainer sx={{ overflowX: "auto" }}>
+									<Table size="small">
+										<TableHead>
+											<TableRow>
+												<TableCell>料理</TableCell>
+												<TableCell align="right">最終エナジー</TableCell>
+												<TableCell align="right">大成功期待値</TableCell>
+												<TableCell align="right">合計稼働日数（基準）</TableCell>
+												<TableCell align="right">稼働効率（基準）</TableCell>
+												<TableCell align="right">合計稼働日数（自分）</TableCell>
+												<TableCell align="right">稼働効率（自分）</TableCell>
+												<TableCell align="right">差（自分/基準）</TableCell>
+											</TableRow>
+										</TableHead>
+										<TableBody>
+											{rows.map((row) => (
+												<TableRow key={row.recipe.name}>
+													<TableCell>{row.recipe.title}</TableCell>
+													<TableCell align="right">
+														{formatNumber(row.finalEnergy * mealCount)}
+													</TableCell>
+													<TableCell align="right">
+														{formatNumber(row.greatSuccessExpectedEnergy)}
+													</TableCell>
+													<TableCell align="right">
+														{row.baselineTotalDays === null
+															? "—"
+															: formatDays(row.baselineTotalDays)}
+													</TableCell>
+													<TableCell align="right">
+														{row.energyPerDay === null
+															? "—"
+															: formatNumber(row.energyPerDay)}
+													</TableCell>
+													<TableCell align="right">
+														{row.boxTotalDays === null
+															? "—"
+															: formatDays(row.boxTotalDays)}
+													</TableCell>
+													<TableCell align="right">
+														{row.boxEnergyPerDay === null
+															? "—"
+															: formatNumber(row.boxEnergyPerDay)}
+													</TableCell>
+													<TableCell align="right">
+														{row.boxDiffPercent === null
+															? "—"
+															: `${row.boxDiffPercent >= 0 ? "+" : ""}${row.boxDiffPercent.toFixed(1)}%`}
+													</TableCell>
+												</TableRow>
+											))}
+										</TableBody>
+									</Table>
+								</TableContainer>
+								<Box sx={{ p: 2 }}>
+									{rows.map((row) => (
+										<Box key={row.recipe.name} sx={{ mb: 1 }}>
+											<RecipeDetail
+												row={row}
+												mealCount={mealCount}
+												baselineDetailMaps={baselineDetailMaps}
+												hasCheckedBoxItems={checkedBoxItems.length > 0}
+												pickerBoxItems={pickerBoxItems}
+												recipeSupplyPerDay={recipeSupplyPerDay}
+												onSlotChange={handleTeamSlotChange}
+												onReset={handleResetTeam}
+											/>
+										</Box>
+									))}
 								</Box>
-							))}
-						</Box>
+							</>
+						)}
 					</AccordionDetails>
 				</Accordion>
 			))}
@@ -486,8 +912,10 @@ export default function PokedayApp(): React.JSX.Element {
 				稼働効率＝最終エナジー×食数÷合計稼働日数。大きいほど効率がよい。
 				合計稼働日数はチーム合計の稼働日数（並行稼働の合計）で、カレンダー日数ではない。
 				自分のボックスでは、チェックしたポケモンのうち、そのレシピの食材供給量が多い上位5匹をチームとして自動選択する。
+				各レシピの詳細にあるチーム選択で枠を変えると、そのレシピだけ手動チームになり「手動」と表示される。
 				おてつだいの前提は24時間・常時タップ・元気は常時満タン・睡眠スコア100・好物のきのみなし。
 			</Typography>
 		</Container>
+		</>
 	);
 }

@@ -13,10 +13,16 @@ import {
 import {
 	calculateBoxRecipeResult,
 	loadBoxEntries,
+	loadManualTeams,
 	parseBoxImportText,
+	pruneManualTeams,
+	resolveManualTeam,
 	saveBoxEntries,
+	saveManualTeams,
 	selectRecipeTeam,
 	serializeBoxEntries,
+	type BoxEntry,
+	type ManualTeams,
 } from "./box";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 import { pokemonLabel, pokemonNameList } from "../data/names";
@@ -234,6 +240,82 @@ describe("calculateBoxRecipeResult", () => {
 		expect(result.energyPerDay).toBeNull();
 		expect(result.team).toEqual([]);
 	});
+
+	test("明示チームは自動選択を使わず、そのままLPにかける", () => {
+		const items = makeBox();
+		// フシギバナ＋アブソルの2匹だけでは、自動チーム（4匹）より
+		// 大幅に稼働日数が増える（アブソルはこのレシピでは働かない）。
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		const manualTeam = [byName.get("Venusaur")!, byName.get("Absol")!];
+		const result = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team: manualTeam,
+		});
+		expect(result.team.map((item) => item.iv.pokemonName)).toEqual([
+			"Venusaur",
+			"Absol",
+		]);
+		expect(result.totalDays).toBeCloseTo(139.43016120835193, 9);
+		expect(result.energyPerDay).toBeCloseTo(882.7860409346426, 6);
+		const auto = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(result.totalDays).toBeGreaterThan(auto.totalDays ?? 0);
+		expect(result.energyPerDay).toBeLessThan(auto.energyPerDay ?? 0);
+		// 配線チェック：直接のLP計算とも一致する。
+		const requirements = recipe.ingredients.map(
+			(ingredient) => ingredient.count * 3,
+		);
+		const rates = manualTeam.map((item) =>
+			recipe.ingredients.map(
+				(ingredient) =>
+					getDailyIngredientDetailMap(item, { parameter: helpParameter })[
+						ingredient.name
+					]?.total ?? 0,
+			),
+		);
+		const direct = calculateMinimumWorkDaysDetail(requirements, rates);
+		expect(result.totalDays).toBeCloseTo(direct?.totalDays ?? 0, 9);
+	});
+
+	test("明示チームが食材をまかなえないと null を返す", () => {
+		const items = makeBox();
+		// アブソルだけではこのレシピの食材を集めきれない。
+		const result = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team: [items.find((item) => item.iv.pokemonName === "Absol")!],
+		});
+		expect(result.team.map((item) => item.iv.pokemonName)).toEqual(["Absol"]);
+		expect(result.totalDays).toBeNull();
+		expect(result.energyPerDay).toBeNull();
+		expect(result.workDaysByPokemon).toEqual([]);
+	});
+
+	test("明示の空チームは null を返す", () => {
+		const result = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team: [],
+		});
+		expect(result.totalDays).toBeNull();
+		expect(result.energyPerDay).toBeNull();
+		expect(result.team).toEqual([]);
+	});
 });
 
 describe("selectRecipeTeam", () => {
@@ -284,5 +366,143 @@ describe("selectRecipeTeam", () => {
 		expect(loaded.map((entry) => entry.item.serialize())).toEqual(
 			entries.map((entry) => entry.item.serialize()),
 		);
+	});
+});
+
+describe("manual teams", () => {
+	beforeEach(() => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+	});
+
+	function makeManualTeams(): ManualTeams {
+		const items = makeBox();
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		return {
+			みつあつめチョコワッフル: [
+				byName.get("Venusaur")!.serialize(),
+				byName.get("Absol")!.serialize(),
+				null,
+				null,
+				null,
+			],
+		};
+	}
+
+	test("保存と読み込みでレシピ→枠順のシリアライズ文字列が往復する", () => {
+		const teams = makeManualTeams();
+		saveManualTeams(teams);
+		expect(loadManualTeams()).toEqual(teams);
+		// 保存形式はレシピ名をキー、枠順の文字列配列を値とする JSON。
+		expect(
+			globalThis.localStorage.getItem("PokedayManualTeams"),
+		).toContain("みつあつめチョコワッフル");
+	});
+
+	test("壊れた保存データは空として扱う", () => {
+		globalThis.localStorage.setItem("PokedayManualTeams", "not json at all");
+		expect(loadManualTeams()).toEqual({});
+		globalThis.localStorage.setItem("PokedayManualTeams", '["not", "an object"]');
+		expect(loadManualTeams()).toEqual({});
+		globalThis.localStorage.setItem(
+			"PokedayManualTeams",
+			JSON.stringify({ みつあつめチョコワッフル: "not an array" }),
+		);
+		expect(loadManualTeams()).toEqual({});
+	});
+
+	test("resolveManualTeam は枠順を保ち、ボックスにない枠を飛ばす", () => {
+		const items = makeBox();
+		const resolved = resolveManualTeam(
+			makeManualTeams()["みつあつめチョコワッフル"],
+			items,
+		);
+		expect(resolved.isManual).toBe(true);
+		expect(resolved.team.map((item) => item.iv.pokemonName)).toEqual([
+			"Venusaur",
+			"Absol",
+		]);
+
+		// ボックスから抜けたポケモンの枠は飛ばされ、残りだけで手動のまま。
+		const withoutAbsol = items.filter(
+			(item) => item.iv.pokemonName !== "Absol",
+		);
+		const pruned = resolveManualTeam(
+			makeManualTeams()["みつあつめチョコワッフル"],
+			withoutAbsol,
+		);
+		expect(pruned.isManual).toBe(true);
+		expect(pruned.team.map((item) => item.iv.pokemonName)).toEqual([
+			"Venusaur",
+		]);
+
+		// 誰も残らなければ手動ではなくなる（呼び出し側は自動に戻す）。
+		expect(
+			resolveManualTeam(makeManualTeams()["みつあつめチョコワッフル"], []),
+		).toEqual({ team: [], isManual: false });
+		expect(resolveManualTeam(undefined, items)).toEqual({
+			team: [],
+			isManual: false,
+		});
+		expect(resolveManualTeam([null, null], items)).toEqual({
+			team: [],
+			isManual: false,
+		});
+	});
+
+	test("pruneManualTeams はボックスにいないポケモンを落とし、チェックOFFでは落とさない", () => {
+		const entries: BoxEntry[] = makeBox().map((item, index) => ({
+			item,
+			enabled: index !== 1, // キテルグマを候補から外すだけ
+		}));
+		const teams: ManualTeams = {
+			みつあつめチョコワッフル: [
+				entries[0]!.item.serialize(),
+				entries[1]!.item.serialize(),
+				"iv-of-removed-pokemon",
+				null,
+				null,
+			],
+		};
+		const pruned = pruneManualTeams(teams, entries);
+		// キテルグマ（チェックOFF・ボックスにはいる）は残り、
+		// 存在しないシリアライズ文字列だけが null になる。
+		expect(pruned["みつあつめチョコワッフル"]).toEqual([
+			entries[0]!.item.serialize(),
+			entries[1]!.item.serialize(),
+			null,
+			null,
+			null,
+		]);
+
+		// 全枠いなくなったレシピのキーは消える。
+		const gone = pruneManualTeams(
+			{ みつあつめチョコワッフル: ["iv-of-removed-pokemon"] },
+			entries,
+		);
+		expect(gone).toEqual({});
+
+		// 何も変わらなければ同じオブジェクトを返す。
+		const intact: ManualTeams = {
+			みつあつめチョコワッフル: [
+				entries[0]!.item.serialize(),
+				entries[1]!.item.serialize(),
+				null,
+				null,
+				null,
+			],
+		};
+		expect(pruneManualTeams(intact, entries)).toBe(intact);
 	});
 });

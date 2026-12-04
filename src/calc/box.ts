@@ -21,6 +21,12 @@ import type { StrengthParameter } from "./upstream";
 /** 自分のボックスの保存キー（旧ツールの PstPokeBox とは別）。 */
 export const POKEDAY_BOX_STORAGE_KEY = "PokedayBox";
 
+/** 手動チームの保存キー（レシピ名 → 5枠分のシリアライズ文字列）。 */
+export const POKEDAY_MANUAL_TEAMS_STORAGE_KEY = "PokedayManualTeams";
+
+/** 手動チーム：レシピ名 → 枠順のシリアライズ文字列（null は空き枠）。 */
+export type ManualTeams = Record<string, (string | null)[]>;
+
 /** ボックス取り込みの上限（元のツールの PokemonBox.maxEntryCount と同じ）。 */
 export const MAX_BOX_ENTRIES = 300;
 
@@ -119,12 +125,12 @@ type StoredBoxEntry = {
 	enabled?: unknown;
 };
 
-function readStorage(): string | null {
+function readStorage(key: string): string | null {
 	try {
 		if (typeof globalThis.localStorage === "undefined") {
 			return null;
 		}
-		return globalThis.localStorage.getItem(POKEDAY_BOX_STORAGE_KEY);
+		return globalThis.localStorage.getItem(key);
 	} catch {
 		return null;
 	}
@@ -132,7 +138,7 @@ function readStorage(): string | null {
 
 /** 保存済みのボックスを読み込む。壊れていたら空として扱う。 */
 export function loadBoxEntries(): BoxEntry[] {
-	const raw = readStorage();
+	const raw = readStorage(POKEDAY_BOX_STORAGE_KEY);
 	if (raw === null || raw.trim() === "") {
 		return [];
 	}
@@ -174,6 +180,133 @@ export function saveBoxEntries(entries: BoxEntry[]): void {
 	} catch {
 		// 保存できない環境（プライベートモード等）では諦める。
 	}
+}
+
+/** 保存済みの手動チームを読み込む。壊れていたら空として扱う。 */
+export function loadManualTeams(): ManualTeams {
+	const raw = readStorage(POKEDAY_MANUAL_TEAMS_STORAGE_KEY);
+	if (raw === null || raw.trim() === "") {
+		return {};
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+			return {};
+		}
+		const teams: ManualTeams = {};
+		for (const [recipeName, slots] of Object.entries(parsed)) {
+			if (!Array.isArray(slots)) {
+				continue;
+			}
+			const normalized = slots
+				.slice(0, RECIPE_TEAM_SIZE)
+				.map((slot) => (typeof slot === "string" ? slot : null));
+			// 全枠空きのレシピは「手動なし」と同じなので保持しない。
+			if (normalized.some((slot) => slot !== null)) {
+				teams[recipeName] = normalized;
+			}
+		}
+		return teams;
+	} catch {
+		return {};
+	}
+}
+
+/** 手動チームを localStorage に保存する。失敗しても例外を投げない。 */
+export function saveManualTeams(teams: ManualTeams): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify(teams),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
+
+export type ResolvedManualTeam = {
+	/** 現在のボックスに残っているメンバーのみ（保存された枠順）。 */
+	team: PokemonBoxItem[];
+	/** 手動チームとして扱うかどうか（メンバーが1匹以上残っているとき true）。 */
+	isManual: boolean;
+};
+
+/**
+ * 保存された手動チームを現在のチェック済みボックスに照らして解決する。
+ * 規則：
+ * - 枠は保存された順序のまま。ボックスにない・空き枠は飛ばす。
+ * - メンバーが1匹も残らなければ isManual=false（呼び出し側は自動選択に
+ *   戻す）。全枠「なし」にした手動チームも同じ扱いで、保存上は
+ *   そのレシピのキーを残さない。
+ * - 同じシリアライズ文字列が重複していても1匹として扱う。
+ * 照合には serialize() を使う。item.id はセッション内の連番で、
+ * リロードで変わるため保存データの識別子には使えない。
+ */
+export function resolveManualTeam(
+	storedSlots: readonly (string | null)[] | undefined,
+	checkedItems: PokemonBoxItem[],
+): ResolvedManualTeam {
+	if (storedSlots === undefined || storedSlots.length === 0) {
+		return { team: [], isManual: false };
+	}
+	const bySerialized = new Map<string, PokemonBoxItem>();
+	for (const item of checkedItems) {
+		if (!bySerialized.has(item.serialize())) {
+			bySerialized.set(item.serialize(), item);
+		}
+	}
+	const team: PokemonBoxItem[] = [];
+	const used = new Set<string>();
+	for (const slot of storedSlots) {
+		if (typeof slot !== "string") {
+			continue;
+		}
+		if (used.has(slot)) {
+			continue;
+		}
+		const item = bySerialized.get(slot);
+		if (item === undefined) {
+			continue;
+		}
+		used.add(slot);
+		team.push(item);
+	}
+	return { team, isManual: team.length > 0 };
+}
+
+/**
+ * 手動チームからボックスにいないポケモンを落とす（枠順は保ち、空いた枠は null）。
+ * チェックのON/OFFだけでは落とさない。候補から外れただけのポケモンは
+ * resolveManualTeam がその場で除外し、再チェックすれば復活する。
+ * 全枠空きになったレシピのキーは消す。何も変わらなければ同じオブジェクトを返す。
+ */
+export function pruneManualTeams(
+	teams: ManualTeams,
+	entries: BoxEntry[],
+): ManualTeams {
+	const inBox = new Set(entries.map((entry) => entry.item.serialize()));
+	let changed = false;
+	const pruned: ManualTeams = {};
+	for (const [recipeName, slots] of Object.entries(teams)) {
+		const kept = slots.map((slot) =>
+			slot !== null && inBox.has(slot) ? slot : null,
+		);
+		if (kept.some((slot) => slot !== null)) {
+			pruned[recipeName] = kept;
+			if (
+				kept.length !== slots.length ||
+				kept.some((slot, index) => slot !== slots[index])
+			) {
+				changed = true;
+			}
+		} else {
+			changed = true;
+		}
+	}
+	return changed ? pruned : teams;
 }
 
 /** 手入力フォームから作った IV をボックス項目にする。 */
@@ -231,20 +364,29 @@ export function calculateBoxRecipeResult(args: {
 	mealCount: 1 | 3;
 	/** 呼び出し側で用意した1日供給量マップ（省略時はここで計算する）。 */
 	detailMaps?: BoxDetailMaps;
+	/**
+	 * 明示的なチーム。渡したとき（空配列も含む）は自動選択を使わず、
+	 * このチームをそのまま使う。省略時は selectRecipeTeam で自動選択する。
+	 * detailMaps を渡す場合、チームのメンバー分を含んでいること。
+	 */
+	team?: PokemonBoxItem[];
 }): BoxRecipeResult {
 	const { items, recipe, parameter, helpParameter, mealCount } = args;
-	if (items.length === 0) {
+	const explicitTeam = args.team;
+	const teamItems = explicitTeam ?? items;
+	if (explicitTeam === undefined && teamItems.length === 0) {
 		return { team: [], totalDays: null, energyPerDay: null, workDaysByPokemon: [] };
 	}
 	const detailMaps: BoxDetailMaps =
 		args.detailMaps ??
 		new Map(
-			items.map((item) => [
+			teamItems.map((item) => [
 				item.id,
 				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
 			]),
 		);
-	const team = selectRecipeTeam(items, recipe, detailMaps);
+	const team =
+		explicitTeam ?? selectRecipeTeam(items, recipe, detailMaps);
 	if (team.length === 0) {
 		return { team: [], totalDays: null, energyPerDay: null, workDaysByPokemon: [] };
 	}

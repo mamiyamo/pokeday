@@ -1,10 +1,20 @@
 import CssBaseline from "@mui/material/CssBaseline";
-import { createTheme, ThemeProvider } from "@mui/material/styles";
+import { createTheme, responsiveFontSizes, ThemeProvider } from "@mui/material/styles";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import PokedayApp from "./ui/PokedayApp";
 
-const theme = createTheme();
+// 上流ツールと同じフォント（M PLUS 1p）を使う。読み込めない環境では
+// システムフォントにフォールバックする。
+const theme = responsiveFontSizes(
+	createTheme({
+		typography: {
+			allVariants: {
+				fontFamily: `"M PLUS 1p", "Hiragino Kaku Gothic ProN", sans-serif`,
+			},
+		},
+	}),
+);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
 	<React.StrictMode>
