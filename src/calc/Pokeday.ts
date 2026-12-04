@@ -279,6 +279,21 @@ export function calculateMinimumWorkDays(
     return calculateMinimumWorkDaysDetail(requirements, ratesByPokemon)?.totalDays ?? null;
 }
 
+/**
+ * レシピの食材のうち「集める」が ON のものだけを返す。
+ * OFF の食材は持ち越し（最初から持っている前提）として扱い、
+ * LP の必要数には含めない。未指定はすべて ON と同じ。
+ * 効率式そのものは変えない。
+ */
+export function filterEnabledIngredients(
+    recipe: PokedayRecipe,
+    enabledByIngredient?: Partial<Record<IngredientName, boolean>>,
+): PokedayIngredient[] {
+    return recipe.ingredients.filter(
+        (ingredient) => enabledByIngredient?.[ingredient.name] !== false,
+    );
+}
+
 export function getRecipeDisplayEnergy(recipe: PokedayRecipe, parameter: StrengthParameter): number {
     const bonus = recipeLevelBonus[parameter.recipeLevel] ?? 0;
     return recipe.baseEnergy + roundHalfUp(recipe.baseEnergy * bonus / 100);

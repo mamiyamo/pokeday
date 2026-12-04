@@ -5,6 +5,7 @@ import {
     calculateMinimumWorkDaysDetail,
     createPokedayHelpParameter,
     createPokedayHelpParameterWith,
+    filterEnabledIngredients,
     getDailyIngredientDetailMap,
     getIngredientBaselineDetailMap,
     getIngredientBaselineDetailMaps,
@@ -161,7 +162,7 @@ describe('Pokeday', () => {
         const allRecipes = pokedayRecipeGroups.flatMap(
             (group) => group.recipes,
         );
-        expect(allRecipes).toHaveLength(20);
+        expect(allRecipes).toHaveLength(22);
 
         const expectedRecipes: Record<
             string,
@@ -192,6 +193,26 @@ describe('Pokeday', () => {
                     ['nuts', 26],
                     ['soy', 22],
                     ['tail', 10],
+                ],
+            },
+            // 2026-11-16 のカレー2品。ワカクサカレーパンの Lv1 は
+            // ポケらく Lv70 値 39,183 ÷ 3.58 = 10,945（jara-blog の
+            // [13690] は隣のれんごく行と同値で転記ミスの疑い）。
+            'ワカクサカレーパン': {
+                baseEnergy: 10945,
+                ingredients: [
+                    ['ginger', 20],
+                    ['herb', 20],
+                    ['oil', 15],
+                    ['soy', 8],
+                ],
+            },
+            'タネばくだんナンカレー': {
+                baseEnergy: 7950,
+                ingredients: [
+                    ['nuts', 15],
+                    ['pumpkin', 12],
+                    ['corn', 12],
                 ],
             },
         };
@@ -234,12 +255,14 @@ describe('Pokeday', () => {
             baselineDetailMaps['tail']?.['tail']?.total ?? 0,
         ).toBeGreaterThan(0);
 
-        // 新3品の基準稼働効率を固定し、全20品が有限の正の値になること
+        // 新3品の基準稼働効率を固定し、全22品が有限の正の値になること
         // （既存17品の計算が壊れていないことの確認も兼ねる）。
         const expectedEnergyPerDay: Record<string, number> = {
             'とびはねるカレーうどん': 30466.466767668662,
             'くさむすびサラダラップ': 29346.476683346213,
             'おいしいシッポロールケーキ': 18068.11512887924,
+            'ワカクサカレーパン': 25658.887161839353,
+            'タネばくだんナンカレー': 21185.28715123418,
         };
         for (const recipe of allRecipes) {
             const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
@@ -318,5 +341,75 @@ describe('Pokeday', () => {
         expect(sleep100).toBeGreaterThan(0);
         expect(sleep50).toBeGreaterThan(0);
         expect(sleep50).toBeLessThan(sleep100);
+    });
+
+    test('event extraIng adds the event ingredient to daily supply (ごちそうウィーク nuts)', () => {
+        // ごちそうウィーク vol.1（上流 event.json の "bountiful banquet week vol1"）は
+        // 食材タイプのポケモンに extraIng として ひとくちナッツ を追加する。
+        // バンギラスはスキルで食材を出さないので、イベントなしではナッツは 0。
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Tyranitar',
+            level: 60,
+            ingredient: 'AAA',
+        }));
+        const withoutEvent = getDailyIngredientDetailMap(boxItem);
+        expect(withoutEvent.nuts?.total ?? 0).toBe(0);
+
+        const withEvent = getDailyIngredientDetailMap(boxItem, {
+            parameter: createPokedayHelpParameterWith({
+                helpBonusCount: 0,
+                baseParameter: { event: 'bountiful banquet week vol1' },
+            }),
+        });
+        expect(withEvent.nuts?.total ?? 0).toBeGreaterThan(0);
+        // 本来の食材（ジンジャー）も引き続き出る。
+        expect(withEvent.ginger?.total ?? 0).toBeGreaterThan(0);
+    });
+
+    test('ingredient ON/OFF filter drops OFF ingredients from LP requirements', () => {
+        const recipe = pokedayRecipeGroups
+            .flatMap((group) => group.recipes)
+            .find((r) => r.title === 'みつあつめチョコワッフル');
+        expect(recipe).toBeDefined();
+        if (recipe === undefined) {
+            return;
+        }
+        // 未指定は全部 ON と同じ。
+        expect(filterEnabledIngredients(recipe)).toHaveLength(4);
+        expect(filterEnabledIngredients(recipe, {})).toHaveLength(4);
+        // ハチミツを OFF（持ち越し）にすると必要食材から外れる。
+        const enabled = filterEnabledIngredients(recipe, { honey: false });
+        expect(enabled.map((i) => i.name)).toEqual(['corn', 'oil', 'cacao']);
+
+        // 基準ポケモンで LP を回すと、OFF の分だけ稼働日数が減り、
+        // 効率（エナジー÷稼働日数）は上がる。効率式は変えていない。
+        const helpParameter = createPokedayHelpParameter();
+        const ingredientNames = new Set<string>();
+        for (const ingredient of recipe.ingredients) {
+            ingredientNames.add(ingredient.name);
+        }
+        const baselineDetailMaps = getIngredientBaselineDetailMaps(
+            helpParameter,
+            [...ingredientNames] as Parameters<
+                typeof getIngredientBaselineDetailMaps
+            >[1],
+        );
+        const totalDaysFor = (ingredients: typeof recipe.ingredients) => {
+            const requirements = ingredients.map((i) => i.count * 3);
+            const rows = ingredients.map((ingredient) =>
+                ingredients.map(
+                    (target) =>
+                        baselineDetailMaps[ingredient.name]?.[target.name]
+                            ?.total ?? 0,
+                ),
+            );
+            return calculateMinimumWorkDaysDetail(requirements, rows)
+                ?.totalDays ?? null;
+        };
+        const allOn = totalDaysFor(recipe.ingredients);
+        const honeyOff = totalDaysFor(enabled);
+        expect(allOn).not.toBeNull();
+        expect(honeyOff).not.toBeNull();
+        expect(honeyOff as number).toBeLessThan(allOn as number);
     });
 });

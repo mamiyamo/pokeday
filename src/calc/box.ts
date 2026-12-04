@@ -6,8 +6,14 @@
 // 保存先は旧ツールと衝突しないよう別キー `PokedayBox` を使う。
 import {
 	deserializeBoxItem,
+	IngredientTypes,
+	Nature,
 	PokemonBoxItem,
 	PokemonIv,
+	SUBSKILL_UNLOCK_LEVELS,
+	SubSkill,
+	SubSkillList,
+	type IngredientName,
 } from "./upstream";
 import {
 	calculateMinimumWorkDaysDetail,
@@ -24,6 +30,88 @@ export const POKEDAY_BOX_STORAGE_KEY = "PokedayBox";
 /** 手動チームの保存キー（レシピ名 → 5枠分のシリアライズ文字列）。 */
 export const POKEDAY_MANUAL_TEAMS_STORAGE_KEY = "PokedayManualTeams";
 
+/** 食材の集める／持ち越しの保存キー（レシピ名 → 食材名 → ON/OFF）。 */
+export const POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY =
+	"PokedayIngredientEnabled";
+
+/**
+ * レシピごとの食材 ON/OFF。OFF（false）の食材だけを記録するのが
+ * 本来だが、UI のトグル操作をそのまま残すため ON も含めて保存する。
+ * 未記録の食材は ON として扱う。
+ */
+export type RecipeIngredientEnabled = Record<
+	string,
+	Partial<Record<IngredientName, boolean>>
+>;
+
+/** 保存済みの食材 ON/OFF を読み込む。壊れていたら空として扱う。 */
+export function loadIngredientEnabled(): RecipeIngredientEnabled {
+	const raw = readStorage(POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY);
+	if (raw === null || raw.trim() === "") {
+		return {};
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+			return {};
+		}
+		const enabled: RecipeIngredientEnabled = {};
+		for (const [recipeName, values] of Object.entries(parsed)) {
+			if (typeof values !== "object" || values === null || Array.isArray(values)) {
+				continue;
+			}
+			const map: Partial<Record<IngredientName, boolean>> = {};
+			for (const [ingredientName, value] of Object.entries(values)) {
+				if (typeof value === "boolean") {
+					map[ingredientName as IngredientName] = value;
+				}
+			}
+			if (Object.keys(map).length > 0) {
+				enabled[recipeName] = map;
+			}
+		}
+		return enabled;
+	} catch {
+		return {};
+	}
+}
+
+/** 食材 ON/OFF を localStorage に保存する。失敗しても例外を投げない。 */
+export function saveIngredientEnabled(enabled: RecipeIngredientEnabled): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
+			JSON.stringify(enabled),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
+
+/**
+ * 1つの食材の ON/OFF を変えた新しいマップを返す。
+ * レシピの全食材が ON に戻ったら、そのレシピのキーを消す。
+ */
+export function setIngredientEnabled(
+	enabled: RecipeIngredientEnabled,
+	recipeName: string,
+	ingredientName: IngredientName,
+	value: boolean,
+): RecipeIngredientEnabled {
+	const next = { ...enabled };
+	const recipeMap = { ...(next[recipeName] ?? {}) };
+	recipeMap[ingredientName] = value;
+	if (Object.values(recipeMap).every((v) => v !== false)) {
+		delete next[recipeName];
+	} else {
+		next[recipeName] = recipeMap;
+	}
+	return next;
+}
+
 /** 手動チーム：レシピ名 → 枠順のシリアライズ文字列（null は空き枠）。 */
 export type ManualTeams = Record<string, (string | null)[]>;
 
@@ -34,7 +122,7 @@ export const MAX_BOX_ENTRIES = 300;
 export const RECIPE_TEAM_SIZE = 5;
 
 /** サブスキルの解放レベル（上流が正。src/calc/upstream.ts が唯一の定義元）。 */
-export { SUBSKILL_UNLOCK_LEVELS as SUBSKILL_SLOT_LEVELS } from "./upstream";
+export const SUBSKILL_SLOT_LEVELS = SUBSKILL_UNLOCK_LEVELS;
 
 export type BoxEntry = {
 	item: PokemonBoxItem;
@@ -309,9 +397,184 @@ export function pruneManualTeams(
 	return changed ? pruned : teams;
 }
 
+/** お気に入り★かどうか。上流の PokemonBoxItem の属性 `f<mask>` を見る。 */
+export function isFavoriteEntry(entry: BoxEntry): boolean {
+	return entry.item.favorites !== 0;
+}
+
+/**
+ * お気に入り★を付け外しした新しい項目を返す。
+ * 上流と同じく属性 `f1`（1bit のお気に入り）で保存するため、
+ * PokedayBox のシリアライズ文字列にそのまま残り、保存を往復する。
+ * セッション内 ID・候補フラグは引き継ぐ。
+ */
+export function toggleFavoriteEntry(entry: BoxEntry): BoxEntry {
+	const nextItem = entry.item.withFavorites(
+		entry.item.favorites === 0 ? 1 : 0,
+	);
+	return { item: nextItem, enabled: entry.enabled };
+}
+
 /** 手入力フォームから作った IV をボックス項目にする。 */
 export function createBoxEntry(iv: PokemonIv, nickname = ""): BoxEntry {
 	return { item: new PokemonBoxItem(iv, nickname), enabled: true };
+}
+
+/**
+ * ボックス項目の編集フォームの値（手入力フォームと編集フォームで共通）。
+ * フォームにない項目（色違い・リボン・幻の食材・多才スキルなど）は
+ * ここには含めず、updateBoxEntry が元の項目から引き継ぐ。
+ */
+export type BoxEntryFormValues = {
+	pokemonName: string;
+	level: number;
+	skillLevel: number;
+	ingredient: string;
+	nature: string;
+	/** 性格無効化ミントを使ったかどうか（既定 OFF。中立性格では使えない）。 */
+	neutralizingMint: boolean;
+	subSkills: Record<number, string>;
+	nickname: string;
+};
+
+type SubSkillSlotProps = Partial<{
+	lv10: SubSkill | null;
+	lv25: SubSkill | null;
+	lv50: SubSkill | null;
+	lv70: SubSkill | null;
+	lv80: SubSkill | null;
+}>;
+
+/** フォームの値から PokemonIv を作る（手入力フォームと同じ組み立て）。 */
+export function buildBoxEntryIv(values: BoxEntryFormValues): PokemonIv {
+	const props: SubSkillSlotProps = {};
+	for (const slotLevel of SUBSKILL_SLOT_LEVELS) {
+		const name = values.subSkills[slotLevel] ?? "";
+		props[`lv${slotLevel}`] =
+			name === "" ? null : new SubSkill(name as never);
+	}
+	return new PokemonIv({
+		pokemonName: values.pokemonName,
+		level: Math.max(1, Math.min(60, values.level || 1)),
+		skillLevel: Math.max(1, Math.min(8, values.skillLevel || 1)),
+		ingredient: values.ingredient as (typeof IngredientTypes)[number],
+		// ミントは上流の Nature の 1bit フラグで、シリアライズ文字列に
+		// そのまま残る（中立性格では上流が自動で OFF にする）。
+		nature: new Nature(values.nature as never, values.neutralizingMint),
+		subSkills: new SubSkillList(props),
+	});
+}
+
+/** 既存のボックス項目を編集フォームの初期値にする。 */
+export function boxEntryToFormValues(entry: BoxEntry): BoxEntryFormValues {
+	const subSkills: Record<number, string> = {};
+	const props = entry.item.iv.subSkills.toProps();
+	for (const slotLevel of SUBSKILL_SLOT_LEVELS) {
+		const skill = props[`lv${slotLevel}`];
+		subSkills[slotLevel] = skill === null ? "" : skill.name;
+	}
+	return {
+		pokemonName: entry.item.iv.pokemonName,
+		level: entry.item.iv.level,
+		skillLevel: entry.item.iv.skillLevel,
+		ingredient: entry.item.iv.ingredient,
+		nature: entry.item.iv.nature.name,
+		neutralizingMint: entry.item.iv.nature.mint,
+		subSkills,
+		nickname: entry.item.nickname,
+	};
+}
+
+/**
+ * ボックス項目を編集した値で置き換える。候補フラグ・お気に入り属性・
+ * セッション内 ID は引き継ぐ。ポケモンが変わっていないときは、
+ * フォームにない項目（色違い・リボン・幻の食材・多才スキル・
+ * 基準出現率の上書き）も元のまま残す。ポケモンが変わるときは
+ * 手入力で追加したときと同じく既定値になる。
+ *
+ * 注意：レベル・スキルレベル・食材タイプ・性格・サブスキルは
+ * シリアライズ文字列にエンコードされるため、編集すると
+ * item.serialize() は変わる。手動チームはシリアライズ文字列で
+ * 参照しているので、編集時は migrateManualTeams で参照も
+ * 新しい文字列に書き換えること。
+ */
+export function updateBoxEntry(
+	entry: BoxEntry,
+	values: BoxEntryFormValues,
+): BoxEntry {
+	const iv = buildBoxEntryIv(values);
+	const samePokemon = values.pokemonName === entry.item.iv.pokemonName;
+	const preserved = entry.item.iv.toProps();
+	const nextIv = samePokemon
+		? new PokemonIv({
+				pokemonName: iv.pokemonName,
+				level: iv.level,
+				skillLevel: iv.skillLevel,
+				ingredient: iv.ingredient,
+				nature: iv.nature,
+				subSkills: iv.subSkills,
+				ribbon: preserved.ribbon,
+				shiny: preserved.shiny,
+				mythIng1: preserved.mythIng1,
+				mythIng2: preserved.mythIng2,
+				mythIng3: preserved.mythIng3,
+				versatileSkill: preserved.versatileSkill,
+				baseIngRate: preserved.baseIngRate,
+				baseSkillRate: preserved.baseSkillRate,
+			})
+		: iv;
+	const item = new PokemonBoxItem(
+		nextIv,
+		values.nickname.trim(),
+		entry.item.attributes,
+		entry.item.id,
+	);
+	return { item, enabled: entry.enabled };
+}
+
+/**
+ * ボックス項目の編集に合わせて手動チームの参照を書き換える。
+ * 編集は同じ位置の項目を置き換えるだけ（件数・順序は変わらない）ので、
+ * 位置ごとに古いシリアライズ文字列→新しい文字列の対応を作り、
+ * 手動チームの枠に古い文字列があれば新しいものに置き換える。
+ * 件数が変わっていたら（追加・削除・取り込み）何もしない。
+ * その場合は pruneManualTeams が別途、消えた項目を落とす。
+ * 何も変わらなければ同じオブジェクトを返す。
+ * なお同じシリアライズ文字列の項目が重複しているときは、
+ * その文字列を参照する枠はすべて新しい文字列に書き換わる
+ * （resolveManualTeam が重複を1匹として扱うのと同じ扱い）。
+ */
+export function migrateManualTeams(
+	teams: ManualTeams,
+	oldEntries: BoxEntry[],
+	newEntries: BoxEntry[],
+): ManualTeams {
+	if (oldEntries.length !== newEntries.length) {
+		return teams;
+	}
+	const mapping = new Map<string, string>();
+	for (let index = 0; index < oldEntries.length; index++) {
+		const oldSerialized = oldEntries[index]!.item.serialize();
+		const newSerialized = newEntries[index]!.item.serialize();
+		if (oldSerialized !== newSerialized) {
+			mapping.set(oldSerialized, newSerialized);
+		}
+	}
+	if (mapping.size === 0) {
+		return teams;
+	}
+	let changed = false;
+	const migrated: ManualTeams = {};
+	for (const [recipeName, slots] of Object.entries(teams)) {
+		migrated[recipeName] = slots.map((slot) => {
+			if (slot !== null && mapping.has(slot)) {
+				changed = true;
+				return mapping.get(slot) as string;
+			}
+			return slot;
+		});
+	}
+	return changed ? migrated : teams;
 }
 
 export type BoxRecipeResult = {

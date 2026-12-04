@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	createStrengthParameter,
+	Nature,
 	PokemonBoxItem,
 	PokemonIv,
+	SubSkill,
+	SubSkillList,
 } from "./upstream";
 import {
 	calculateMinimumWorkDaysDetail,
@@ -12,21 +15,33 @@ import {
 } from "./Pokeday";
 import {
 	BOX_SORT_STORAGE_KEY,
+	POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
+	boxEntryToFormValues,
+	buildBoxEntryIv,
 	calculateBoxRecipeResult,
+	createBoxEntry,
+	isFavoriteEntry,
 	loadBoxEntries,
 	loadBoxSort,
+	loadIngredientEnabled,
 	loadManualTeams,
+	migrateManualTeams,
 	parseBoxImportText,
 	pruneManualTeams,
 	resolveManualTeam,
 	saveBoxEntries,
 	saveBoxSort,
+	saveIngredientEnabled,
 	saveManualTeams,
 	selectRecipeTeam,
 	serializeBoxEntries,
+	setIngredientEnabled,
 	sortBoxEntries,
+	toggleFavoriteEntry,
+	updateBoxEntry,
 	type BoxEntry,
 	type ManualTeams,
+	type RecipeIngredientEnabled,
 } from "./box";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 import { pokemonLabel, pokemonNameList } from "../data/names";
@@ -564,5 +579,464 @@ describe("sortBoxEntries", () => {
 		expect(loadBoxSort()).toEqual({ sort: "name", descending: false });
 		localStorage.removeItem(BOX_SORT_STORAGE_KEY);
 		expect(loadBoxSort()).toEqual({ sort: "level", descending: true });
+	});
+});
+
+describe("updateBoxEntry（編集）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+
+	function editEntry(
+		entry: BoxEntry,
+		patch: Partial<{ level: number; skillLevel: number }>,
+	): BoxEntry {
+		return updateBoxEntry(entry, {
+			...boxEntryToFormValues(entry),
+			...patch,
+		});
+	}
+
+	function boxResult(entries: BoxEntry[]) {
+		return calculateBoxRecipeResult({
+			items: entries.map((entry) => entry.item),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+	}
+
+	test("レベルを下げると1日供給量が減り、稼働日数が増えて効率が下がる", () => {
+		const entries = makeBox().map((item) => ({ item, enabled: true }));
+		const before = boxResult(entries);
+		expect(before.totalDays).toBeCloseTo(4.410023285284809, 9);
+		expect(before.energyPerDay).toBeCloseTo(27910.736981981892, 6);
+
+		// フシギバナ（ハニー担当）を Lv60 → Lv30 にする。
+		const edited = editEntry(entries[0]!, { level: 30 });
+		expect(edited.item.iv.level).toBe(30);
+		expect(edited.item.iv.pokemonName).toBe("Venusaur");
+		const honeyBefore = getDailyIngredientDetailMap(entries[0]!.item, {
+			parameter: helpParameter,
+		})["honey"]?.total;
+		const honeyAfter = getDailyIngredientDetailMap(edited.item, {
+			parameter: helpParameter,
+		})["honey"]?.total;
+		expect(honeyAfter).toBeLessThan(honeyBefore ?? 0);
+
+		const after = boxResult([
+			edited,
+			entries[1]!,
+			entries[2]!,
+			entries[3]!,
+		]);
+		expect(after.totalDays).toBeGreaterThan(before.totalDays ?? 0);
+		expect(after.energyPerDay).toBeLessThan(before.energyPerDay ?? 0);
+	});
+
+	test("スキルレベルを上げると供給量が増え、稼働日数が減って効率が上がる", () => {
+		// フシギバナのメインスキルは「食材ゲットS」で、スキルレベルが
+		// 上がると発動で得られる食材が増える。食材ゲットSの最大
+		// スキルレベルは 7（上流がスキルごとにクランプする）。
+		const entries = makeBox().map((item) => ({ item, enabled: true }));
+		const before = boxResult(entries);
+		const edited = editEntry(entries[0]!, { skillLevel: 7 });
+		expect(edited.item.iv.skillLevel).toBe(7);
+		const honeyBefore = getDailyIngredientDetailMap(entries[0]!.item, {
+			parameter: helpParameter,
+		})["honey"]?.total;
+		const honeyAfter = getDailyIngredientDetailMap(edited.item, {
+			parameter: helpParameter,
+		})["honey"]?.total;
+		expect(honeyAfter).toBeGreaterThan(honeyBefore ?? 0);
+		const after = boxResult([
+			edited,
+			entries[1]!,
+			entries[2]!,
+			entries[3]!,
+		]);
+		expect(after.totalDays).toBeLessThan(before.totalDays ?? 0);
+		expect(after.energyPerDay).toBeGreaterThan(before.energyPerDay ?? 0);
+	});
+
+	test("編集は保存キーで往復し、候補フラグ・属性・IDを引き継ぐ", () => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+		const original = createBoxEntry(
+			new PokemonIv({
+				pokemonName: "Venusaur",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				nature: new Nature("Adamant"),
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+			"はなこ",
+		);
+		// お気に入り属性つき・候補OFFの項目にする。
+		const withAttributes: BoxEntry = {
+			item: new PokemonBoxItem(
+				original.item.iv,
+				original.item.nickname,
+				"f3",
+				original.item.id,
+			),
+			enabled: false,
+		};
+		const baseValues = boxEntryToFormValues(withAttributes);
+		const edited = updateBoxEntry(withAttributes, {
+			...baseValues,
+			level: 30,
+			skillLevel: 5,
+			ingredient: "AAB",
+			nature: "Modest",
+			subSkills: { ...baseValues.subSkills, 25: "Berry Finding S" },
+		});
+		expect(edited.enabled).toBe(false);
+		expect(edited.item.id).toBe(withAttributes.item.id);
+		expect(edited.item.attributes).toBe("f3");
+		expect(edited.item.nickname).toBe("はなこ");
+		expect(edited.item.iv.level).toBe(30);
+		expect(edited.item.iv.skillLevel).toBe(5);
+		expect(edited.item.iv.ingredient).toBe("AAB");
+		expect(edited.item.iv.nature.name).toBe("Modest");
+		expect(edited.item.iv.subSkills.toProps().lv25?.name).toBe(
+			"Berry Finding S",
+		);
+		// Lv10 のサブスキルは編集で触っていないので残る。
+		expect(edited.item.iv.subSkills.toProps().lv10?.name).toBe(
+			"Helping Bonus",
+		);
+
+		saveBoxEntries([edited]);
+		const loaded = loadBoxEntries();
+		expect(loaded).toHaveLength(1);
+		expect(loaded[0]?.item.serialize()).toBe(edited.item.serialize());
+		expect(loaded[0]?.enabled).toBe(false);
+		expect(loaded[0]?.item.iv.level).toBe(30);
+		expect(loaded[0]?.item.iv.skillLevel).toBe(5);
+		expect(loaded[0]?.item.iv.ingredient).toBe("AAB");
+		expect(loaded[0]?.item.iv.nature.name).toBe("Modest");
+	});
+
+	test("編集でシリアライズ文字列は変わる（手動チーム参照は別途移行が必要）", () => {
+		const entry = createBoxEntry(
+			new PokemonIv({ pokemonName: "Venusaur", level: 60, skillLevel: 1, ingredient: "AAA" }),
+		);
+		const edited = updateBoxEntry(entry, {
+			...boxEntryToFormValues(entry),
+			level: 30,
+		});
+		expect(edited.item.serialize()).not.toBe(entry.item.serialize());
+	});
+});
+
+describe("migrateManualTeams（編集時の手動チーム移行）", () => {
+	test("編集した項目の参照を新しいシリアライズ文字列に書き換える", () => {
+		const entries = makeBox().map((item) => ({ item, enabled: true }));
+		const teams: ManualTeams = {
+			みつあつめチョコワッフル: [
+				entries[0]!.item.serialize(),
+				entries[3]!.item.serialize(),
+				null,
+				null,
+				null,
+			],
+		};
+		// フシギバナを Lv60 → Lv30 に編集する。
+		const edited = updateBoxEntry(entries[0]!, {
+			...boxEntryToFormValues(entries[0]!),
+			level: 30,
+		});
+		const nextEntries = [edited, entries[1]!, entries[2]!, entries[3]!];
+		const migrated = migrateManualTeams(teams, entries, nextEntries);
+		expect(migrated["みつあつめチョコワッフル"]).toEqual([
+			edited.item.serialize(),
+			entries[3]!.item.serialize(),
+			null,
+			null,
+			null,
+		]);
+		// 移行後の参照で手動チームが解決し、編集後の項目が入る。
+		const resolved = resolveManualTeam(
+			migrated["みつあつめチョコワッフル"],
+			nextEntries.map((entry) => entry.item),
+		);
+		expect(resolved.isManual).toBe(true);
+		expect(resolved.team.map((item) => item.iv.pokemonName)).toEqual([
+			"Venusaur",
+			"Absol",
+		]);
+		expect(resolved.team[0]?.iv.level).toBe(30);
+	});
+
+	test("何も変わらなければ・件数が変われば同じオブジェクトを返す", () => {
+		const entries = makeBox().map((item) => ({ item, enabled: true }));
+		const teams: ManualTeams = {
+			みつあつめチョコワッフル: [
+				entries[0]!.item.serialize(),
+				null,
+				null,
+				null,
+				null,
+			],
+		};
+		// 編集なし（同じ項目のまま）。
+		expect(migrateManualTeams(teams, entries, entries)).toBe(teams);
+		// 削除（件数が変わる）では移行しない。
+		expect(
+			migrateManualTeams(teams, entries, entries.slice(1)),
+		).toBe(teams);
+		// 手動チームにない項目だけの編集でも変わらない。
+		const edited = updateBoxEntry(entries[1]!, {
+			...boxEntryToFormValues(entries[1]!),
+			level: 30,
+		});
+		const nextEntries = [entries[0]!, edited, entries[2]!, entries[3]!];
+		expect(migrateManualTeams(teams, entries, nextEntries)).toBe(teams);
+	});
+});
+
+describe("ingredient enabled（集める／持ち越し）", () => {
+	beforeEach(() => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+	});
+
+	test("保存と読み込みで ON/OFF が往復し、壊れたデータは空になる", () => {
+		const enabled: RecipeIngredientEnabled = {
+			みつあつめチョコワッフル: { honey: false },
+		};
+		saveIngredientEnabled(enabled);
+		expect(loadIngredientEnabled()).toEqual(enabled);
+		globalThis.localStorage.setItem(
+			POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
+			"not json",
+		);
+		expect(loadIngredientEnabled()).toEqual({});
+	});
+
+	test("setIngredientEnabled は OFF を記録し、全 ON に戻るとキーを消す", () => {
+		const off = setIngredientEnabled(
+			{},
+			"みつあつめチョコワッフル",
+			"honey",
+			false,
+		);
+		expect(off).toEqual({
+			みつあつめチョコワッフル: { honey: false },
+		});
+		const backOn = setIngredientEnabled(
+			off,
+			"みつあつめチョコワッフル",
+			"honey",
+			true,
+		);
+		expect(backOn).toEqual({});
+	});
+
+	test("OFF の食材はボックスの LP からも外れ、稼働日数が減る", () => {
+		const items = makeBox();
+		const recipe = recipeByName("みつあつめチョコワッフル");
+		const parameter = createStrengthParameter({
+			recipeLevel: 30,
+			recipeBonus: 25,
+			fieldBonus: 0,
+			isEnergyAlwaysFull: true,
+			sleepScore: 100,
+		});
+		const helpParameter = createPokedayHelpParameterWith({
+			helpBonusCount: 0,
+		});
+		const allOn = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		const honeyOff = calculateBoxRecipeResult({
+			items,
+			recipe: {
+				...recipe,
+				ingredients: recipe.ingredients.filter(
+					(i) => i.name !== "honey",
+				),
+			},
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(allOn.totalDays).not.toBeNull();
+		expect(honeyOff.totalDays).not.toBeNull();
+		expect(honeyOff.totalDays as number).toBeLessThan(
+			allOn.totalDays as number,
+		);
+		expect(honeyOff.energyPerDay as number).toBeGreaterThan(
+			allOn.energyPerDay as number,
+		);
+	});
+});
+
+describe("お気に入り★", () => {
+	beforeEach(() => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+	});
+
+	test("トグルで★が付き、候補フラグと ID を引き継ぐ", () => {
+		const entry: BoxEntry = { item: makeItem("Venusaur"), enabled: false };
+		expect(isFavoriteEntry(entry)).toBe(false);
+		const starred = toggleFavoriteEntry(entry);
+		expect(isFavoriteEntry(starred)).toBe(true);
+		expect(starred.enabled).toBe(false);
+		expect(starred.item.id).toBe(entry.item.id);
+		expect(isFavoriteEntry(toggleFavoriteEntry(starred))).toBe(false);
+	});
+
+	test("★は PokedayBox の保存を往復する（上流の属性 f1 で残る）", () => {
+		const entries = makeBox().map((item, index) => ({
+			item,
+			enabled: true,
+		}));
+		const starred = toggleFavoriteEntry(entries[0]!);
+		saveBoxEntries([starred, ...entries.slice(1)]);
+		const loaded = loadBoxEntries();
+		expect(loaded).toHaveLength(4);
+		expect(isFavoriteEntry(loaded[0]!)).toBe(true);
+		expect(isFavoriteEntry(loaded[1]!)).toBe(false);
+		expect(loaded[0]?.item.serialize()).toBe(starred.item.serialize());
+	});
+
+	test("編集しても★は残る（属性を引き継ぐ）", () => {
+		const entry = toggleFavoriteEntry({
+			item: makeItem("Venusaur"),
+			enabled: true,
+		});
+		const edited = updateBoxEntry(entry, {
+			...boxEntryToFormValues(entry),
+			level: 30,
+		});
+		expect(isFavoriteEntry(edited)).toBe(true);
+	});
+});
+
+describe("性格無効化ミント", () => {
+	const baseValues = {
+		pokemonName: "Venusaur",
+		level: 60,
+		skillLevel: 1,
+		ingredient: "AAA",
+		subSkills: {},
+		nickname: "",
+	};
+
+	test("ミント ON で作ると nature.mint が立ち、保存形式を往復する", () => {
+		const iv = buildBoxEntryIv({
+			...baseValues,
+			nature: "Adamant",
+			neutralizingMint: true,
+		});
+		expect(iv.nature.mint).toBe(true);
+		const item = new PokemonBoxItem(iv);
+		const restored = parseBoxImportText(
+			JSON.stringify([item.serialize()]),
+		);
+		expect(restored.entries).toHaveLength(1);
+		expect(restored.entries[0]?.item.iv.nature.mint).toBe(true);
+		const values = boxEntryToFormValues(restored.entries[0]!);
+		expect(values.neutralizingMint).toBe(true);
+	});
+
+	test("中立性格ではミントは使えない（上流が OFF にする）", () => {
+		const iv = buildBoxEntryIv({
+			...baseValues,
+			nature: "Hardy",
+			neutralizingMint: true,
+		});
+		expect(iv.nature.mint).toBe(false);
+	});
+
+	test("ミントを使うと性格補正が消え、無補正（Hardy）と同じ供給量になる", () => {
+		const minted = new PokemonBoxItem(
+			buildBoxEntryIv({
+				...baseValues,
+				nature: "Adamant",
+				neutralizingMint: true,
+			}),
+		);
+		const plain = new PokemonBoxItem(
+			buildBoxEntryIv({
+				...baseValues,
+				nature: "Adamant",
+				neutralizingMint: false,
+			}),
+		);
+		const neutral = new PokemonBoxItem(
+			buildBoxEntryIv({
+				...baseValues,
+				nature: "Hardy",
+				neutralizingMint: false,
+			}),
+		);
+		const mintedMap = getDailyIngredientDetailMap(minted);
+		const plainMap = getDailyIngredientDetailMap(plain);
+		const neutralMap = getDailyIngredientDetailMap(neutral);
+		// Adamant は素のままだと Hardy と供給量が違う（補正が効いている）。
+		expect(plainMap.honey?.total ?? 0).not.toBeCloseTo(
+			neutralMap.honey?.total ?? 0,
+			6,
+		);
+		// ミントで補正が消え、Hardy と一致する。
+		expect(mintedMap.honey?.total ?? 0).toBeCloseTo(
+			neutralMap.honey?.total ?? 0,
+			6,
+		);
 	});
 });
