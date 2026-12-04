@@ -1,0 +1,386 @@
+// ボックス入力 UI：貼り付け取り込み・一覧・手入力フォーム。
+// 計算そのものは src/calc/box.ts と src/calc/Pokeday.ts に任せる。
+import Accordion from "@mui/material/Accordion";
+import AccordionDetails from "@mui/material/AccordionDetails";
+import AccordionSummary from "@mui/material/AccordionSummary";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Checkbox from "@mui/material/Checkbox";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import FormControl from "@mui/material/FormControl";
+import InputLabel from "@mui/material/InputLabel";
+import MenuItem from "@mui/material/MenuItem";
+import Paper from "@mui/material/Paper";
+import Select from "@mui/material/Select";
+import Table from "@mui/material/Table";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
+import React from "react";
+import {
+	MAX_BOX_ENTRIES,
+	SUBSKILL_SLOT_LEVELS,
+	createBoxEntry,
+	parseBoxImportText,
+	type BoxEntry,
+} from "../calc/box";
+import {
+	IngredientTypes,
+	Nature,
+	PokemonIv,
+	SubSkill,
+	SubSkillList,
+} from "../calc/upstream";
+import {
+	natureLabel,
+	pokemonLabel,
+	pokemonNameList,
+	subSkillLabel,
+} from "../data/names";
+
+const SUBSKILL_OPTIONS = ["", ...SubSkill.allSubSkills.map((s) => s.name)];
+const NATURE_OPTIONS = Nature.allNatures.map((n) => n.name);
+
+function formatSubSkills(entry: BoxEntry): string {
+	const props = entry.item.iv.subSkills.toProps();
+	const parts: string[] = [];
+	for (const level of SUBSKILL_SLOT_LEVELS) {
+		const skill = props[`lv${level}`];
+		if (skill !== null) {
+			parts.push(`Lv${level} ${subSkillLabel(skill.name)}`);
+		}
+	}
+	return parts.length === 0 ? "—" : parts.join(" / ");
+}
+
+function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
+	const [pokemonName, setPokemonName] = React.useState(pokemonNameList[0] ?? "");
+	const [level, setLevel] = React.useState(30);
+	const [skillLevel, setSkillLevel] = React.useState(1);
+	const [ingredient, setIngredient] = React.useState<string>("AAA");
+	const [nature, setNature] = React.useState("Hardy");
+	const [subSkills, setSubSkills] = React.useState<Record<number, string>>({});
+	const [nickname, setNickname] = React.useState("");
+	const [error, setError] = React.useState("");
+
+	const handleAdd = () => {
+		try {
+			const props: Partial<{
+				lv10: SubSkill | null;
+				lv25: SubSkill | null;
+				lv50: SubSkill | null;
+				lv70: SubSkill | null;
+				lv80: SubSkill | null;
+			}> = {};
+			for (const slotLevel of SUBSKILL_SLOT_LEVELS) {
+				const name = subSkills[slotLevel] ?? "";
+				props[`lv${slotLevel}`] =
+					name === "" ? null : new SubSkill(name as never);
+			}
+			const iv = new PokemonIv({
+				pokemonName,
+				level: Math.max(1, Math.min(60, level || 1)),
+				skillLevel: Math.max(1, Math.min(8, skillLevel || 1)),
+				ingredient: ingredient as (typeof IngredientTypes)[number],
+				nature: new Nature(nature as never),
+				subSkills: new SubSkillList(props),
+			});
+			onAdd(createBoxEntry(iv, nickname.trim()));
+			setNickname("");
+			setError("");
+		} catch (e) {
+			setError(e instanceof Error ? e.message : "追加できませんでした");
+		}
+	};
+
+	return (
+		<Box sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}>
+			<FormControl size="small" sx={{ minWidth: 180 }}>
+				<InputLabel>ポケモン</InputLabel>
+				<Select
+					label="ポケモン"
+					value={pokemonName}
+					onChange={(e) => setPokemonName(e.target.value)}
+				>
+					{pokemonNameList.map((name) => (
+						<MenuItem key={name} value={name}>
+							{pokemonLabel(name)}
+						</MenuItem>
+					))}
+				</Select>
+			</FormControl>
+			<TextField
+				label="レベル"
+				type="number"
+				size="small"
+				value={level}
+				onChange={(e) => setLevel(Number(e.target.value) || 1)}
+				slotProps={{ htmlInput: { min: 1, max: 60 } }}
+				sx={{ width: 90 }}
+			/>
+			<TextField
+				label="スキルレベル"
+				type="number"
+				size="small"
+				value={skillLevel}
+				onChange={(e) => setSkillLevel(Number(e.target.value) || 1)}
+				slotProps={{ htmlInput: { min: 1, max: 8 } }}
+				sx={{ width: 110 }}
+			/>
+			<FormControl size="small" sx={{ minWidth: 110 }}>
+				<InputLabel>食材タイプ</InputLabel>
+				<Select
+					label="食材タイプ"
+					value={ingredient}
+					onChange={(e) => setIngredient(e.target.value)}
+				>
+					{IngredientTypes.map((type) => (
+						<MenuItem key={type} value={type}>
+							{type}
+						</MenuItem>
+					))}
+				</Select>
+			</FormControl>
+			<FormControl size="small" sx={{ minWidth: 130 }}>
+				<InputLabel>性格</InputLabel>
+				<Select
+					label="性格"
+					value={nature}
+					onChange={(e) => setNature(e.target.value)}
+				>
+					{NATURE_OPTIONS.map((name) => (
+						<MenuItem key={name} value={name}>
+							{natureLabel(name)}
+						</MenuItem>
+					))}
+				</Select>
+			</FormControl>
+			{SUBSKILL_SLOT_LEVELS.map((slotLevel) => (
+				<FormControl key={slotLevel} size="small" sx={{ minWidth: 170 }}>
+					<InputLabel>{`サブスキル Lv${slotLevel}`}</InputLabel>
+					<Select
+						label={`サブスキル Lv${slotLevel}`}
+						value={subSkills[slotLevel] ?? ""}
+						onChange={(e) =>
+							setSubSkills((prev) => ({
+								...prev,
+								[slotLevel]: e.target.value,
+							}))
+						}
+					>
+						<MenuItem value="">なし</MenuItem>
+						{SUBSKILL_OPTIONS.filter((name) => name !== "").map((name) => (
+							<MenuItem key={name} value={name}>
+								{subSkillLabel(name)}
+							</MenuItem>
+						))}
+					</Select>
+				</FormControl>
+			))}
+			<TextField
+				label="ニックネーム（任意）"
+				size="small"
+				value={nickname}
+				onChange={(e) => setNickname(e.target.value)}
+			/>
+			<Button variant="contained" size="small" onClick={handleAdd}>
+				追加する
+			</Button>
+			{error !== "" && (
+				<Typography variant="body2" color="error">
+					{error}
+				</Typography>
+			)}
+		</Box>
+	);
+}
+
+export default function BoxView({
+	entries,
+	onChange,
+}: {
+	entries: BoxEntry[];
+	onChange: (entries: BoxEntry[]) => void;
+}): React.JSX.Element {
+	const [importText, setImportText] = React.useState("");
+	const [importMessage, setImportMessage] = React.useState("");
+	const [importIsError, setImportIsError] = React.useState(false);
+
+	const handleImport = () => {
+		const result = parseBoxImportText(importText);
+		if (result.error !== undefined) {
+			setImportMessage(result.error);
+			setImportIsError(true);
+			return;
+		}
+		const next = [...entries, ...result.entries].slice(0, MAX_BOX_ENTRIES);
+		onChange(next);
+		setImportText("");
+		setImportIsError(false);
+		setImportMessage(
+			`${result.entries.length}匹取り込みました` +
+				(result.skipped > 0 ? `、${result.skipped}件スキップしました` : "") +
+				`（現在 ${next.length}匹）`,
+		);
+	};
+
+	const handleClearAll = () => {
+		if (entries.length === 0) {
+			return;
+		}
+		if (
+			window.confirm(`ボックスの ${entries.length}匹をすべて削除しますか？`)
+		) {
+			onChange([]);
+			setImportMessage("ボックスをすべて削除しました");
+			setImportIsError(false);
+		}
+	};
+
+	const toggleEnabled = (index: number) => (e: React.ChangeEvent<HTMLInputElement>) => {
+		onChange(
+			entries.map((entry, i) =>
+				i === index ? { ...entry, enabled: e.target.checked } : entry,
+			),
+		);
+	};
+
+	const removeEntry = (index: number) => () => {
+		onChange(entries.filter((_, i) => i !== index));
+	};
+
+	const enabledCount = entries.filter((entry) => entry.enabled).length;
+
+	return (
+		<Paper sx={{ p: 2, mb: 2 }}>
+			<Typography variant="subtitle1" gutterBottom>
+				ボックス（自分のポケモン）
+			</Typography>
+			<Typography variant="body2" color="text.secondary" gutterBottom>
+				既存ツール（PstPokeBox）の JSON
+				を貼り付けて取り込むか、下のフォームから手入力で追加できます。
+				「候補」にチェックしたポケモンだけが計算に使われます。
+				ボックスはこのブラウザに保存されます（{entries.length}匹・候補
+				{enabledCount}匹）。
+			</Typography>
+
+			<TextField
+				label="ボックスJSONを貼り付け（PstPokeBox の内容）"
+				multiline
+				minRows={3}
+				fullWidth
+				size="small"
+				value={importText}
+				onChange={(e) => setImportText(e.target.value)}
+				placeholder='例： ["...","..."]'
+				sx={{ mb: 1 }}
+			/>
+			<Box sx={{ display: "flex", gap: 1, mb: 1 }}>
+				<Button
+					variant="contained"
+					size="small"
+					onClick={handleImport}
+					disabled={importText.trim() === ""}
+				>
+					取り込む
+				</Button>
+				<Button
+					variant="outlined"
+					size="small"
+					color="error"
+					onClick={handleClearAll}
+					disabled={entries.length === 0}
+				>
+					全削除
+				</Button>
+			</Box>
+			{importMessage !== "" && (
+				<Typography
+					variant="body2"
+					color={importIsError ? "error" : "text.secondary"}
+					sx={{ mb: 1 }}
+				>
+					{importMessage}
+				</Typography>
+			)}
+
+			{entries.length > 0 && (
+				<Table size="small" sx={{ mb: 2 }}>
+					<TableHead>
+						<TableRow>
+							<TableCell>候補</TableCell>
+							<TableCell>ポケモン</TableCell>
+							<TableCell align="right">Lv</TableCell>
+							<TableCell align="right">スキルLv</TableCell>
+							<TableCell>食材</TableCell>
+							<TableCell>性格</TableCell>
+							<TableCell>サブスキル</TableCell>
+							<TableCell />
+						</TableRow>
+					</TableHead>
+					<TableBody>
+						{entries.map((entry, index) => (
+							<TableRow key={`${entry.item.serialize()}:${index}`}>
+								<TableCell padding="checkbox">
+									<Checkbox
+										checked={entry.enabled}
+										onChange={toggleEnabled(index)}
+										inputProps={{
+											"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
+										}}
+									/>
+								</TableCell>
+								<TableCell>
+									{pokemonLabel(entry.item.iv.pokemonName)}
+									{entry.item.nickname !== "" &&
+										`（${entry.item.nickname}）`}
+								</TableCell>
+								<TableCell align="right">{entry.item.iv.level}</TableCell>
+								<TableCell align="right">
+									{entry.item.iv.skillLevel}
+								</TableCell>
+								<TableCell>{entry.item.iv.ingredient}</TableCell>
+								<TableCell>
+									{natureLabel(entry.item.iv.nature.name)}
+								</TableCell>
+								<TableCell>{formatSubSkills(entry)}</TableCell>
+								<TableCell>
+									<Button size="small" color="error" onClick={removeEntry(index)}>
+										削除
+									</Button>
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			)}
+
+			<Accordion>
+				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
+					<Typography variant="subtitle2">手入力で追加する</Typography>
+				</AccordionSummary>
+				<AccordionDetails>
+					<ManualAddForm
+						onAdd={(entry) => {
+							if (entries.length >= MAX_BOX_ENTRIES) {
+								setImportMessage(
+									`ボックスは最大 ${MAX_BOX_ENTRIES}匹までです`,
+								);
+								setImportIsError(true);
+								return;
+							}
+							onChange([...entries, entry]);
+						}}
+					/>
+					<Typography variant="caption" color="text.secondary">
+						サブスキルの枠は上流の仕様に合わせて Lv10 / 25 / 50 / 70 /
+						80 です。レベル・スキルレベルは範囲外の値を入れても自動で調整されます。
+					</Typography>
+				</AccordionDetails>
+			</Accordion>
+		</Paper>
+	);
+}
