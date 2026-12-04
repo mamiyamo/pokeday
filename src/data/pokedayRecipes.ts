@@ -1,7 +1,7 @@
 // 食材シミュで使うレシピ定義。
 // 各レシピに必要なのは baseEnergy（Lv1 のエナジー）と食材4種までの必要数。
 // 上流 nitoyon/pokesleep-tool にはレシピ一覧がないため、ここで管理する。
-// 全レシピ対応するには、ここに行を追加するだけ（残り61品分のデータ収集が別途必要）。
+// 全レシピ対応するには、ここに行を追加するだけ（残り59品分のデータ収集が別途必要）。
 // 元ファイル: mamiyamo/jibunyou-pokesuri-tool src/util/Pokeday.ts
 
 import type { IngredientName } from '../../upstream/src/data/pokemons';
@@ -18,8 +18,8 @@ export type PokedayRecipe = {
     title: string;
     name: string;
     baseEnergy: number;
-    /** public/dishes/ にある料理画像のファイル名。 */
-    image: string;
+    /** public/dishes/ にある料理画像のファイル名。ない料理は画像なしで表示する。 */
+    image?: string;
     ingredients: PokedayIngredient[];
 };
 
@@ -108,6 +108,36 @@ export const pokedayRecipeGroups: {
                     { name: 'sausage', count: 24 },
                     { name: 'corn', count: 14 },
                     { name: 'ginger', count: 12 },
+                ],
+            },
+            {
+                // 2026-11-16 実装の新レシピ。Lv1 エナジーは
+                // ポケらく Lv70 値 39,183 ÷ (1 + 258/100) = 10,945 で裏付け済み。
+                // jara-blog は [13690] とするが、隣のれんごく行と同値で
+                // 転記ミスの疑いが強く、Lv70 値とも合わないため採用しない。
+                category: 'curry',
+                title: 'ワカクサカレーパン',
+                name: 'ワカクサカレーパン',
+                baseEnergy: 10945,
+                ingredients: [
+                    { name: 'ginger', count: 20 },
+                    { name: 'herb', count: 20 },
+                    { name: 'oil', count: 15 },
+                    { name: 'soy', count: 8 },
+                ],
+            },
+            {
+                // 2026-11-16 実装の新レシピ。Lv1 7,950 は jara-blog の
+                // 初期エナジーと、ポケらく Lv70 値 28,461 ÷ 3.58 の両方で一致。
+                // ナッツ15・カボチャ12・コーン12で合計39個。
+                category: 'curry',
+                title: 'タネばくだんナンカレー',
+                name: 'タネばくだんナンカレー',
+                baseEnergy: 7950,
+                ingredients: [
+                    { name: 'nuts', count: 15 },
+                    { name: 'pumpkin', count: 12 },
+                    { name: 'corn', count: 12 },
                 ],
             },
         ],
@@ -307,3 +337,43 @@ export const pokedayRecipeGroups: {
         ],
     },
 ];
+
+export type RecipesByIngredientEntry = {
+    ingredient: IngredientName;
+    /** その食材を使うレシピ（Lv1 エナジーの降順）。count は1食分の必要数。 */
+    recipes: { title: string; baseEnergy: number; count: number }[];
+};
+
+/**
+ * 食材→レシピの逆引き。レシピ定義だけから作る。
+ * 食材は、使うレシピの Lv1 エナジー最大値の降順に並べる。
+ */
+export function getRecipesByIngredient(): RecipesByIngredientEntry[] {
+    const byIngredient = new Map<
+        IngredientName,
+        { title: string; baseEnergy: number; count: number }[]
+    >();
+    for (const group of pokedayRecipeGroups) {
+        for (const recipe of group.recipes) {
+            for (const ingredient of recipe.ingredients) {
+                const list = byIngredient.get(ingredient.name) ?? [];
+                list.push({
+                    title: recipe.title,
+                    baseEnergy: recipe.baseEnergy,
+                    count: ingredient.count,
+                });
+                byIngredient.set(ingredient.name, list);
+            }
+        }
+    }
+    const entries: RecipesByIngredientEntry[] = [];
+    for (const [ingredient, recipes] of byIngredient) {
+        recipes.sort((a, b) => b.baseEnergy - a.baseEnergy);
+        entries.push({ ingredient, recipes });
+    }
+    entries.sort(
+        (a, b) =>
+            (b.recipes[0]?.baseEnergy ?? 0) - (a.recipes[0]?.baseEnergy ?? 0),
+    );
+    return entries;
+}

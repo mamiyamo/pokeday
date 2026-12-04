@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 // ボックスUIのテスト：貼り付け取り込み・候補チェック・削除・手入力追加。
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { PokemonBoxItem, PokemonIv, SubSkill, SubSkillList } from "../calc/upstream";
+import { Nature, PokemonBoxItem, PokemonIv, SubSkill, SubSkillList } from "../calc/upstream";
 import BoxView from "./BoxView";
-import { createBoxEntry, type BoxEntry } from "../calc/box";
+import {
+	buildBoxEntryIv,
+	createBoxEntry,
+	toggleFavoriteEntry,
+	type BoxDetailMaps,
+	type BoxEntry,
+} from "../calc/box";
+import { getDailyIngredientDetailMap } from "../calc/Pokeday";
 
 /** useMediaQuery 用に window.matchMedia を差し替える。 */
 function stubMatchMedia(matchesNarrow: boolean) {
@@ -229,5 +236,221 @@ describe("BoxView", () => {
 		expect(importSummary.getAttribute("aria-expanded")).toBe("true");
 		fireEvent.click(importSummary);
 		expect(importSummary.getAttribute("aria-expanded")).toBe("false");
+	});
+});
+
+describe("BoxView の編集", () => {
+	const venusaurEntry: BoxEntry = {
+		item: new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Venusaur",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				nature: new Nature("Hardy"),
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+			"はなこ",
+		),
+		enabled: true,
+	};
+
+	test("編集ボタンでフォームが開き、レベルを変えて保存できる", () => {
+		const onChange = vi.fn();
+		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form = screen.getByTestId("box-edit-form");
+		// 現在の値で初期化されている。
+		expect(
+			(within(form).getByLabelText("レベル") as HTMLInputElement).value,
+		).toBe("60");
+		expect(
+			(within(form).getByLabelText("スキルレベル") as HTMLInputElement)
+				.value,
+		).toBe("1");
+		expect(
+			(
+				within(form).getByLabelText(
+					"ニックネーム（任意）",
+				) as HTMLInputElement
+			).value,
+		).toBe("はなこ");
+
+		fireEvent.change(within(form).getByLabelText("レベル"), {
+			target: { value: "30" },
+		});
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(saved).toHaveLength(1);
+		expect(saved[0]?.item.iv.pokemonName).toBe("Venusaur");
+		expect(saved[0]?.item.iv.level).toBe(30);
+		// 触っていない値は残り、候補フラグも引き継がれる。
+		expect(saved[0]?.item.iv.skillLevel).toBe(1);
+		expect(saved[0]?.item.iv.ingredient).toBe("AAA");
+		expect(saved[0]?.item.nickname).toBe("はなこ");
+		expect(saved[0]?.enabled).toBe(true);
+		expect(screen.queryByTestId("box-edit-form")).toBeNull();
+	});
+
+	test("キャンセルでは onChange が呼ばれず、編集フォームが閉じる", () => {
+		const onChange = vi.fn();
+		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		fireEvent.change(
+			within(screen.getByTestId("box-edit-form")).getByLabelText("レベル"),
+			{ target: { value: "30" } },
+		);
+		fireEvent.click(
+			within(screen.getByTestId("box-edit-form")).getByRole("button", {
+				name: "キャンセル",
+			}),
+		);
+		expect(onChange).not.toHaveBeenCalled();
+		expect(screen.queryByTestId("box-edit-form")).toBeNull();
+	});
+
+	test("食材タイプとサブスキルも変えられる", () => {
+		const onChange = vi.fn();
+		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form = screen.getByTestId("box-edit-form");
+		// フォーム内の Select は表示順に並ぶ（ポケモン・食材タイプ・性格・
+		// サブスキル Lv10/25/50/70/80）。accessible name が付かないため
+		// 順番で指定する。
+		const comboboxes = within(form).getAllByRole("combobox");
+		fireEvent.mouseDown(comboboxes[1]!); // 食材タイプ
+		fireEvent.click(screen.getByRole("option", { name: "AAB" }));
+
+		fireEvent.mouseDown(comboboxes[3]!); // サブスキル Lv10
+		fireEvent.click(
+			screen.getByRole("option", { name: /おてつだいボーナス/ }),
+		);
+
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(saved[0]?.item.iv.ingredient).toBe("AAB");
+		expect(saved[0]?.item.iv.subSkills.toProps().lv10?.name).toBe(
+			"Helping Bonus",
+		);
+	});
+
+	test("狭い画面のカード表示でも編集できる", () => {
+		const onChange = vi.fn();
+		stubMatchMedia(true);
+		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form = screen.getByTestId("box-edit-form");
+		fireEvent.change(within(form).getByLabelText("スキルレベル"), {
+			target: { value: "5" },
+		});
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(saved[0]?.item.iv.skillLevel).toBe(5);
+		expect(saved[0]?.item.iv.level).toBe(60);
+	});
+});
+
+describe("BoxView の1日供給・お気に入り・ミント", () => {
+	beforeEach(() => {
+		// 前の describe の matchMedia スタブが残っていても表表示にする。
+		stubMatchMedia(false);
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	function makeEntry(pokemonName: string): BoxEntry {
+		return {
+			item: new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel: 1,
+					ingredient: "AAA",
+				}),
+			),
+			enabled: true,
+		};
+	}
+
+	test("1日供給量が一覧に表示される", () => {
+		const entry = makeEntry("Venusaur");
+		const detailMap = getDailyIngredientDetailMap(entry.item);
+		const maps: BoxDetailMaps = new Map([[entry.item.id, detailMap]]);
+		const onChange = vi.fn();
+		render(
+			<BoxView
+				entries={[entry]}
+				onChange={onChange}
+				dailySupplyMaps={maps}
+			/>,
+		);
+		expect(screen.getByText("1日供給")).toBeTruthy();
+		// ハニーの1日供給量（小数1桁）が表示される。
+		expect(
+			screen.getByText((detailMap.honey?.total ?? 0).toFixed(1)),
+		).toBeTruthy();
+	});
+
+	test("★ボタンでお気に入りを付け外しできる", () => {
+		const entry = makeEntry("Venusaur");
+		const onChange = vi.fn();
+		render(<BoxView entries={[entry]} onChange={onChange} />);
+		const star = screen.getByRole("button", {
+			name: "フシギバナのお気に入り",
+		});
+		expect(star.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(star);
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const next = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(next[0]?.item.favorites).not.toBe(0);
+	});
+
+	test("★のみで絞り込むとお気に入り以外が隠れる", () => {
+		const starred = toggleFavoriteEntry(makeEntry("Venusaur"));
+		const plain = makeEntry("Absol");
+		const onChange = vi.fn();
+		render(<BoxView entries={[starred, plain]} onChange={onChange} />);
+		expect(screen.getByText("アブソル")).toBeTruthy();
+		fireEvent.click(screen.getByLabelText(/★のみ/));
+		expect(screen.queryByText("アブソル")).toBeNull();
+		expect(screen.getByText("フシギバナ")).toBeTruthy();
+	});
+
+	test("ミント使用中は一覧に（ミント）と表示される", () => {
+		const entry: BoxEntry = {
+			item: new PokemonBoxItem(
+				buildBoxEntryIv({
+					pokemonName: "Venusaur",
+					level: 60,
+					skillLevel: 1,
+					ingredient: "AAA",
+					nature: "Adamant",
+					neutralizingMint: true,
+					subSkills: {},
+					nickname: "",
+				}),
+			),
+			enabled: true,
+		};
+		render(<BoxView entries={[entry]} onChange={vi.fn()} />);
+		expect(screen.getByText(/（ミント）/)).toBeTruthy();
+	});
+
+	test("手入力フォームにミントのチェックがあり、中立性格では無効", () => {
+		render(<BoxView entries={[]} onChange={vi.fn()} />);
+		fireEvent.click(screen.getByText("手入力で追加する"));
+		const mint = screen.getByLabelText(
+			"性格無効化ミント",
+		) as HTMLInputElement;
+		expect(mint.checked).toBe(false);
+		// 既定の性格は Hardy（中立）なのでミントは使えない。
+		expect(mint.disabled).toBe(true);
 	});
 });

@@ -8,7 +8,11 @@ import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
 import Chip from "@mui/material/Chip";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import StarIcon from "@mui/icons-material/Star";
+import StarBorderIcon from "@mui/icons-material/StarBorder";
 import FormControl from "@mui/material/FormControl";
+import FormControlLabel from "@mui/material/FormControlLabel";
+import IconButton from "@mui/material/IconButton";
 import InputLabel from "@mui/material/InputLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
@@ -27,23 +31,30 @@ import {
 	BOX_SORT_LABELS,
 	MAX_BOX_ENTRIES,
 	SUBSKILL_SLOT_LEVELS,
+	boxEntryToFormValues,
+	buildBoxEntryIv,
 	createBoxEntry,
+	isFavoriteEntry,
 	loadBoxSort,
 	parseBoxImportText,
 	saveBoxSort,
 	sortBoxEntries,
+	toggleFavoriteEntry,
+	updateBoxEntry,
+	type BoxDetailMaps,
 	type BoxEntry,
+	type BoxEntryFormValues,
 	type BoxSortConfig,
 	type BoxSortKey,
 } from "../calc/box";
 import {
 	IngredientTypes,
 	Nature,
-	PokemonIv,
 	SubSkill,
-	SubSkillList,
 	pokemonIdFormByName,
+	type IngredientName,
 } from "../calc/upstream";
+import type { PokedayIngredientDailyDetail } from "../calc/Pokeday";
 import {
 	ingredientLabel,
 	natureLabel,
@@ -103,16 +114,62 @@ function SubSkillBadges({ entry }: { entry: BoxEntry }): React.JSX.Element {
 	);
 }
 
-function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
-	const [pokemonName, setPokemonName] = React.useState(pokemonNameList[0] ?? "");
-	const [level, setLevel] = React.useState(30);
-	const [skillLevel, setSkillLevel] = React.useState(1);
-	const [ingredient, setIngredient] = React.useState<string>("AAA");
-	const [nature, setNature] = React.useState("Hardy");
-	const [subSkills, setSubSkills] = React.useState<Record<number, string>>({});
-	const [nickname, setNickname] = React.useState("");
-	const [error, setError] = React.useState("");
+/** ボックス項目の1日供給量（食材アイコン＋個数/日）を表示する。 */
+function DailySupply({
+	detailMap,
+}: {
+	detailMap:
+		| Partial<Record<IngredientName, PokedayIngredientDailyDetail>>
+		| undefined;
+}): React.JSX.Element {
+	if (detailMap === undefined) {
+		return (
+			<Typography component="span" variant="body2" color="text.secondary">
+				—
+			</Typography>
+		);
+	}
+	const items = (Object.entries(detailMap) as [IngredientName, PokedayIngredientDailyDetail][])
+		.filter(([, detail]) => detail.total > 0)
+		.sort((a, b) => b[1].total - a[1].total);
+	if (items.length === 0) {
+		return (
+			<Typography component="span" variant="body2" color="text.secondary">
+				—
+			</Typography>
+		);
+	}
+	return (
+		<Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+			{items.map(([name, detail]) => (
+				<Box
+					key={name}
+					component="span"
+					sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}
+					title={`${ingredientLabel(name)} 1日 ${detail.total.toFixed(1)}個`}
+				>
+					<IngredientIconView
+						name={name}
+						size={18}
+						label={ingredientLabel(name)}
+					/>
+					<Typography component="span" variant="body2">
+						{detail.total.toFixed(1)}
+					</Typography>
+				</Box>
+			))}
+		</Box>
+	);
+}
 
+/** 手入力フォームと編集フォームで共通の入力欄。 */
+function BoxEntryFormFields({
+	values,
+	onChange,
+}: {
+	values: BoxEntryFormValues;
+	onChange: (patch: Partial<BoxEntryFormValues>) => void;
+}): React.JSX.Element {
 	// ポケモン名→idForm（アイコン用）。一覧は上流のデータから来るので、
 	// ここで一度だけ計算する。
 	const idFormByName = React.useMemo(() => {
@@ -123,44 +180,14 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 		return map;
 	}, []);
 
-	const handleAdd = () => {
-		try {
-			const props: Partial<{
-				lv10: SubSkill | null;
-				lv25: SubSkill | null;
-				lv50: SubSkill | null;
-				lv70: SubSkill | null;
-				lv80: SubSkill | null;
-			}> = {};
-			for (const slotLevel of SUBSKILL_SLOT_LEVELS) {
-				const name = subSkills[slotLevel] ?? "";
-				props[`lv${slotLevel}`] =
-					name === "" ? null : new SubSkill(name as never);
-			}
-			const iv = new PokemonIv({
-				pokemonName,
-				level: Math.max(1, Math.min(60, level || 1)),
-				skillLevel: Math.max(1, Math.min(8, skillLevel || 1)),
-				ingredient: ingredient as (typeof IngredientTypes)[number],
-				nature: new Nature(nature as never),
-				subSkills: new SubSkillList(props),
-			});
-			onAdd(createBoxEntry(iv, nickname.trim()));
-			setNickname("");
-			setError("");
-		} catch (e) {
-			setError(e instanceof Error ? e.message : "追加できませんでした");
-		}
-	};
-
 	return (
-		<Box sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}>
+		<>
 			<FormControl size="small" sx={{ minWidth: 180, width: { xs: "100%", sm: "auto" } }}>
 				<InputLabel>ポケモン</InputLabel>
 				<Select
 					label="ポケモン"
-					value={pokemonName}
-					onChange={(e) => setPokemonName(e.target.value)}
+					value={values.pokemonName}
+					onChange={(e) => onChange({ pokemonName: e.target.value })}
 				>
 					{pokemonNameList.map((name) => (
 						<MenuItem key={name} value={name}>
@@ -180,26 +207,26 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 			</FormControl>
 			<NumericTextField
 				label="レベル"
-				value={level}
+				value={values.level}
 				min={1}
 				max={60}
-				onChange={(v) => setLevel(v)}
+				onChange={(v) => onChange({ level: v })}
 				sx={{ width: { xs: "100%", sm: 90 } }}
 			/>
 			<NumericTextField
 				label="スキルレベル"
-				value={skillLevel}
+				value={values.skillLevel}
 				min={1}
 				max={8}
-				onChange={(v) => setSkillLevel(v)}
+				onChange={(v) => onChange({ skillLevel: v })}
 				sx={{ width: { xs: "100%", sm: 110 } }}
 			/>
 			<FormControl size="small" sx={{ minWidth: 110, width: { xs: "100%", sm: "auto" } }}>
 				<InputLabel>食材タイプ</InputLabel>
 				<Select
 					label="食材タイプ"
-					value={ingredient}
-					onChange={(e) => setIngredient(e.target.value)}
+					value={values.ingredient}
+					onChange={(e) => onChange({ ingredient: e.target.value })}
 				>
 					{IngredientTypes.map((type) => (
 						<MenuItem key={type} value={type}>
@@ -212,8 +239,8 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 				<InputLabel>性格</InputLabel>
 				<Select
 					label="性格"
-					value={nature}
-					onChange={(e) => setNature(e.target.value)}
+					value={values.nature}
+					onChange={(e) => onChange({ nature: e.target.value })}
 				>
 					{NATURE_OPTIONS.map((name) => (
 						<MenuItem key={name} value={name}>
@@ -222,6 +249,18 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 					))}
 				</Select>
 			</FormControl>
+			<FormControlLabel
+				control={
+					<Checkbox
+						checked={values.neutralizingMint}
+						disabled={!new Nature(values.nature as never).canUseMint}
+						onChange={(e) =>
+							onChange({ neutralizingMint: e.target.checked })
+						}
+					/>
+				}
+				label="性格無効化ミント"
+			/>
 			{SUBSKILL_SLOT_LEVELS.map((slotLevel) => (
 				<FormControl
 					key={slotLevel}
@@ -231,7 +270,7 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 					<InputLabel>{`サブスキル Lv${slotLevel}`}</InputLabel>
 					<Select
 						label={`サブスキル Lv${slotLevel}`}
-						value={subSkills[slotLevel] ?? ""}
+						value={values.subSkills[slotLevel] ?? ""}
 						renderValue={(value) => {
 							const selected = value as string;
 							return selected === "" ? (
@@ -241,10 +280,12 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 							);
 						}}
 						onChange={(e) =>
-							setSubSkills((prev) => ({
-								...prev,
-								[slotLevel]: e.target.value,
-							}))
+							onChange({
+								subSkills: {
+									...values.subSkills,
+									[slotLevel]: e.target.value,
+								},
+							})
 						}
 					>
 						<MenuItem value="">なし</MenuItem>
@@ -264,9 +305,49 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 			<TextField
 				label="ニックネーム（任意）"
 				size="small"
-				value={nickname}
-				onChange={(e) => setNickname(e.target.value)}
+				value={values.nickname}
+				onChange={(e) => onChange({ nickname: e.target.value })}
 				sx={{ width: { xs: "100%", sm: "auto" } }}
+			/>
+		</>
+	);
+}
+
+function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
+	const [values, setValues] = React.useState<BoxEntryFormValues>(() => ({
+		pokemonName: pokemonNameList[0] ?? "",
+		level: 30,
+		skillLevel: 1,
+		ingredient: "AAA",
+		nature: "Hardy",
+		neutralizingMint: false,
+		subSkills: {},
+		nickname: "",
+	}));
+	const [error, setError] = React.useState("");
+
+	const handleAdd = () => {
+		try {
+			onAdd(
+				createBoxEntry(
+					buildBoxEntryIv(values),
+					values.nickname.trim(),
+				),
+			);
+			setValues((prev) => ({ ...prev, nickname: "" }));
+			setError("");
+		} catch (e) {
+			setError(e instanceof Error ? e.message : "追加できませんでした");
+		}
+	};
+
+	return (
+		<Box sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}>
+			<BoxEntryFormFields
+				values={values}
+				onChange={(patch) =>
+					setValues((prev) => ({ ...prev, ...patch }))
+				}
 			/>
 			<Button
 				variant="contained"
@@ -285,16 +366,83 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 	);
 }
 
+/** 既存のボックス項目の編集フォーム。手入力フォームと同じ入力欄を
+ * 現在の値で初期化し、保存するとその場で置き換える。 */
+function EditEntryForm({
+	entry,
+	onSave,
+	onCancel,
+}: {
+	entry: BoxEntry;
+	onSave: (entry: BoxEntry) => void;
+	onCancel: () => void;
+}): React.JSX.Element {
+	const [values, setValues] = React.useState<BoxEntryFormValues>(() =>
+		boxEntryToFormValues(entry),
+	);
+	const [error, setError] = React.useState("");
+
+	const handleSave = () => {
+		try {
+			onSave(updateBoxEntry(entry, values));
+			setError("");
+		} catch (e) {
+			setError(e instanceof Error ? e.message : "保存できませんでした");
+		}
+	};
+
+	return (
+		<Box
+			data-testid="box-edit-form"
+			sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}
+		>
+			<BoxEntryFormFields
+				values={values}
+				onChange={(patch) =>
+					setValues((prev) => ({ ...prev, ...patch }))
+				}
+			/>
+			<Button
+				variant="contained"
+				size="small"
+				sx={{ minHeight: 44, px: 2 }}
+				onClick={handleSave}
+			>
+				保存
+			</Button>
+			<Button
+				variant="outlined"
+				size="small"
+				sx={{ minHeight: 44, px: 2 }}
+				onClick={onCancel}
+			>
+				キャンセル
+			</Button>
+			{error !== "" && (
+				<Typography variant="body2" color="error">
+					{error}
+				</Typography>
+			)}
+		</Box>
+	);
+}
+
 export default function BoxView({
 	entries,
 	onChange,
+	dailySupplyMaps,
 }: {
 	entries: BoxEntry[];
 	onChange: (entries: BoxEntry[]) => void;
+	/** 1日供給量（item.id → 食材ごとの供給量）。一覧の「1日供給」表示用。 */
+	dailySupplyMaps?: BoxDetailMaps;
 }): React.JSX.Element {
 	const [importText, setImportText] = React.useState("");
 	const [importMessage, setImportMessage] = React.useState("");
 	const [importIsError, setImportIsError] = React.useState(false);
+	// 編集中の項目（元の配列での位置。並べ替え表示でも位置で扱う）。
+	// 一度に1匹だけ編集できる。
+	const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
 
 	const handleImport = () => {
 		const result = parseBoxImportText(importText);
@@ -305,6 +453,7 @@ export default function BoxView({
 		}
 		const next = [...entries, ...result.entries].slice(0, MAX_BOX_ENTRIES);
 		onChange(next);
+		setEditingIndex(null);
 		setImportText("");
 		setImportIsError(false);
 		setImportMessage(
@@ -322,6 +471,7 @@ export default function BoxView({
 			window.confirm(`ボックスの ${entries.length}匹をすべて削除しますか？`)
 		) {
 			onChange([]);
+			setEditingIndex(null);
 			setImportMessage("ボックスをすべて削除しました");
 			setImportIsError(false);
 		}
@@ -335,8 +485,25 @@ export default function BoxView({
 		);
 	};
 
+	const toggleFavorite = (index: number) => () => {
+		onChange(
+			entries.map((entry, i) =>
+				i === index ? toggleFavoriteEntry(entry) : entry,
+			),
+		);
+	};
+
 	const removeEntry = (index: number) => () => {
 		onChange(entries.filter((_, i) => i !== index));
+		// 編集中の項目が消えた・ずれたら編集を閉じる。
+		setEditingIndex(null);
+	};
+
+	const saveEdit = (index: number, nextEntry: BoxEntry) => {
+		onChange(
+			entries.map((entry, i) => (i === index ? nextEntry : entry)),
+		);
+		setEditingIndex(null);
 	};
 
 	const enabledCount = entries.filter((entry) => entry.enabled).length;
@@ -351,12 +518,18 @@ export default function BoxView({
 		saveBoxSort(sortConfig);
 	}, [sortConfig]);
 	// 表示順に並べ替えた（項目・元の位置）の組。削除・チェックは元の位置で行う。
+	// ★のみ絞り込みが ON のときは、お気に入りの項目だけを表示する
+	// （元の配列の位置は保つので、編集・削除はそのまま動く）。
+	const [favoritesOnly, setFavoritesOnly] = React.useState(false);
 	const sortedRows = React.useMemo(() => {
 		const indexByEntry = new Map(entries.map((entry, index) => [entry, index]));
-		return sortBoxEntries(entries, sortConfig, pokemonLabel).map(
-			(entry) => ({ entry, index: indexByEntry.get(entry) ?? 0 }),
-		);
-	}, [entries, sortConfig]);
+		return sortBoxEntries(entries, sortConfig, pokemonLabel)
+			.filter((entry) => !favoritesOnly || isFavoriteEntry(entry))
+			.map((entry) => ({ entry, index: indexByEntry.get(entry) ?? 0 }));
+	}, [entries, sortConfig, favoritesOnly]);
+	const favoriteCount = entries.filter((entry) =>
+		isFavoriteEntry(entry),
+	).length;
 
 	const sortControls = (
 		<Box
@@ -402,6 +575,15 @@ export default function BoxView({
 			>
 				{sortConfig.descending ? "降順 ↓" : "昇順 ↑"}
 			</Button>
+			<FormControlLabel
+				control={
+					<Checkbox
+						checked={favoritesOnly}
+						onChange={(e) => setFavoritesOnly(e.target.checked)}
+					/>
+				}
+				label={`★のみ（${favoriteCount}匹）`}
+			/>
 			<Typography variant="body2" color="text.secondary">
 				{entries.length}匹・候補{enabledCount}匹
 			</Typography>
@@ -420,6 +602,11 @@ export default function BoxView({
 				既存ツール（PstPokeBox）の JSON
 				を貼り付けて取り込むか、下のフォームから手入力で追加できます。
 				「候補」にチェックしたポケモンだけが計算に使われます。
+				一覧の「編集」からレベル・スキルレベル・性格・食材タイプ・
+				サブスキルを変えられます。
+				★でお気に入りを付けると「★のみ」で絞り込めます。
+				性格無効化ミントはフォームで設定でき、性格の補正が
+				効かなくなります（中立性格では使えません）。
 				ボックスはこのブラウザに保存されます。
 			</Typography>
 
@@ -484,6 +671,10 @@ export default function BoxView({
 						<Typography variant="body2" color="text.secondary">
 							まだポケモンがいません。取り込むか、手入力で追加してください。
 						</Typography>
+					) : sortedRows.length === 0 ? (
+						<Typography variant="body2" color="text.secondary">
+							★のお気に入りがいません。一覧の★を押すとお気に入りにできます。
+						</Typography>
 					) : isSmallScreen ? (
 						<Stack spacing={1}>
 							{sortedRows.map(({ entry, index }) => (
@@ -517,6 +708,30 @@ export default function BoxView({
 												`（${entry.item.nickname}）`}
 										</Typography>
 										<Box sx={{ flexGrow: 1 }} />
+										<IconButton
+											size="small"
+											sx={{ minWidth: 44, minHeight: 44 }}
+											onClick={toggleFavorite(index)}
+											aria-label={`${pokemonLabel(entry.item.iv.pokemonName)}のお気に入り`}
+											aria-pressed={isFavoriteEntry(entry)}
+										>
+											{isFavoriteEntry(entry) ? (
+												<StarIcon sx={{ color: "warning.main" }} />
+											) : (
+												<StarBorderIcon />
+											)}
+										</IconButton>
+										<Button
+											size="small"
+											sx={{ minHeight: 44 }}
+											onClick={() =>
+												setEditingIndex(
+													editingIndex === index ? null : index,
+												)
+											}
+										>
+											編集
+										</Button>
 										<Button
 											size="small"
 											color="error"
@@ -561,9 +776,34 @@ export default function BoxView({
 										</Box>
 										<Typography variant="body2" color="text.secondary">
 											{natureLabel(entry.item.iv.nature.name)}
+											{entry.item.iv.nature.mint && "（ミント）"}
 										</Typography>
 									</Box>
 									<SubSkillBadges entry={entry} />
+									<Box
+										sx={{
+											display: "flex",
+											alignItems: "center",
+											gap: 0.5,
+											mt: 0.5,
+										}}
+									>
+										<Typography variant="body2" color="text.secondary">
+											1日供給：
+										</Typography>
+										<DailySupply
+											detailMap={dailySupplyMaps?.get(entry.item.id)}
+										/>
+									</Box>
+									{editingIndex === index && (
+										<Box sx={{ mt: 1 }}>
+											<EditEntryForm
+												entry={entry}
+												onSave={(next) => saveEdit(index, next)}
+												onCancel={() => setEditingIndex(null)}
+											/>
+										</Box>
+									)}
 								</Paper>
 							))}
 						</Stack>
@@ -572,80 +812,133 @@ export default function BoxView({
 							<TableHead>
 								<TableRow>
 									<TableCell>候補</TableCell>
+									<TableCell>★</TableCell>
 									<TableCell>ポケモン</TableCell>
 									<TableCell align="right">Lv</TableCell>
 									<TableCell align="right">スキルLv</TableCell>
 									<TableCell>食材</TableCell>
 									<TableCell>性格</TableCell>
 									<TableCell>サブスキル</TableCell>
+									<TableCell>1日供給</TableCell>
 									<TableCell />
 								</TableRow>
 							</TableHead>
 							<TableBody>
 								{sortedRows.map(({ entry, index }) => (
-									<TableRow key={`${entry.item.serialize()}:${index}`}>
-										<TableCell padding="checkbox">
-											<Checkbox
-												checked={entry.enabled}
-												onChange={toggleEnabled(index)}
-												inputProps={{
-													"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
-												}}
-											/>
-										</TableCell>
-										<TableCell>
-											<Box
-												sx={{
-													display: "flex",
-													alignItems: "center",
-													gap: 0.5,
-												}}
-											>
-												<PokemonIconView
-													idForm={entry.item.iv.idForm}
-													size={32}
-													label={pokemonLabel(entry.item.iv.pokemonName)}
+									<React.Fragment
+										key={`${entry.item.serialize()}:${index}`}
+									>
+										<TableRow>
+											<TableCell padding="checkbox">
+												<Checkbox
+													checked={entry.enabled}
+													onChange={toggleEnabled(index)}
+													inputProps={{
+														"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
+													}}
 												/>
-												{pokemonLabel(entry.item.iv.pokemonName)}
-												{entry.item.nickname !== "" &&
-													`（${entry.item.nickname}）`}
-											</Box>
-										</TableCell>
-										<TableCell align="right">{entry.item.iv.level}</TableCell>
-										<TableCell align="right">
-											{entry.item.iv.skillLevel}
-										</TableCell>
-										<TableCell>
-											<Box
-												sx={{
-													display: "flex",
-													alignItems: "center",
-													gap: 0.5,
-												}}
-											>
-												{entry.item.iv.ingredient}
-												{entry.item.iv.getIngredients(false).map((name) => (
-													<IngredientIconView
-														key={name}
-														name={name}
-														size={20}
-														label={ingredientLabel(name)}
+											</TableCell>
+											<TableCell padding="checkbox">
+												<IconButton
+													size="small"
+													onClick={toggleFavorite(index)}
+													aria-label={`${pokemonLabel(entry.item.iv.pokemonName)}のお気に入り`}
+													aria-pressed={isFavoriteEntry(entry)}
+												>
+													{isFavoriteEntry(entry) ? (
+														<StarIcon sx={{ color: "warning.main" }} />
+													) : (
+														<StarBorderIcon />
+													)}
+												</IconButton>
+											</TableCell>
+											<TableCell>
+												<Box
+													sx={{
+														display: "flex",
+														alignItems: "center",
+														gap: 0.5,
+													}}
+												>
+													<PokemonIconView
+														idForm={entry.item.iv.idForm}
+														size={32}
+														label={pokemonLabel(entry.item.iv.pokemonName)}
 													/>
-												))}
-											</Box>
-										</TableCell>
-										<TableCell>
-											{natureLabel(entry.item.iv.nature.name)}
-										</TableCell>
-										<TableCell>
-											<SubSkillBadges entry={entry} />
-										</TableCell>
-										<TableCell>
-											<Button size="small" color="error" onClick={removeEntry(index)}>
-												削除
-											</Button>
-										</TableCell>
-									</TableRow>
+													{pokemonLabel(entry.item.iv.pokemonName)}
+													{entry.item.nickname !== "" &&
+														`（${entry.item.nickname}）`}
+												</Box>
+											</TableCell>
+											<TableCell align="right">{entry.item.iv.level}</TableCell>
+											<TableCell align="right">
+												{entry.item.iv.skillLevel}
+											</TableCell>
+											<TableCell>
+												<Box
+													sx={{
+														display: "flex",
+														alignItems: "center",
+														gap: 0.5,
+													}}
+												>
+													{entry.item.iv.ingredient}
+													{entry.item.iv.getIngredients(false).map((name) => (
+														<IngredientIconView
+															key={name}
+															name={name}
+															size={20}
+															label={ingredientLabel(name)}
+														/>
+													))}
+												</Box>
+											</TableCell>
+											<TableCell>
+												{natureLabel(entry.item.iv.nature.name)}
+												{entry.item.iv.nature.mint && "（ミント）"}
+											</TableCell>
+											<TableCell>
+												<SubSkillBadges entry={entry} />
+											</TableCell>
+											<TableCell>
+												<DailySupply
+													detailMap={dailySupplyMaps?.get(entry.item.id)}
+												/>
+											</TableCell>
+											<TableCell>
+												<Box sx={{ display: "flex", gap: 0.5 }}>
+													<Button
+														size="small"
+														onClick={() =>
+															setEditingIndex(
+																editingIndex === index ? null : index,
+															)
+														}
+													>
+														編集
+													</Button>
+													<Button
+														size="small"
+														color="error"
+														onClick={removeEntry(index)}
+													>
+														削除
+													</Button>
+												</Box>
+											</TableCell>
+										</TableRow>
+										{editingIndex === index && (
+											<TableRow>
+												<TableCell colSpan={10}>
+													<EditEntryForm
+														entry={entry}
+														onSave={(next) => saveEdit(index, next)}
+														onCancel={() => setEditingIndex(null)}
+													/>
+												</TableCell>
+											</TableRow>
+										)}
+									</React.Fragment>
 								))}
 							</TableBody>
 						</Table>

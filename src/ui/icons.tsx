@@ -161,12 +161,12 @@ export function DishImage({
 	title,
 	size = 64,
 }: {
-	image: string;
+	image?: string;
 	title: string;
 	size?: number;
 }): React.JSX.Element | null {
 	const [failed, setFailed] = React.useState(false);
-	if (failed) {
+	if (image === undefined || failed) {
 		return null;
 	}
 	return (
