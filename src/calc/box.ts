@@ -398,6 +398,198 @@ export function pruneManualTeams(
 	return changed ? pruned : teams;
 }
 
+/** 自動編成のスナップショットの保存キー（レシピ名 → スナップショット）。 */
+export const POKEDAY_AUTO_TEAMS_STORAGE_KEY = "PokedayAutoTeams";
+
+/**
+ * 自動編成のスナップショット（レシピごと）。
+ * 「自動編成」ボタンを押した時点の状態を固定するためのもので、
+ * ボタンを押す以外のタイミング（食材のON/OFF切替・ボックスの
+ * 追加／編集／削除・おてつだい条件の変更）ではチームも、
+ * そのチームで計算する食材の顔ぶれも変わらない。
+ */
+export type AutoTeamSnapshot = {
+	/** チームメンバーのシリアライズ文字列（選択順）。 */
+	members: string[];
+	/** 編成した時点で「集める」が ON だった食材名（レシピの食材順）。 */
+	ingredients: IngredientName[];
+};
+
+/** 自動編成のスナップショット：レシピ名 → スナップショット。 */
+export type AutoTeams = Record<string, AutoTeamSnapshot>;
+
+/** 保存済みの自動編成スナップショットを読み込む。壊れていたら空として扱う。 */
+export function loadAutoTeams(): AutoTeams {
+	const raw = readStorage(POKEDAY_AUTO_TEAMS_STORAGE_KEY);
+	if (raw === null || raw.trim() === "") {
+		return {};
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+			return {};
+		}
+		const teams: AutoTeams = {};
+		for (const [recipeName, snapshot] of Object.entries(parsed)) {
+			if (
+				typeof snapshot !== "object" ||
+				snapshot === null ||
+				Array.isArray(snapshot)
+			) {
+				continue;
+			}
+			const { members, ingredients } = snapshot as {
+				members?: unknown;
+				ingredients?: unknown;
+			};
+			if (!Array.isArray(members) || !Array.isArray(ingredients)) {
+				continue;
+			}
+			teams[recipeName] = {
+				members: members.filter(
+					(member): member is string => typeof member === "string",
+				),
+				ingredients: ingredients.filter(
+					(name): name is IngredientName => typeof name === "string",
+				),
+			};
+		}
+		return teams;
+	} catch {
+		return {};
+	}
+}
+
+/** 自動編成スナップショットを localStorage に保存する。失敗しても例外を投げない。 */
+export function saveAutoTeams(teams: AutoTeams): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			POKEDAY_AUTO_TEAMS_STORAGE_KEY,
+			JSON.stringify(teams),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
+
+/**
+ * スナップショットを現在のチェック済みボックスに照らして解決する。
+ * 手動チームと同じ規則：保存された順序のまま、ボックスにない
+ * （削除された・候補から外れた）メンバーはその場で落とす。
+ * 同じシリアライズ文字列が重複していても1匹として扱う。
+ * 照合には serialize() を使う（item.id は保存データの識別子に使えない）。
+ */
+export function resolveAutoTeam(
+	snapshot: AutoTeamSnapshot | undefined,
+	checkedItems: PokemonBoxItem[],
+): PokemonBoxItem[] {
+	if (snapshot === undefined || snapshot.members.length === 0) {
+		return [];
+	}
+	const bySerialized = new Map<string, PokemonBoxItem>();
+	for (const item of checkedItems) {
+		if (!bySerialized.has(item.serialize())) {
+			bySerialized.set(item.serialize(), item);
+		}
+	}
+	const team: PokemonBoxItem[] = [];
+	const used = new Set<string>();
+	for (const member of snapshot.members) {
+		if (used.has(member)) {
+			continue;
+		}
+		const item = bySerialized.get(member);
+		if (item === undefined) {
+			continue;
+		}
+		used.add(member);
+		team.push(item);
+	}
+	return team;
+}
+
+/**
+ * スナップショットからボックスにいないポケモンを落とす。
+ * 手動チームの pruneManualTeams と違い、メンバーが全員いなくなっても
+ * スナップショット自体（＝ボタンを押した事実と食材の顔ぶれ）は残す。
+ * チェックOFFだけでは落とさない（resolveAutoTeam がその場で除外し、
+ * 再チェックすれば復活する）。何も変わらなければ同じオブジェクトを返す。
+ */
+export function pruneAutoTeams(
+	teams: AutoTeams,
+	entries: BoxEntry[],
+): AutoTeams {
+	const inBox = new Set(entries.map((entry) => entry.item.serialize()));
+	let changed = false;
+	const pruned: AutoTeams = {};
+	for (const [recipeName, snapshot] of Object.entries(teams)) {
+		const members = snapshot.members.filter((member) => inBox.has(member));
+		if (members.length !== snapshot.members.length) {
+			changed = true;
+			pruned[recipeName] = { ...snapshot, members };
+		} else {
+			pruned[recipeName] = snapshot;
+		}
+	}
+	return changed ? pruned : teams;
+}
+
+/** 編集前後の項目の位置から、古い→新しいシリアライズ文字列の対応を作る。 */
+function buildSerializeMapping(
+	oldEntries: BoxEntry[],
+	newEntries: BoxEntry[],
+): Map<string, string> | null {
+	if (oldEntries.length !== newEntries.length) {
+		return null;
+	}
+	const mapping = new Map<string, string>();
+	for (let index = 0; index < oldEntries.length; index++) {
+		const oldSerialized = oldEntries[index]!.item.serialize();
+		const newSerialized = newEntries[index]!.item.serialize();
+		if (oldSerialized !== newSerialized) {
+			mapping.set(oldSerialized, newSerialized);
+		}
+	}
+	return mapping.size === 0 ? null : mapping;
+}
+
+/**
+ * ボックス項目の編集に合わせてスナップショットの参照を書き換える。
+ * migrateManualTeams と同じ考え方：編集したポケモンは「同じポケモン」
+ * としてチームに残り続ける（レベル等の変更は供給量にだけ効く）。
+ * 件数が変わっていたら何もしない（その場合は pruneAutoTeams が
+ * 消えた項目を落とす）。何も変わらなければ同じオブジェクトを返す。
+ */
+export function migrateAutoTeams(
+	teams: AutoTeams,
+	oldEntries: BoxEntry[],
+	newEntries: BoxEntry[],
+): AutoTeams {
+	const mapping = buildSerializeMapping(oldEntries, newEntries);
+	if (mapping === null) {
+		return teams;
+	}
+	let changed = false;
+	const migrated: AutoTeams = {};
+	for (const [recipeName, snapshot] of Object.entries(teams)) {
+		migrated[recipeName] = {
+			...snapshot,
+			members: snapshot.members.map((member) => {
+				const next = mapping.get(member);
+				if (next !== undefined) {
+					changed = true;
+					return next;
+				}
+				return member;
+			}),
+		};
+	}
+	return changed ? migrated : teams;
+}
+
 /** お気に入り★かどうか。上流の PokemonBoxItem の属性 `f<mask>` を見る。 */
 export function isFavoriteEntry(entry: BoxEntry): boolean {
 	return entry.item.favorites !== 0;
@@ -630,28 +822,162 @@ export function getIngredientSlotNames(iv: PokemonIv): IngredientName[] {
 
 /**
  * レシピに使うチームを、チェック済みのボックスから自動で選ぶ。
- * そのレシピの必要食材に対する1日供給量の合計が多い順に最大5匹まで。
- * 元のダイアログはレシピごとに5枠を手動で選んでいたが、
- * ここでは供給量順の上位5匹を自動選択する（手動選択は将来の拡張）。
+ *
+ * 選定方針（食材の「種類」を優先し、そのうえで効率を狙う）：
+ * 1. カバレッジ優先の貪欲選択：まだ誰も持って来ていない食材を
+ *    最も多くまかなえるポケモンを順に加える（同点なら供給量が多い順、
+ *    それも同じなら元の並び順）。レシピの必要食材をすべて
+ *    持って来られる顔ぶれをまず作るのが目的。
+ * 2. 残りの枠は、そのレシピの食材の1日供給量の合計が多い順に埋める。
+ * 3. 入れ替え改善：カバレッジ（持って来られる食材の数）を落とさず、
+ *    LPの総稼働日数が減る入れ替えだけを採用する。目的関数は LP の
+ *    総稼働日数そのもの。必要数は1食分で比べる（LPの総稼働日数は
+ *    食数に比例するので、チーム同士の優劣は食数によらず同じ）。
+ * 全食材をまかなえる顔ぶれがボックス内に存在しない場合は、
+ * まかなえる食材の数を最大化するところまでで止める（残りの食材は
+ * LP が計算不能になり、呼び出し側は「—」表示のままになる）。
+ * 候補が5匹以下なら全員がチームになる（従来どおり）。
+ * 最終的な並びは従来どおり供給量の多い順（表示用）。
+ * すべて決定的（乱数なし・同点は元の並び順）で、候補100匹規模でも
+ * 入れ替え回数に上限（25回）を設けて高速に収束させる。
  */
 export function selectRecipeTeam(
 	items: PokemonBoxItem[],
 	recipe: PokedayRecipe,
 	detailMaps: Map<number, Partial<Record<string, PokedayIngredientDailyDetail>>>,
 ): PokemonBoxItem[] {
-	const scored = items.map((item) => {
+	const ingredientCount = recipe.ingredients.length;
+	if (ingredientCount === 0 || items.length === 0) {
+		return [];
+	}
+	type Candidate = {
+		item: PokemonBoxItem;
+		/** 元の配列での位置（同点時の安定した並びに使う）。 */
+		index: number;
+		/** レシピの食材順の1日供給量。 */
+		rates: number[];
+		/** 供給量の合計（表示順とタイブレーク用）。 */
+		score: number;
+	};
+	const candidates: Candidate[] = [];
+	items.forEach((item, index) => {
 		const detailMap = detailMaps.get(item.id);
-		let score = 0;
-		for (const ingredient of recipe.ingredients) {
-			score += detailMap?.[ingredient.name]?.total ?? 0;
+		const rates = recipe.ingredients.map(
+			(ingredient) => detailMap?.[ingredient.name]?.total ?? 0,
+		);
+		const score = rates.reduce((sum, rate) => sum + rate, 0);
+		if (score > 0) {
+			candidates.push({ item, index, rates, score });
 		}
-		return { item, score };
 	});
-	scored.sort((a, b) => b.score - a.score);
-	return scored
-		.filter((entry) => entry.score > 0)
-		.slice(0, RECIPE_TEAM_SIZE)
-		.map((entry) => entry.item);
+	if (candidates.length === 0) {
+		return [];
+	}
+	// 供給量の多い順（同点は元の並び順）で安定させる。
+	const byScore = [...candidates].sort(
+		(a, b) => b.score - a.score || a.index - b.index,
+	);
+	if (candidates.length <= RECIPE_TEAM_SIZE) {
+		return byScore.map((candidate) => candidate.item);
+	}
+
+	const requirements = recipe.ingredients.map((ingredient) => ingredient.count);
+	const coveredCount = (team: Candidate[]): number => {
+		let count = 0;
+		for (let j = 0; j < ingredientCount; j++) {
+			if (team.some((candidate) => (candidate.rates[j] ?? 0) > 0)) {
+				count++;
+			}
+		}
+		return count;
+	};
+	const lpDays = (team: Candidate[]): number | null =>
+		calculateMinimumWorkDaysDetail(
+			requirements,
+			team.map((candidate) => candidate.rates),
+		)?.totalDays ?? null;
+
+	// フェーズ1：カバレッジ優先の貪欲選択。
+	const team: Candidate[] = [];
+	const inTeam = new Set<Candidate>();
+	const covered = new Array<boolean>(ingredientCount).fill(false);
+	while (team.length < RECIPE_TEAM_SIZE) {
+		let best: Candidate | null = null;
+		let bestNewlyCovered = 0;
+		for (const candidate of byScore) {
+			if (inTeam.has(candidate)) {
+				continue;
+			}
+			let newlyCovered = 0;
+			for (let j = 0; j < ingredientCount; j++) {
+				if (!covered[j] && (candidate.rates[j] ?? 0) > 0) {
+					newlyCovered++;
+				}
+			}
+			if (newlyCovered > bestNewlyCovered) {
+				best = candidate;
+				bestNewlyCovered = newlyCovered;
+			}
+		}
+		if (best === null) {
+			break;
+		}
+		team.push(best);
+		inTeam.add(best);
+		for (let j = 0; j < ingredientCount; j++) {
+			if ((best.rates[j] ?? 0) > 0) {
+				covered[j] = true;
+			}
+		}
+	}
+	// フェーズ2：残りの枠を供給量の多い順に埋める。
+	for (const candidate of byScore) {
+		if (team.length >= RECIPE_TEAM_SIZE) {
+			break;
+		}
+		if (!inTeam.has(candidate)) {
+			team.push(candidate);
+			inTeam.add(candidate);
+		}
+	}
+	// フェーズ3：入れ替え改善。カバレッジを落とさず LP の総稼働日数が
+	// 減る（または計算不能→可能になる）入れ替えだけを採用する。
+	const MAX_TEAM_SWAPS = 25;
+	let currentCovered = coveredCount(team);
+	let currentDays = lpDays(team);
+	let acceptedSwaps = 0;
+	swapLoop: while (acceptedSwaps < MAX_TEAM_SWAPS) {
+		for (let slot = 0; slot < team.length; slot++) {
+			for (const candidate of byScore) {
+				if (inTeam.has(candidate)) {
+					continue;
+				}
+				const trial = [...team];
+				trial[slot] = candidate;
+				if (coveredCount(trial) < currentCovered) {
+					continue;
+				}
+				const days = lpDays(trial);
+				if (days === null) {
+					continue;
+				}
+				if (currentDays === null || days < currentDays - 1e-9) {
+					inTeam.delete(team[slot]!);
+					team[slot] = candidate;
+					inTeam.add(candidate);
+					currentDays = days;
+					currentCovered = coveredCount(team);
+					acceptedSwaps++;
+					continue swapLoop;
+				}
+			}
+		}
+		break;
+	}
+	// 表示順は従来どおり供給量の多い順にそろえる。
+	return [...team]
+		.sort((a, b) => b.score - a.score || a.index - b.index)
+		.map((candidate) => candidate.item);
 }
 
 export type BoxDetailMaps = Map<

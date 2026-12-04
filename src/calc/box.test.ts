@@ -16,6 +16,7 @@ import {
 } from "./Pokeday";
 import {
 	BOX_SORT_STORAGE_KEY,
+	POKEDAY_AUTO_TEAMS_STORAGE_KEY,
 	POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
 	boxEntryToFormValues,
 	buildBoxEntryIv,
@@ -24,14 +25,19 @@ import {
 	createBoxEntry,
 	getIngredientSlotNames,
 	isFavoriteEntry,
+	loadAutoTeams,
 	loadBoxEntries,
 	loadBoxSort,
 	loadIngredientEnabled,
 	loadManualTeams,
+	migrateAutoTeams,
 	migrateManualTeams,
 	parseBoxImportText,
+	pruneAutoTeams,
 	pruneManualTeams,
+	resolveAutoTeam,
 	resolveManualTeam,
+	saveAutoTeams,
 	saveBoxEntries,
 	saveBoxSort,
 	saveIngredientEnabled,
@@ -42,6 +48,7 @@ import {
 	sortBoxEntries,
 	toggleFavoriteEntry,
 	updateBoxEntry,
+	type AutoTeams,
 	type BoxEntry,
 	type ManualTeams,
 	type RecipeIngredientEnabled,
@@ -1184,5 +1191,273 @@ describe("性格無効化ミント", () => {
 			neutralMap.honey?.total ?? 0,
 			6,
 		);
+	});
+});
+
+describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+
+	/** 供給量マップを任意の値で偽装する（実データに依存しない検証用）。 */
+	function fakeDetailMaps(
+		items: PokemonBoxItem[],
+		totalsByIndex: Partial<Record<string, number>>[],
+	) {
+		return new Map(
+			items.map((item, index) => {
+				const detail: Record<
+					string,
+					{ base: number; skill: number; total: number }
+				> = {};
+				for (const [name, total] of Object.entries(totalsByIndex[index] ?? {})) {
+					if (total !== undefined) {
+						detail[name] = { base: total, skill: 0, total };
+					}
+				}
+				return [item.id, detail] as const;
+			}),
+		);
+	}
+
+	test("供給量上位だけでは欠ける食材を、少量でも持って来るポケモンで補う", () => {
+		// 上位5匹はハニー・コーン・オイルしか持って来ず、カカオが欠ける。
+		// 6匹目だけがカカオを持って来る（供給量は一番少ない）。
+		const items = [
+			"Venusaur",
+			"Charizard",
+			"Blastoise",
+			"Gengar",
+			"Pikachu",
+			"Dragonite",
+		].map((name) => makeItem(name));
+		const detailMaps = fakeDetailMaps(items, [
+			{ honey: 50, corn: 50, oil: 50 },
+			{ honey: 45, corn: 45, oil: 45 },
+			{ honey: 40, corn: 40, oil: 40 },
+			{ honey: 35, corn: 35, oil: 35 },
+			{ honey: 30, corn: 30, oil: 30 },
+			{ cacao: 20 },
+		]);
+
+		// 旧方式（供給量の合計が多い上位5匹）ではカカオを誰も持って
+		// 来られないため、LP は計算不能になる。
+		const requirements = recipe.ingredients.map(
+			(ingredient) => ingredient.count * 3,
+		);
+		const oldRates = items.slice(0, 5).map((item) =>
+			recipe.ingredients.map(
+				(ingredient) =>
+					detailMaps.get(item.id)?.[ingredient.name]?.total ?? 0,
+			),
+		);
+		expect(calculateMinimumWorkDaysDetail(requirements, oldRates)).toBeNull();
+
+		// 新方式ではカカオ担当が入り、全食材をまかなえる。
+		const team = selectRecipeTeam(items, recipe, detailMaps);
+		expect(team).toHaveLength(5);
+		expect(team.map((item) => item.iv.pokemonName)).toContain("Dragonite");
+		for (const ingredient of recipe.ingredients) {
+			expect(
+				team.some(
+					(item) =>
+						(detailMaps.get(item.id)?.[ingredient.name]?.total ?? 0) > 0,
+				),
+			).toBe(true);
+		}
+		// 決定的であること（同じ入力では同じ顔ぶれ・同じ並び）。
+		expect(
+			selectRecipeTeam(items, recipe, detailMaps).map((item) =>
+				item.serialize(),
+			),
+		).toEqual(team.map((item) => item.serialize()));
+
+		// そのチームなら LP が解けて、有限の稼働日数になる。
+		const result = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			detailMaps,
+		});
+		expect(result.team.map((item) => item.iv.pokemonName)).toContain(
+			"Dragonite",
+		);
+		expect(result.totalDays).not.toBeNull();
+		expect(Number.isFinite(result.totalDays ?? NaN)).toBe(true);
+		expect(result.energyPerDay).not.toBeNull();
+	});
+
+	test("全食材をまかなえないボックスでは、まかなえる食材の数を最大化する", () => {
+		// カカオを持って来るポケモンがボックスにいない。
+		const items = ["Venusaur", "Charizard", "Blastoise", "Gengar", "Pikachu", "Dragonite"].map(
+			(name) => makeItem(name),
+		);
+		const detailMaps = fakeDetailMaps(items, [
+			{ honey: 50 },
+			{ corn: 50 },
+			{ oil: 50 },
+			{ honey: 40, corn: 40 },
+			{ honey: 30, oil: 30 },
+			{ corn: 20, oil: 20 },
+		]);
+		const team = selectRecipeTeam(items, recipe, detailMaps);
+		expect(team).toHaveLength(5);
+		// ハニー・コーン・オイルの3種はまかなえている（カカオは不可能）。
+		const covered = recipe.ingredients.filter((ingredient) =>
+			team.some(
+				(item) =>
+					(detailMaps.get(item.id)?.[ingredient.name]?.total ?? 0) > 0,
+			),
+		);
+		expect(covered.map((ingredient) => ingredient.name)).toEqual([
+			"honey",
+			"corn",
+			"oil",
+		]);
+		// 計算不能なものは正直に null のまま（数値をごまかさない）。
+		const result = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			detailMaps,
+		});
+		expect(result.totalDays).toBeNull();
+		expect(result.energyPerDay).toBeNull();
+	});
+});
+
+describe("自動編成スナップショット", () => {
+	beforeEach(() => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+	});
+
+	function makeAutoTeams(items: PokemonBoxItem[]): AutoTeams {
+		return {
+			みつあつめチョコワッフル: {
+				members: items.map((item) => item.serialize()),
+				ingredients: ["honey", "corn", "oil", "cacao"],
+			},
+		};
+	}
+
+	test("保存と読み込みでメンバーと食材が往復し、壊れたデータは空になる", () => {
+		const teams = makeAutoTeams(makeBox());
+		saveAutoTeams(teams);
+		expect(loadAutoTeams()).toEqual(teams);
+		expect(
+			globalThis.localStorage.getItem(POKEDAY_AUTO_TEAMS_STORAGE_KEY),
+		).toContain("みつあつめチョコワッフル");
+		globalThis.localStorage.setItem(
+			POKEDAY_AUTO_TEAMS_STORAGE_KEY,
+			"not json",
+		);
+		expect(loadAutoTeams()).toEqual({});
+		globalThis.localStorage.setItem(
+			POKEDAY_AUTO_TEAMS_STORAGE_KEY,
+			JSON.stringify({ みつあつめチョコワッフル: { members: "x" } }),
+		);
+		expect(loadAutoTeams()).toEqual({});
+	});
+
+	test("resolveAutoTeam は順序を保ち、ボックスにないメンバーだけを落とす", () => {
+		const items = makeBox();
+		const snapshot = makeAutoTeams(items)["みつあつめチョコワッフル"]!;
+		expect(
+			resolveAutoTeam(snapshot, items).map((item) => item.iv.pokemonName),
+		).toEqual(["Venusaur", "Bewear", "Toxicroak", "Absol"]);
+		// アブソルがボックスから消えたら、その1匹だけが落ちる。
+		const withoutAbsol = items.filter(
+			(item) => item.iv.pokemonName !== "Absol",
+		);
+		expect(
+			resolveAutoTeam(snapshot, withoutAbsol).map(
+				(item) => item.iv.pokemonName,
+			),
+		).toEqual(["Venusaur", "Bewear", "Toxicroak"]);
+		expect(resolveAutoTeam(undefined, items)).toEqual([]);
+	});
+
+	test("pruneAutoTeams は消えたメンバーを落とし、スナップショット自体は残す", () => {
+		const entries: BoxEntry[] = makeBox().map((item) => ({
+			item,
+			enabled: true,
+		}));
+		const teams = makeAutoTeams(entries.map((entry) => entry.item));
+		const remaining = entries.slice(0, 3);
+		const pruned = pruneAutoTeams(teams, remaining);
+		expect(
+			pruned["みつあつめチョコワッフル"]?.members,
+		).toEqual(remaining.map((entry) => entry.item.serialize()));
+		expect(
+			pruned["みつあつめチョコワッフル"]?.ingredients,
+		).toEqual(["honey", "corn", "oil", "cacao"]);
+		// 全員消えてもスナップショット（食材の顔ぶれ）は残る。
+		const emptied = pruneAutoTeams(teams, []);
+		expect(emptied["みつあつめチョコワッフル"]?.members).toEqual([]);
+		expect(emptied["みつあつめチョコワッフル"]?.ingredients).toEqual([
+			"honey",
+			"corn",
+			"oil",
+			"cacao",
+		]);
+		// 何も変わらなければ同じオブジェクトを返す。
+		expect(pruneAutoTeams(teams, entries)).toBe(teams);
+	});
+
+	test("migrateAutoTeams は編集したメンバーの参照を書き換える", () => {
+		const entries: BoxEntry[] = makeBox().map((item) => ({
+			item,
+			enabled: true,
+		}));
+		const teams = makeAutoTeams(entries.map((entry) => entry.item));
+		const edited = updateBoxEntry(entries[0]!, {
+			...boxEntryToFormValues(entries[0]!),
+			level: 30,
+		});
+		const nextEntries = [edited, entries[1]!, entries[2]!, entries[3]!];
+		const migrated = migrateAutoTeams(teams, entries, nextEntries);
+		expect(migrated["みつあつめチョコワッフル"]?.members[0]).toBe(
+			edited.item.serialize(),
+		);
+		// 移行後の参照で解決すると、編集後のフシギバナがチームに残る。
+		const resolved = resolveAutoTeam(
+			migrated["みつあつめチョコワッフル"],
+			nextEntries.map((entry) => entry.item),
+		);
+		expect(resolved.map((item) => item.iv.pokemonName)).toEqual([
+			"Venusaur",
+			"Bewear",
+			"Toxicroak",
+			"Absol",
+		]);
+		expect(resolved[0]?.iv.level).toBe(30);
+		// 件数が変わる変更（削除）では移行しない。
+		expect(migrateAutoTeams(teams, entries, entries.slice(1))).toBe(teams);
 	});
 });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import PokedayApp from "./PokedayApp";
 import { PokemonBoxItem, PokemonIv, createStrengthParameter } from "../calc/upstream";
 import {
+	POKEDAY_AUTO_TEAMS_STORAGE_KEY,
 	POKEDAY_BOX_STORAGE_KEY,
 	POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
 	POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
@@ -75,6 +76,10 @@ describe("PokedayApp", () => {
 			serializeBoxEntries(entries),
 		);
 		render(<PokedayApp />);
+		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
+		fireEvent.click(
+			await screen.findByRole("button", { name: "自動編成" }),
+		);
 		// みつあつめチョコワッフルのチームにフシギバナが表示される。
 		expect((await screen.findAllByText(/自分のチーム：/)).length).toBeGreaterThan(0);
 		expect(screen.getAllByText(/フシギバナ/).length).toBeGreaterThan(0);
@@ -185,6 +190,8 @@ describe("PokedayApp", () => {
 		);
 		render(<PokedayApp />);
 		await screen.findByText("みつあつめチョコワッフル");
+		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
+		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
 
 		// みつあつめチョコワッフルの表の行。セル順は
 		// 料理・最終エナジー・大成功期待値・稼働日数（基準）・効率（基準）・
@@ -194,10 +201,10 @@ describe("PokedayApp", () => {
 			.closest("tr") as HTMLElement;
 		const ownCells = () => within(row).getAllByRole("cell");
 		// 稼働日数は供給量だけで決まるため従来どおり。効率は UI 既定値が
-		// レシピLv65・フィールド95（2026-12-05 変更）になった分だけ上がる
+		// レシピLv70・フィールド95（2026-12-05 変更）になった分だけ上がる
 		// （旧既定 Lv30・フィールド0 では 27,911 だった）。
 		expect(ownCells()[5]?.textContent).toContain("4.41日");
-		expect(ownCells()[6]?.textContent).toContain("112,910");
+		expect(ownCells()[6]?.textContent).toContain("121,022");
 
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		const slotComboboxes = () =>
@@ -216,7 +223,7 @@ describe("PokedayApp", () => {
 
 		// 手動チーム（フシギバナ＋アブソル）の稼働日数・効率に変わる。
 		expect(ownCells()[5]?.textContent).toContain("139.43日");
-		expect(ownCells()[6]?.textContent).toContain("3,571");
+		expect(ownCells()[6]?.textContent).toContain("3,828");
 		expect(within(picker).getByText("手動")).toBeTruthy();
 		expect(
 			JSON.parse(
@@ -226,10 +233,10 @@ describe("PokedayApp", () => {
 			)["みつあつめチョコワッフル"],
 		).toHaveLength(5);
 
-		// 自動に戻すと自動チームの値に戻り、手動表示が消える。
+		// 自動に戻すとスナップショットのチームの値に戻り、手動表示が消える。
 		fireEvent.click(within(picker).getByText("自動に戻す"));
 		expect(ownCells()[5]?.textContent).toContain("4.41日");
-		expect(ownCells()[6]?.textContent).toContain("112,910");
+		expect(ownCells()[6]?.textContent).toContain("121,022");
 		expect(within(picker).queryByText("手動")).toBeNull();
 		expect(within(picker).queryByText("自動に戻す")).toBeNull();
 		expect(
@@ -271,11 +278,13 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
 		expect(screen.queryByText("合計稼働日数（自分）")).toBeNull();
 		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(22);
+		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
+		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
 		// みつあつめチョコワッフルのカードに、表と同じ自分の稼働効率が出る。
 		const card = screen
 			.getByText("みつあつめチョコワッフル")
 			.closest(".MuiAccordion-root") as HTMLElement;
-		expect(within(card).getAllByText("112,910").length).toBeGreaterThan(0);
+		expect(within(card).getAllByText("121,022").length).toBeGreaterThan(0);
 		// カードを開くとチームとピッカーが出る。
 		fireEvent.click(screen.getByText("みつあつめチョコワッフル"));
 		expect(
@@ -332,7 +341,7 @@ describe("PokedayApp のボックス編集", () => {
 		const ownCells = () => within(recipeRow()).getAllByRole("cell");
 		// 手動チーム（フシギバナ＋アブソル）の値。
 		expect(ownCells()[5]?.textContent).toContain("139.43日");
-		expect(ownCells()[6]?.textContent).toContain("3,571");
+		expect(ownCells()[6]?.textContent).toContain("3,828");
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		expect(within(picker).getByText("手動")).toBeTruthy();
 
@@ -364,9 +373,9 @@ describe("PokedayApp のボックス編集", () => {
 		const expected = calculateBoxRecipeResult({
 			items: entries.map((entry) => entry.item),
 			recipe,
-			// UI の既定値（レシピLv65・フィールド95）と同じ条件で期待値を出す。
+			// UI の既定値（レシピLv70・フィールド95）と同じ条件で期待値を出す。
 			parameter: createStrengthParameter({
-				recipeLevel: 65,
+				recipeLevel: 70,
 				fieldBonus: 95,
 				event: "none",
 				isEnergyAlwaysFull: true,
@@ -402,5 +411,224 @@ describe("PokedayApp のボックス編集", () => {
 			globalThis.localStorage.getItem(POKEDAY_BOX_STORAGE_KEY) ?? "[]",
 		) as { s: string }[];
 		expect(savedBox[0]?.s).toBe(editedVenusaur.item.serialize());
+	});
+});
+
+describe("PokedayApp の自動編成ボタン", () => {
+	beforeEach(() => {
+		globalThis.localStorage.clear();
+	});
+
+	const WAFFLE = "みつあつめチョコワッフル";
+
+	function seedBox() {
+		const entries: BoxEntry[] = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(pokemonName) => ({
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName,
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(entries),
+		);
+		return entries;
+	}
+
+	function waffleCells() {
+		const row = screen.getByText(WAFFLE).closest("tr") as HTMLElement;
+		return within(row).getAllByRole("cell");
+	}
+
+	/** チョコワッフルの「自分のチーム」表示ブロック。
+	 * ピッカー（レシピ固有の testid）と同じ詳細ブロック内から探す。 */
+	function waffleTeamBlock() {
+		const picker = screen.getByTestId(`team-picker-${WAFFLE}`);
+		const detail = picker.parentElement as HTMLElement;
+		const label = within(detail).queryByText(/自分のチーム：/);
+		return (label?.parentElement as HTMLElement | null) ?? undefined;
+	}
+
+	function pressAutoTeam() {
+		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
+	}
+
+	test("(a) ボタンを押す前は自分の欄が「—」で、チームも組まれない", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText(WAFFLE);
+		expect(screen.getByRole("button", { name: "自動編成" })).toBeTruthy();
+		// 合計稼働日数（自分）・稼働効率（自分）はプレースホルダ。
+		expect(waffleCells()[5]?.textContent).toBe("—");
+		expect(waffleCells()[6]?.textContent).toBe("—");
+		expect(screen.queryAllByText(/自分のチーム：/)).toHaveLength(0);
+		// スナップショットはまだ保存されていない（空のまま）。
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(
+					POKEDAY_AUTO_TEAMS_STORAGE_KEY,
+				) ?? "{}",
+			),
+		).toEqual({});
+	});
+
+	test("(b) ボタンを押すとチームが組まれ、数値が出てスナップショットが保存される", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText(WAFFLE);
+		pressAutoTeam();
+		expect(waffleCells()[5]?.textContent).toContain("4.41日");
+		expect(waffleCells()[6]?.textContent).toContain("121,022");
+		expect(waffleTeamBlock()).toBeDefined();
+		const saved = JSON.parse(
+			globalThis.localStorage.getItem(POKEDAY_AUTO_TEAMS_STORAGE_KEY) ??
+				"{}",
+		) as Record<string, { members: string[]; ingredients: string[] }>;
+		expect(saved[WAFFLE]?.members).toHaveLength(4);
+		expect(saved[WAFFLE]?.ingredients).toEqual([
+			"honey",
+			"corn",
+			"oil",
+			"cacao",
+		]);
+	});
+
+	test("(c) 押した後に食材をOFF/ONしても自分のチームと数値は変わらない（基準は変わる）", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText(WAFFLE);
+		pressAutoTeam();
+		const ownDays = waffleCells()[5]?.textContent;
+		const ownEfficiency = waffleCells()[6]?.textContent;
+		const baselineDays = waffleCells()[3]?.textContent;
+
+		const toggle = screen.getByLabelText(
+			`${WAFFLE} honey collect toggle`,
+		) as HTMLInputElement;
+		fireEvent.click(toggle);
+		expect(toggle.checked).toBe(false);
+		// 基準は持ち越し分だけ変わるが、自分はスナップショットのまま。
+		expect(waffleCells()[3]?.textContent).not.toBe(baselineDays);
+		expect(waffleCells()[5]?.textContent).toBe(ownDays);
+		expect(waffleCells()[6]?.textContent).toBe(ownEfficiency);
+		expect(waffleTeamBlock()).toBeDefined();
+
+		// ONに戻しても自分の数値は元のまま。
+		fireEvent.click(toggle);
+		expect(waffleCells()[5]?.textContent).toBe(ownDays);
+		expect(waffleCells()[6]?.textContent).toBe(ownEfficiency);
+	});
+
+	test("(d) 押した後にボックスを編集してもチームは組み直されない（数値だけ変わる）", async () => {
+		const entries = seedBox();
+		render(<PokedayApp />);
+		await screen.findByText(WAFFLE);
+		pressAutoTeam();
+		expect(waffleCells()[5]?.textContent).toContain("4.41日");
+
+		// フシギバナを Lv60 → Lv30 に編集する。
+		const listAccordion = screen
+			.getByRole("button", { name: /一覧（/ })
+			.closest(".MuiAccordion-root") as HTMLElement;
+		const boxTable = within(listAccordion).getByRole("table");
+		const venusaurRow = within(boxTable)
+			.getByText("フシギバナ")
+			.closest("tr") as HTMLElement;
+		fireEvent.click(
+			within(venusaurRow).getByRole("button", { name: "編集" }),
+		);
+		const form = screen.getByTestId("box-edit-form");
+		fireEvent.change(within(form).getByLabelText("レベル"), {
+			target: { value: "30" },
+		});
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+
+		// メンバーは4匹のまま（組み直しも、編集した個体の脱落もない）。
+		const block = waffleTeamBlock();
+		expect(block).toBeDefined();
+		for (const name of ["フシギバナ", "キテルグマ", "ドクロッグ", "アブソル"]) {
+			expect(
+				within(block!).queryByText(new RegExp(`${name}（`)),
+			).not.toBeNull();
+		}
+		// 供給量が下がった分、稼働日数は増える（＝編集は計算に効いている）。
+		expect(waffleCells()[5]?.textContent).not.toContain("4.41日");
+		// スナップショットの参照は編集後の個体に移行している。
+		const editedVenusaur = updateBoxEntry(entries[0]!, {
+			...boxEntryToFormValues(entries[0]!),
+			level: 30,
+		});
+		const saved = JSON.parse(
+			globalThis.localStorage.getItem(POKEDAY_AUTO_TEAMS_STORAGE_KEY) ??
+				"{}",
+		) as Record<string, { members: string[] }>;
+		expect(saved[WAFFLE]?.members).toContain(
+			editedVenusaur.item.serialize(),
+		);
+		expect(saved[WAFFLE]?.members).toHaveLength(4);
+	});
+
+	test("(e) もう一度押すと、その時点の状態で組み直される", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText(WAFFLE);
+		pressAutoTeam();
+		expect(waffleCells()[5]?.textContent).toContain("4.41日");
+
+		// ハニーを「持ち越し」にしてから押し直すと、ハニー抜きで
+		// 組み直されて稼働日数が変わり、スナップショットも更新される。
+		const toggle = screen.getByLabelText(
+			`${WAFFLE} honey collect toggle`,
+		) as HTMLInputElement;
+		fireEvent.click(toggle);
+		pressAutoTeam();
+		expect(waffleCells()[5]?.textContent).not.toContain("4.41日");
+		const saved = JSON.parse(
+			globalThis.localStorage.getItem(POKEDAY_AUTO_TEAMS_STORAGE_KEY) ??
+				"{}",
+		) as Record<string, { members: string[]; ingredients: string[] }>;
+		expect(saved[WAFFLE]?.ingredients).toEqual(["corn", "oil", "cacao"]);
+	});
+
+	test("(f) スナップショットのメンバーを削除すると、その1匹だけが外れる", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText(WAFFLE);
+		pressAutoTeam();
+		expect(waffleTeamBlock()).toBeDefined();
+
+		// ボックス一覧でアブソルを削除する。
+		const listAccordion = screen
+			.getByRole("button", { name: /一覧（/ })
+			.closest(".MuiAccordion-root") as HTMLElement;
+		const boxTable = within(listAccordion).getByRole("table");
+		const absolRow = within(boxTable)
+			.getByText("アブソル")
+			.closest("tr") as HTMLElement;
+		fireEvent.click(
+			within(absolRow).getByRole("button", { name: "削除" }),
+		);
+
+		// チョコワッフルのチームは残り3匹になり、アブソルだけが外れる。
+		const block = waffleTeamBlock();
+		expect(block).toBeDefined();
+		expect(within(block!).queryByText(/アブソル（/)).toBeNull();
+		for (const name of ["フシギバナ", "キテルグマ", "ドクロッグ"]) {
+			expect(
+				within(block!).queryByText(new RegExp(`${name}（`)),
+			).not.toBeNull();
+		}
+		const saved = JSON.parse(
+			globalThis.localStorage.getItem(POKEDAY_AUTO_TEAMS_STORAGE_KEY) ??
+				"{}",
+		) as Record<string, { members: string[] }>;
+		expect(saved[WAFFLE]?.members).toHaveLength(3);
 	});
 });
