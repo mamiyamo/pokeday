@@ -1,5 +1,12 @@
 // ボックス入力 UI：貼り付け取り込み・一覧・手入力フォーム。
 // 計算そのものは src/calc/box.ts と src/calc/Pokeday.ts に任せる。
+//
+// パフォーマンス方針（100匹規模で一覧が重くならないように）:
+// - 行・カードは React.memo 化し、props が変わらない行は再描画しない。
+//   そのためにハンドラは entries の最新値を ref 経由で読む安定した
+//   コールバックにし、行には「その行の項目オブジェクト」だけを渡す。
+// - 閉じたアコーディオンの中身は unmountOnExit で描画しない
+//   （手入力フォームは 257 件のポケモン選択肢を持つため特に重い）。
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
@@ -34,6 +41,7 @@ import {
 	boxEntryToFormValues,
 	buildBoxEntryIv,
 	createBoxEntry,
+	getIngredientSlotNames,
 	isFavoriteEntry,
 	loadBoxSort,
 	parseBoxImportText,
@@ -53,6 +61,7 @@ import {
 	SubSkill,
 	pokemonIdFormByName,
 	type IngredientName,
+	type PokemonIv,
 } from "../calc/upstream";
 import type { PokedayIngredientDailyDetail } from "../calc/Pokeday";
 import {
@@ -62,14 +71,33 @@ import {
 	pokemonNameList,
 	subSkillLabel,
 } from "../data/names";
-import { IngredientIconView, PokemonIconView, SubSkillBadge } from "./icons";
+import {
+	IngredientIconView,
+	NatureEffectView,
+	PokemonIconView,
+	SubSkillBadge,
+} from "./icons";
 import NumericTextField from "./NumericTextField";
 
 const SUBSKILL_OPTIONS = ["", ...SubSkill.allSubSkills.map((s) => s.name)];
 const NATURE_OPTIONS = Nature.allNatures.map((n) => n.name);
 
+/** 行・カード共通の操作ハンドラ。すべて元の配列での位置で操作する。 */
+type BoxRowHandlers = {
+	onToggleEnabled: (index: number, checked: boolean) => void;
+	onToggleFavorite: (index: number) => void;
+	onRemove: (index: number) => void;
+	onToggleEdit: (index: number) => void;
+	onSaveEdit: (index: number, entry: BoxEntry) => void;
+	onCancelEdit: () => void;
+};
+
 /** ボックス項目のサブスキルを「Lv10 バッジ」の並びで表示する。 */
-function SubSkillBadges({ entry }: { entry: BoxEntry }): React.JSX.Element {
+const SubSkillBadges = React.memo(function SubSkillBadges({
+	entry,
+}: {
+	entry: BoxEntry;
+}): React.JSX.Element {
 	const props = entry.item.iv.subSkills.toProps();
 	const items: React.JSX.Element[] = [];
 	for (const level of SUBSKILL_SLOT_LEVELS) {
@@ -112,10 +140,10 @@ function SubSkillBadges({ entry }: { entry: BoxEntry }): React.JSX.Element {
 			{items}
 		</Box>
 	);
-}
+});
 
 /** ボックス項目の1日供給量（食材アイコン＋個数/日）を表示する。 */
-function DailySupply({
+const DailySupply = React.memo(function DailySupply({
 	detailMap,
 }: {
 	detailMap:
@@ -160,7 +188,34 @@ function DailySupply({
 			))}
 		</Box>
 	);
-}
+});
+
+/**
+ * 食材スロット順のアイコン列。食材タイプ「AAC」なら
+ * [A食材][A食材][C食材] の順にアイコンだけを並べる（文字は出さない）。
+ * スロット解決は src/calc/box.ts の getIngredientSlotNames が担う。
+ */
+const IngredientSlots = React.memo(function IngredientSlots({
+	iv,
+	size,
+}: {
+	iv: PokemonIv;
+	size: number;
+}): React.JSX.Element {
+	const slots = getIngredientSlotNames(iv);
+	return (
+		<Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}>
+			{slots.map((name, slotIndex) => (
+				<IngredientIconView
+					key={`${name}:${slotIndex}`}
+					name={name}
+					size={size}
+					label={ingredientLabel(name)}
+				/>
+			))}
+		</Box>
+	);
+});
 
 /** 手入力フォームと編集フォームで共通の入力欄。 */
 function BoxEntryFormFields({
@@ -244,7 +299,19 @@ function BoxEntryFormFields({
 				>
 					{NATURE_OPTIONS.map((name) => (
 						<MenuItem key={name} value={name}>
-							{natureLabel(name)}
+							<Box
+								sx={{ display: "flex", alignItems: "center", gap: 1 }}
+							>
+								{natureLabel(name)}
+								<NatureEffectView
+									nature={
+										new Nature(
+											name as never,
+											values.neutralizingMint,
+										)
+									}
+								/>
+							</Box>
 						</MenuItem>
 					))}
 				</Select>
@@ -427,7 +494,235 @@ function EditEntryForm({
 	);
 }
 
-export default function BoxView({
+/** 一覧テーブルの1行（＋編集中はその下の編集フォーム行）。 */
+const BoxTableRowView = React.memo(function BoxTableRowView({
+	entry,
+	index,
+	detailMap,
+	editing,
+	handlers,
+}: {
+	entry: BoxEntry;
+	index: number;
+	detailMap:
+		| Partial<Record<IngredientName, PokedayIngredientDailyDetail>>
+		| undefined;
+	editing: boolean;
+	handlers: BoxRowHandlers;
+}): React.JSX.Element {
+	const iv = entry.item.iv;
+	const label = pokemonLabel(iv.pokemonName);
+	const favorite = isFavoriteEntry(entry);
+	return (
+		<>
+			<TableRow>
+				<TableCell padding="checkbox">
+					<Checkbox
+						checked={entry.enabled}
+						onChange={(e) =>
+							handlers.onToggleEnabled(index, e.target.checked)
+						}
+						inputProps={{
+							"aria-label": `${label}を候補にする`,
+						}}
+					/>
+				</TableCell>
+				<TableCell padding="checkbox">
+					<IconButton
+						size="small"
+						onClick={() => handlers.onToggleFavorite(index)}
+						aria-label={`${label}のお気に入り`}
+						aria-pressed={favorite}
+					>
+						{favorite ? (
+							<StarIcon sx={{ color: "warning.main" }} />
+						) : (
+							<StarBorderIcon />
+						)}
+					</IconButton>
+				</TableCell>
+				<TableCell>
+					<Box
+						sx={{
+							display: "flex",
+							alignItems: "center",
+							gap: 0.5,
+						}}
+					>
+						<PokemonIconView
+							idForm={iv.idForm}
+							size={32}
+							label={label}
+						/>
+						{label}
+						{entry.item.nickname !== "" &&
+							`（${entry.item.nickname}）`}
+					</Box>
+				</TableCell>
+				<TableCell align="right">{iv.level}</TableCell>
+				<TableCell align="right">{iv.skillLevel}</TableCell>
+				<TableCell>
+					<IngredientSlots iv={iv} size={20} />
+				</TableCell>
+				<TableCell>
+					<NatureEffectView nature={iv.nature} />
+				</TableCell>
+				<TableCell>
+					<SubSkillBadges entry={entry} />
+				</TableCell>
+				<TableCell>
+					<DailySupply detailMap={detailMap} />
+				</TableCell>
+				<TableCell>
+					<Box sx={{ display: "flex", gap: 0.5 }}>
+						<Button
+							size="small"
+							onClick={() => handlers.onToggleEdit(index)}
+						>
+							編集
+						</Button>
+						<Button
+							size="small"
+							color="error"
+							onClick={() => handlers.onRemove(index)}
+						>
+							削除
+						</Button>
+					</Box>
+				</TableCell>
+			</TableRow>
+			{editing && (
+				<TableRow>
+					<TableCell colSpan={10}>
+						<EditEntryForm
+							entry={entry}
+							onSave={(next) => handlers.onSaveEdit(index, next)}
+							onCancel={handlers.onCancelEdit}
+						/>
+					</TableCell>
+				</TableRow>
+			)}
+		</>
+	);
+});
+
+/** 狭い画面用の一覧カード1枚。 */
+const BoxCardView = React.memo(function BoxCardView({
+	entry,
+	index,
+	detailMap,
+	editing,
+	handlers,
+}: {
+	entry: BoxEntry;
+	index: number;
+	detailMap:
+		| Partial<Record<IngredientName, PokedayIngredientDailyDetail>>
+		| undefined;
+	editing: boolean;
+	handlers: BoxRowHandlers;
+}): React.JSX.Element {
+	const iv = entry.item.iv;
+	const label = pokemonLabel(iv.pokemonName);
+	const favorite = isFavoriteEntry(entry);
+	return (
+		<Paper variant="outlined" sx={{ p: 1.5 }}>
+			<Box
+				sx={{
+					display: "flex",
+					alignItems: "center",
+					gap: 0.5,
+				}}
+			>
+				<Checkbox
+					checked={entry.enabled}
+					onChange={(e) =>
+						handlers.onToggleEnabled(index, e.target.checked)
+					}
+					inputProps={{
+						"aria-label": `${label}を候補にする`,
+					}}
+				/>
+				<PokemonIconView idForm={iv.idForm} size={32} label={label} />
+				<Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+					{label}
+					{entry.item.nickname !== "" && `（${entry.item.nickname}）`}
+				</Typography>
+				<Box sx={{ flexGrow: 1 }} />
+				<IconButton
+					size="small"
+					sx={{ minWidth: 44, minHeight: 44 }}
+					onClick={() => handlers.onToggleFavorite(index)}
+					aria-label={`${label}のお気に入り`}
+					aria-pressed={favorite}
+				>
+					{favorite ? (
+						<StarIcon sx={{ color: "warning.main" }} />
+					) : (
+						<StarBorderIcon />
+					)}
+				</IconButton>
+				<Button
+					size="small"
+					sx={{ minHeight: 44 }}
+					onClick={() => handlers.onToggleEdit(index)}
+				>
+					編集
+				</Button>
+				<Button
+					size="small"
+					color="error"
+					sx={{ minHeight: 44 }}
+					onClick={() => handlers.onRemove(index)}
+				>
+					削除
+				</Button>
+			</Box>
+			<Box
+				sx={{
+					display: "grid",
+					gridTemplateColumns: "1fr 1fr",
+					gap: 0.5,
+					mt: 0.5,
+				}}
+			>
+				<Typography variant="body2" color="text.secondary">
+					Lv{iv.level}
+				</Typography>
+				<Typography variant="body2" color="text.secondary">
+					スキルLv{iv.skillLevel}
+				</Typography>
+				<IngredientSlots iv={iv} size={18} />
+				<NatureEffectView nature={iv.nature} />
+			</Box>
+			<SubSkillBadges entry={entry} />
+			<Box
+				sx={{
+					display: "flex",
+					alignItems: "center",
+					gap: 0.5,
+					mt: 0.5,
+				}}
+			>
+				<Typography variant="body2" color="text.secondary">
+					1日供給：
+				</Typography>
+				<DailySupply detailMap={detailMap} />
+			</Box>
+			{editing && (
+				<Box sx={{ mt: 1 }}>
+					<EditEntryForm
+						entry={entry}
+						onSave={(next) => handlers.onSaveEdit(index, next)}
+						onCancel={handlers.onCancelEdit}
+					/>
+				</Box>
+			)}
+		</Paper>
+	);
+});
+
+const BoxView = React.memo(function BoxView({
 	entries,
 	onChange,
 	dailySupplyMaps,
@@ -443,6 +738,48 @@ export default function BoxView({
 	// 編集中の項目（元の配列での位置。並べ替え表示でも位置で扱う）。
 	// 一度に1匹だけ編集できる。
 	const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
+
+	// 行コンポーネントの memo を効かせるため、ハンドラは entries の
+	// 最新値を ref から読む安定したコールバックにする。
+	const entriesRef = React.useRef(entries);
+	entriesRef.current = entries;
+	const handlers = React.useMemo<BoxRowHandlers>(
+		() => ({
+			onToggleEnabled: (index, checked) => {
+				onChange(
+					entriesRef.current.map((entry, i) =>
+						i === index ? { ...entry, enabled: checked } : entry,
+					),
+				);
+			},
+			onToggleFavorite: (index) => {
+				onChange(
+					entriesRef.current.map((entry, i) =>
+						i === index ? toggleFavoriteEntry(entry) : entry,
+					),
+				);
+			},
+			onRemove: (index) => {
+				onChange(entriesRef.current.filter((_, i) => i !== index));
+				setEditingIndex(null);
+			},
+			onToggleEdit: (index) => {
+				setEditingIndex((prev) => (prev === index ? null : index));
+			},
+			onSaveEdit: (index, nextEntry) => {
+				onChange(
+					entriesRef.current.map((entry, i) =>
+						i === index ? nextEntry : entry,
+					),
+				);
+				setEditingIndex(null);
+			},
+			onCancelEdit: () => {
+				setEditingIndex(null);
+			},
+		}),
+		[onChange],
+	);
 
 	const handleImport = () => {
 		const result = parseBoxImportText(importText);
@@ -475,35 +812,6 @@ export default function BoxView({
 			setImportMessage("ボックスをすべて削除しました");
 			setImportIsError(false);
 		}
-	};
-
-	const toggleEnabled = (index: number) => (e: React.ChangeEvent<HTMLInputElement>) => {
-		onChange(
-			entries.map((entry, i) =>
-				i === index ? { ...entry, enabled: e.target.checked } : entry,
-			),
-		);
-	};
-
-	const toggleFavorite = (index: number) => () => {
-		onChange(
-			entries.map((entry, i) =>
-				i === index ? toggleFavoriteEntry(entry) : entry,
-			),
-		);
-	};
-
-	const removeEntry = (index: number) => () => {
-		onChange(entries.filter((_, i) => i !== index));
-		// 編集中の項目が消えた・ずれたら編集を閉じる。
-		setEditingIndex(null);
-	};
-
-	const saveEdit = (index: number, nextEntry: BoxEntry) => {
-		onChange(
-			entries.map((entry, i) => (i === index ? nextEntry : entry)),
-		);
-		setEditingIndex(null);
 	};
 
 	const enabledCount = entries.filter((entry) => entry.enabled).length;
@@ -678,133 +986,14 @@ export default function BoxView({
 					) : isSmallScreen ? (
 						<Stack spacing={1}>
 							{sortedRows.map(({ entry, index }) => (
-								<Paper
+								<BoxCardView
 									key={`${entry.item.serialize()}:${index}`}
-									variant="outlined"
-									sx={{ p: 1.5 }}
-								>
-									<Box
-										sx={{
-											display: "flex",
-											alignItems: "center",
-											gap: 0.5,
-										}}
-									>
-										<Checkbox
-											checked={entry.enabled}
-											onChange={toggleEnabled(index)}
-											inputProps={{
-												"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
-											}}
-										/>
-										<PokemonIconView
-											idForm={entry.item.iv.idForm}
-											size={32}
-											label={pokemonLabel(entry.item.iv.pokemonName)}
-										/>
-										<Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-											{pokemonLabel(entry.item.iv.pokemonName)}
-											{entry.item.nickname !== "" &&
-												`（${entry.item.nickname}）`}
-										</Typography>
-										<Box sx={{ flexGrow: 1 }} />
-										<IconButton
-											size="small"
-											sx={{ minWidth: 44, minHeight: 44 }}
-											onClick={toggleFavorite(index)}
-											aria-label={`${pokemonLabel(entry.item.iv.pokemonName)}のお気に入り`}
-											aria-pressed={isFavoriteEntry(entry)}
-										>
-											{isFavoriteEntry(entry) ? (
-												<StarIcon sx={{ color: "warning.main" }} />
-											) : (
-												<StarBorderIcon />
-											)}
-										</IconButton>
-										<Button
-											size="small"
-											sx={{ minHeight: 44 }}
-											onClick={() =>
-												setEditingIndex(
-													editingIndex === index ? null : index,
-												)
-											}
-										>
-											編集
-										</Button>
-										<Button
-											size="small"
-											color="error"
-											sx={{ minHeight: 44 }}
-											onClick={removeEntry(index)}
-										>
-											削除
-										</Button>
-									</Box>
-									<Box
-										sx={{
-											display: "grid",
-											gridTemplateColumns: "1fr 1fr",
-											gap: 0.5,
-											mt: 0.5,
-										}}
-									>
-										<Typography variant="body2" color="text.secondary">
-											Lv{entry.item.iv.level}
-										</Typography>
-										<Typography variant="body2" color="text.secondary">
-											スキルLv{entry.item.iv.skillLevel}
-										</Typography>
-										<Box
-											sx={{
-												display: "flex",
-												alignItems: "center",
-												gap: 0.5,
-											}}
-										>
-											<Typography variant="body2" color="text.secondary">
-												食材{entry.item.iv.ingredient}
-											</Typography>
-											{entry.item.iv.getIngredients(false).map((name) => (
-												<IngredientIconView
-													key={name}
-													name={name}
-													size={18}
-													label={ingredientLabel(name)}
-												/>
-											))}
-										</Box>
-										<Typography variant="body2" color="text.secondary">
-											{natureLabel(entry.item.iv.nature.name)}
-											{entry.item.iv.nature.mint && "（ミント）"}
-										</Typography>
-									</Box>
-									<SubSkillBadges entry={entry} />
-									<Box
-										sx={{
-											display: "flex",
-											alignItems: "center",
-											gap: 0.5,
-											mt: 0.5,
-										}}
-									>
-										<Typography variant="body2" color="text.secondary">
-											1日供給：
-										</Typography>
-										<DailySupply
-											detailMap={dailySupplyMaps?.get(entry.item.id)}
-										/>
-									</Box>
-									{editingIndex === index && (
-										<Box sx={{ mt: 1 }}>
-											<EditEntryForm
-												entry={entry}
-												onSave={(next) => saveEdit(index, next)}
-												onCancel={() => setEditingIndex(null)}
-											/>
-										</Box>
-									)}
-								</Paper>
+									entry={entry}
+									index={index}
+									detailMap={dailySupplyMaps?.get(entry.item.id)}
+									editing={editingIndex === index}
+									handlers={handlers}
+								/>
 							))}
 						</Stack>
 					) : (
@@ -825,120 +1014,14 @@ export default function BoxView({
 							</TableHead>
 							<TableBody>
 								{sortedRows.map(({ entry, index }) => (
-									<React.Fragment
+									<BoxTableRowView
 										key={`${entry.item.serialize()}:${index}`}
-									>
-										<TableRow>
-											<TableCell padding="checkbox">
-												<Checkbox
-													checked={entry.enabled}
-													onChange={toggleEnabled(index)}
-													inputProps={{
-														"aria-label": `${pokemonLabel(entry.item.iv.pokemonName)}を候補にする`,
-													}}
-												/>
-											</TableCell>
-											<TableCell padding="checkbox">
-												<IconButton
-													size="small"
-													onClick={toggleFavorite(index)}
-													aria-label={`${pokemonLabel(entry.item.iv.pokemonName)}のお気に入り`}
-													aria-pressed={isFavoriteEntry(entry)}
-												>
-													{isFavoriteEntry(entry) ? (
-														<StarIcon sx={{ color: "warning.main" }} />
-													) : (
-														<StarBorderIcon />
-													)}
-												</IconButton>
-											</TableCell>
-											<TableCell>
-												<Box
-													sx={{
-														display: "flex",
-														alignItems: "center",
-														gap: 0.5,
-													}}
-												>
-													<PokemonIconView
-														idForm={entry.item.iv.idForm}
-														size={32}
-														label={pokemonLabel(entry.item.iv.pokemonName)}
-													/>
-													{pokemonLabel(entry.item.iv.pokemonName)}
-													{entry.item.nickname !== "" &&
-														`（${entry.item.nickname}）`}
-												</Box>
-											</TableCell>
-											<TableCell align="right">{entry.item.iv.level}</TableCell>
-											<TableCell align="right">
-												{entry.item.iv.skillLevel}
-											</TableCell>
-											<TableCell>
-												<Box
-													sx={{
-														display: "flex",
-														alignItems: "center",
-														gap: 0.5,
-													}}
-												>
-													{entry.item.iv.ingredient}
-													{entry.item.iv.getIngredients(false).map((name) => (
-														<IngredientIconView
-															key={name}
-															name={name}
-															size={20}
-															label={ingredientLabel(name)}
-														/>
-													))}
-												</Box>
-											</TableCell>
-											<TableCell>
-												{natureLabel(entry.item.iv.nature.name)}
-												{entry.item.iv.nature.mint && "（ミント）"}
-											</TableCell>
-											<TableCell>
-												<SubSkillBadges entry={entry} />
-											</TableCell>
-											<TableCell>
-												<DailySupply
-													detailMap={dailySupplyMaps?.get(entry.item.id)}
-												/>
-											</TableCell>
-											<TableCell>
-												<Box sx={{ display: "flex", gap: 0.5 }}>
-													<Button
-														size="small"
-														onClick={() =>
-															setEditingIndex(
-																editingIndex === index ? null : index,
-															)
-														}
-													>
-														編集
-													</Button>
-													<Button
-														size="small"
-														color="error"
-														onClick={removeEntry(index)}
-													>
-														削除
-													</Button>
-												</Box>
-											</TableCell>
-										</TableRow>
-										{editingIndex === index && (
-											<TableRow>
-												<TableCell colSpan={10}>
-													<EditEntryForm
-														entry={entry}
-														onSave={(next) => saveEdit(index, next)}
-														onCancel={() => setEditingIndex(null)}
-													/>
-												</TableCell>
-											</TableRow>
-										)}
-									</React.Fragment>
+										entry={entry}
+										index={index}
+										detailMap={dailySupplyMaps?.get(entry.item.id)}
+										editing={editingIndex === index}
+										handlers={handlers}
+									/>
 								))}
 							</TableBody>
 						</Table>
@@ -946,7 +1029,10 @@ export default function BoxView({
 				</AccordionDetails>
 			</Accordion>
 
-			<Accordion sx={{ mt: 1 }}>
+			<Accordion
+				sx={{ mt: 1 }}
+				slotProps={{ transition: { unmountOnExit: true } }}
+			>
 				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
 					<Typography variant="subtitle2">手入力で追加する</Typography>
 				</AccordionSummary>
@@ -971,4 +1057,6 @@ export default function BoxView({
 			</Accordion>
 		</Paper>
 	);
-}
+});
+
+export default BoxView;

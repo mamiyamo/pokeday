@@ -19,8 +19,6 @@ describe("help settings", () => {
 		expect(settings.tapFrequencyAsleep).toBe(1);
 		expect(settings.isGoodCampTicketSet).toBe(false);
 		expect(settings.isEnergyAlwaysFull).toBe(true);
-		expect(settings.sleepScore).toBe(100);
-		expect(settings.helpBonusCount).toBe(0);
 	});
 
 	test("保存して読み込むと元に戻る", () => {
@@ -28,26 +26,36 @@ describe("help settings", () => {
 			...DEFAULT_POKEDAY_HELP_SETTINGS,
 			tapFrequencyAwake: 60,
 			isGoodCampTicketSet: true,
-			sleepScore: 80,
-			helpBonusCount: 2,
 		});
 		const loaded = loadHelpSettings();
 		expect(loaded.tapFrequencyAwake).toBe(60);
 		expect(loaded.isGoodCampTicketSet).toBe(true);
-		expect(loaded.sleepScore).toBe(80);
-		expect(loaded.helpBonusCount).toBe(2);
+	});
+
+	test("過去に保存された sleepScore / helpBonusCount は無視される", () => {
+		// 2026-12-05 以前はステップ1で保存されていた項目。
+		// 睡眠スコアは内部で常に100、おてつだいボーナスは編成ごとに
+		// 数えるようになったため、保存値があっても読み込まない。
+		localStorage.setItem(
+			HELP_SETTINGS_STORAGE_KEY,
+			JSON.stringify({
+				tapFrequencyAwake: 30,
+				sleepScore: 40,
+				helpBonusCount: 3,
+			}),
+		);
+		const loaded = loadHelpSettings();
+		expect(loaded.tapFrequencyAwake).toBe(30);
+		expect(loaded).not.toHaveProperty("sleepScore");
+		expect(loaded).not.toHaveProperty("helpBonusCount");
 	});
 
 	test("範囲外の値は丸められる", () => {
 		saveHelpSettings({
 			...DEFAULT_POKEDAY_HELP_SETTINGS,
-			sleepScore: 150,
-			helpBonusCount: 9,
 			tapFrequencyAwake: 9999,
 		});
 		const loaded = loadHelpSettings();
-		expect(loaded.sleepScore).toBe(100);
-		expect(loaded.helpBonusCount).toBe(4);
 		expect(loaded.tapFrequencyAwake).toBe(1440);
 	});
 

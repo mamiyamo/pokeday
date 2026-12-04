@@ -117,6 +117,8 @@ type RecipeRow = {
 	energyPerDay: number | null;
 	boxTotalDays: number | null;
 	boxEnergyPerDay: number | null;
+	/** 自分のチームに適用したおてつだいボーナスの人数（0-4）。 */
+	boxHelpBonusCount: number;
 	/** 自分のボックスの稼働効率と基準の差（%）。ボックス未使用時は null。 */
 	boxDiffPercent: number | null;
 	/** レシピに使われた自分のチーム（アイコン用の idForm と稼働日数）。 */
@@ -167,7 +169,7 @@ type TeamPickerProps = {
 
 /** レシピの5枠チーム選択。元のダイアログと同じくレスポンシブな
  * グリッドに並べ、狭い画面では1列（＝タップしやすい大きさ）になる。 */
-function RecipeTeamPicker({
+const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 	row,
 	pickerBoxItems,
 	recipeSupplyPerDay,
@@ -264,7 +266,7 @@ function RecipeTeamPicker({
 			</Box>
 		</Box>
 	);
-}
+});
 
 type RecipeDetailProps = {
 	row: RecipeRow;
@@ -289,7 +291,7 @@ type RecipeDetailProps = {
 /** レシピ1品分の詳細：必要食材・自分のチーム・チーム選択。
  * 食材はアイコン＋個数が主で、名前はアイコンの説明に入れる。
  * 基準の1日供給量と基準ポケモンはアイコンで示す。 */
-function RecipeDetail({
+const RecipeDetail = React.memo(function RecipeDetail({
 	row,
 	mealCount,
 	baselineDetailMaps,
@@ -304,6 +306,9 @@ function RecipeDetail({
 }: RecipeDetailProps): React.JSX.Element {
 	return (
 		<Box>
+			<Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.5 }}>
+				レシピボーナス {row.recipe.recipeBonus}%（料理ごとに決まっていて、Lv1エナジーに含まれています）
+			</Typography>
 			<Box
 				sx={{
 					display: "flex",
@@ -410,33 +415,52 @@ function RecipeDetail({
 				})}
 			</Box>
 			{row.boxTeam.length > 0 && (
-				<Box
-					sx={{
-						display: "flex",
-						flexWrap: "wrap",
-						gap: 1,
-						alignItems: "center",
-						mt: 0.5,
-					}}
-				>
+				<Box sx={{ mt: 0.5 }}>
+					{/* ラベルとメンバーを同じ flex 行に入れると、1匹目だけが
+						ラベルの分だけ右にずれて他のメンバーと揃わなくなるため、
+						ラベルは独立した行にし、メンバーは全員同じ行レイアウトで
+						並べる（アイコンも固定サイズの枠で高さを揃える）。 */}
 					<Typography variant="body2" color="text.secondary">
 						自分のチーム：
+						{row.boxHelpBonusCount > 0 &&
+							`おてつだいボーナス${row.boxHelpBonusCount}匹分を適用`}
 					</Typography>
-					{row.boxTeam.map((member) => (
-						<Box
-							key={member.name}
-							sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
-						>
-							<PokemonIconView
-								idForm={member.idForm}
-								size={28}
-								label={member.name}
-							/>
-							<Typography variant="body2">
-								{member.name}（{member.workDays.toFixed(2)}日）
-							</Typography>
-						</Box>
-					))}
+					<Box
+						sx={{
+							display: "flex",
+							flexWrap: "wrap",
+							gap: 1,
+							alignItems: "center",
+							mt: 0.25,
+						}}
+					>
+						{row.boxTeam.map((member) => (
+							<Box
+								key={member.name}
+								sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+							>
+								<Box
+									sx={{
+										width: 28,
+										height: 28,
+										display: "flex",
+										alignItems: "center",
+										justifyContent: "center",
+										flexShrink: 0,
+									}}
+								>
+									<PokemonIconView
+										idForm={member.idForm}
+										size={28}
+										label={member.name}
+									/>
+								</Box>
+								<Typography variant="body2">
+									{member.name}（{member.workDays.toFixed(2)}日）
+								</Typography>
+							</Box>
+						))}
+					</Box>
 				</Box>
 			)}
 			{hasCheckedBoxItems && (
@@ -450,7 +474,7 @@ function RecipeDetail({
 			)}
 		</Box>
 	);
-}
+});
 
 type RecipeCardProps = RecipeDetailProps & {
 	mealCount: 1 | 3;
@@ -458,7 +482,9 @@ type RecipeCardProps = RecipeDetailProps & {
 
 /** 狭い画面（iPhone 13 mini など 375px）用のレシピカード。
  * 横長の表の代わりに、1品ずつカードで見せる。タップで詳細が開く。 */
-function RecipeCard(props: RecipeCardProps): React.JSX.Element {
+const RecipeCard = React.memo(function RecipeCard(
+	props: RecipeCardProps,
+): React.JSX.Element {
 	const { row, mealCount } = props;
 	const diffText =
 		row.boxDiffPercent === null
@@ -467,6 +493,7 @@ function RecipeCard(props: RecipeCardProps): React.JSX.Element {
 	return (
 		<Accordion
 			disableGutters
+			slotProps={{ transition: { unmountOnExit: true } }}
 			sx={{
 				mb: 1,
 				border: 1,
@@ -547,14 +574,22 @@ function RecipeCard(props: RecipeCardProps): React.JSX.Element {
 			</AccordionDetails>
 		</Accordion>
 	);
-}
+});
+
+/** 食材→レシピ逆引きはレシピ定義だけから決まるので、モジュールで一度だけ作る。 */
+const RECIPES_BY_INGREDIENT = getRecipesByIngredient();
+
+/** 食材 ON/OFF が未記録のレシピに渡す空マップ（memo を効かせるため共有する）。 */
+const EMPTY_INGREDIENT_ENABLED: Partial<Record<string, boolean>> = {};
 
 export default function PokedayApp(): React.JSX.Element {
 	const theme = useTheme();
 	const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
-	const [recipeLevel, setRecipeLevel] = React.useState(30);
-	const [recipeBonus, setRecipeBonus] = React.useState(25);
-	const [fieldBonus, setFieldBonus] = React.useState(0);
+	// 既定値は現在のゲーム内最大（レシピレベル65・フィールドボーナス95）。
+	// この2つは localStorage に保存していないため、既定値の変更が
+	// そのまま全員に効く（保存済みの値に上書きされることはない）。
+	const [recipeLevel, setRecipeLevel] = React.useState(65);
+	const [fieldBonus, setFieldBonus] = React.useState(95);
 	const [event, setEvent] = React.useState("none");
 	const [mealCount, setMealCount] = React.useState<1 | 3>(3);
 	const [greatSuccessRatePercent, setGreatSuccessRatePercent] = React.useState(10);
@@ -563,20 +598,21 @@ export default function PokedayApp(): React.JSX.Element {
 			defaultIngredientBaselinePokemonConfig,
 		);
 
-	// 料理の最終エナジー用のパラメータ（レシピレベル・ボーナス・
-	// フィールド・イベント）。元気・睡眠スコアは最終エナジーには
-	// 効かないため、ここでは既定値のままにする。
+	// 料理の最終エナジー用のパラメータ（レシピレベル・フィールド・
+	// イベント）。レシピボーナスは料理ごとの値が Lv1 エナジー
+	// （baseEnergy）に既に含まれているため、ここでは渡さない
+	// （渡しても getRecipeFinalEnergy は読まない。二重計算の防止）。
+	// 元気・睡眠スコアは最終エナジーには効かないため既定値のまま。
 	const parameter = React.useMemo(
 		() =>
 			createStrengthParameter({
 				recipeLevel,
-				recipeBonus,
 				fieldBonus,
 				event,
 				isEnergyAlwaysFull: true,
 				sleepScore: 100,
 			}),
-		[recipeLevel, recipeBonus, fieldBonus, event],
+		[recipeLevel, fieldBonus, event],
 	);
 
 	// おてつだいの条件（ステップ1）。localStorage（キー PokedayHelpSettings）
@@ -589,17 +625,21 @@ export default function PokedayApp(): React.JSX.Element {
 	const updateHelpSettings = (patch: Partial<PokedayHelpSettings>) => {
 		setHelpSettings((prev) => ({ ...prev, ...patch }));
 	};
+	// おてつだいボーナス人数はここでは 0 に固定する。実際の人数は
+	// レシピごとのチーム（自分のボックス）から calculateBoxRecipeResult が
+	// 数えて適用する。基準側は基準ポケモンの設定に「おてつだいボーナス」が
+	// 無いため常に 0（従来どおり）。睡眠スコアは内部で常に 100
+	// （createPokedayHelpParameterWith の既定値）。
 	const helpParameter = React.useMemo(
 		() =>
 			createPokedayHelpParameterWith({
-				helpBonusCount: helpSettings.helpBonusCount,
+				helpBonusCount: 0,
 				baseParameter: {
 					event,
 					tapFrequencyAwake: helpSettings.tapFrequencyAwake,
 					tapFrequencyAsleep: helpSettings.tapFrequencyAsleep,
 					isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
 					isEnergyAlwaysFull: helpSettings.isEnergyAlwaysFull,
-					sleepScore: helpSettings.sleepScore,
 				},
 			}),
 		[event, helpSettings],
@@ -630,12 +670,16 @@ export default function PokedayApp(): React.JSX.Element {
 	// ボックスの変更（編集を含む）を反映する。編集で項目の
 	// シリアライズ文字列が変わると手動チームの参照が切れるため、
 	// 先に migrateManualTeams で参照を新しい文字列に書き換える。
-	const handleBoxChange = (nextEntries: BoxEntry[]) => {
+	// BoxView の memo を効かせるため、最新の boxEntries は ref で読む
+	// 安定したコールバックにする。
+	const boxEntriesRef = React.useRef(boxEntries);
+	boxEntriesRef.current = boxEntries;
+	const handleBoxChange = React.useCallback((nextEntries: BoxEntry[]) => {
 		setManualTeams((prev) =>
-			migrateManualTeams(prev, boxEntries, nextEntries),
+			migrateManualTeams(prev, boxEntriesRef.current, nextEntries),
 		);
 		setBoxEntries(nextEntries);
-	};
+	}, []);
 
 	// 手動チーム：localStorage（キー PokedayManualTeams）から読み込み、変更時に保存する。
 	const [manualTeams, setManualTeams] = React.useState<ManualTeams>(() =>
@@ -652,15 +696,14 @@ export default function PokedayApp(): React.JSX.Element {
 	React.useEffect(() => {
 		saveIngredientEnabled(ingredientEnabled);
 	}, [ingredientEnabled]);
-	const handleIngredientToggle = (
-		recipeName: string,
-		ingredientName: IngredientName,
-		enabled: boolean,
-	) => {
-		setIngredientEnabledState((prev) =>
-			setIngredientEnabled(prev, recipeName, ingredientName, enabled),
-		);
-	};
+	const handleIngredientToggle = React.useCallback(
+		(recipeName: string, ingredientName: IngredientName, enabled: boolean) => {
+			setIngredientEnabledState((prev) =>
+				setIngredientEnabled(prev, recipeName, ingredientName, enabled),
+			);
+		},
+		[],
+	);
 
 	// ボックスから消えたポケモンを手動チームから落とす。
 	// チェックOFFだけでは落とさない（再チェックで復活する）。
@@ -677,15 +720,41 @@ export default function PokedayApp(): React.JSX.Element {
 	// チェック済みボックスの1日あたり食材供給量（全レシピで一度だけ計算する）。
 	// ボックス一覧の「1日供給」表示にも使うため、チェックOFFの分も含めて
 	// ボックス全体で計算する。チーム選択に使うのはチェック済みだけ。
+	// 100匹規模で1匹の編集のたびに全員分を再計算しないよう、
+	// 項目ごとに（id＋シリアライズ文字列）でキャッシュし、変わった
+	// 項目だけを計算し直す。おてつだい条件が変わったら全て破棄する。
+	const detailCacheRef = React.useRef<{
+		parameter: typeof helpParameter | null;
+		cache: Map<string, ReturnType<typeof getDailyIngredientDetailMap>>;
+	}>({ parameter: null, cache: new Map() });
 	const boxDetailMaps: BoxDetailMaps = React.useMemo(() => {
+		const state = detailCacheRef.current;
+		if (state.parameter !== helpParameter) {
+			state.parameter = helpParameter;
+			state.cache = new Map();
+		}
+		const cache = state.cache;
 		const maps: BoxDetailMaps = new Map();
+		const currentKeys = new Set<string>();
 		for (const entry of boxEntries) {
-			maps.set(
-				entry.item.id,
-				getDailyIngredientDetailMap(entry.item, {
+			const key = `${entry.item.id}:${entry.item.serialize()}`;
+			currentKeys.add(key);
+			let detail = cache.get(key);
+			if (detail === undefined) {
+				detail = getDailyIngredientDetailMap(entry.item, {
 					parameter: helpParameter,
-				}),
-			);
+				});
+				cache.set(key, detail);
+			}
+			maps.set(entry.item.id, detail);
+		}
+		// 編集・削除で残った古いキーは、たまったら掃除する。
+		if (cache.size > currentKeys.size + 32) {
+			for (const key of [...cache.keys()]) {
+				if (!currentKeys.has(key)) {
+					cache.delete(key);
+				}
+			}
 		}
 		return maps;
 	}, [boxEntries, helpParameter]);
@@ -771,6 +840,7 @@ export default function PokedayApp(): React.JSX.Element {
 					energyPerDay,
 					boxTotalDays: boxResult.totalDays,
 					boxEnergyPerDay: boxResult.energyPerDay,
+					boxHelpBonusCount: boxResult.helpBonusCount,
 					boxDiffPercent,
 					boxTeam: boxResult.team.map((item, index) => ({
 						name: pokemonLabel(item.iv.pokemonName),
@@ -826,41 +896,47 @@ export default function PokedayApp(): React.JSX.Element {
 
 	// ポケモン1匹の、そのレシピの食材に対する1日供給量の合計。
 	// OFF の食材への供給は数えない。
-	const recipeSupplyPerDay = (item: PokemonBoxItem, recipe: PokedayRecipe): number => {
-		let total = 0;
-		for (const ingredient of filterEnabledIngredients(
-			recipe,
-			ingredientEnabled[recipe.name],
-		)) {
-			total += boxDetailMaps.get(item.id)?.[ingredient.name]?.total ?? 0;
-		}
-		return total;
-	};
+	const recipeSupplyPerDay = React.useCallback(
+		(item: PokemonBoxItem, recipe: PokedayRecipe): number => {
+			let total = 0;
+			for (const ingredient of filterEnabledIngredients(
+				recipe,
+				ingredientEnabled[recipe.name],
+			)) {
+				total += boxDetailMaps.get(item.id)?.[ingredient.name]?.total ?? 0;
+			}
+			return total;
+		},
+		[boxDetailMaps, ingredientEnabled],
+	);
 
 	// ピッカーの枠を変更する。現在表示中のチームを土台に、その枠だけを
 	// 置き換えて保存する。ここで初めてそのレシピが手動になる。
 	// 全枠「なし」にした場合は手動のキーを消し、自動に戻す。
-	const handleTeamSlotChange = (
-		recipeName: string,
-		slotIndex: number,
-		value: string,
-		currentSlots: (string | null)[],
-	) => {
-		setManualTeams((prev) => {
-			const nextSlots = [...currentSlots];
-			nextSlots[slotIndex] = value === "" ? null : value;
-			const next = { ...prev };
-			if (nextSlots.every((slot) => slot === null)) {
-				delete next[recipeName];
-			} else {
-				next[recipeName] = nextSlots;
-			}
-			return next;
-		});
-	};
+	const handleTeamSlotChange = React.useCallback(
+		(
+			recipeName: string,
+			slotIndex: number,
+			value: string,
+			currentSlots: (string | null)[],
+		) => {
+			setManualTeams((prev) => {
+				const nextSlots = [...currentSlots];
+				nextSlots[slotIndex] = value === "" ? null : value;
+				const next = { ...prev };
+				if (nextSlots.every((slot) => slot === null)) {
+					delete next[recipeName];
+				} else {
+					next[recipeName] = nextSlots;
+				}
+				return next;
+			});
+		},
+		[],
+	);
 
 	// 手動チームを消し、自動選択に戻す。
-	const handleResetTeam = (recipeName: string) => {
+	const handleResetTeam = React.useCallback((recipeName: string) => {
 		setManualTeams((prev) => {
 			if (!(recipeName in prev)) {
 				return prev;
@@ -869,7 +945,7 @@ export default function PokedayApp(): React.JSX.Element {
 			delete next[recipeName];
 			return next;
 		});
-	};
+	}, []);
 
 	return (
 		<>
@@ -911,12 +987,6 @@ export default function PokedayApp(): React.JSX.Element {
 						min={1}
 						max={65}
 						onChange={(v) => setRecipeLevel(v)}
-					/>
-					<NumericTextField
-						label="レシピボーナス (%)"
-						value={recipeBonus}
-						min={0}
-						onChange={(v) => setRecipeBonus(v)}
 					/>
 					<NumericTextField
 						label="フィールドボーナス (%)"
@@ -965,6 +1035,8 @@ export default function PokedayApp(): React.JSX.Element {
 				</Typography>
 				<Typography variant="body2" color="text.secondary" gutterBottom>
 					1日の食材獲得量に効きます。基準と自分のボックスの両方に同じ条件を使います。
+					おてつだいボーナスは編成ごとに、チームメンバーのサブスキルから自動で数えます（基準側は常に0）。
+					睡眠スコアは100で固定です。
 				</Typography>
 				<Box
 					sx={{
@@ -1023,7 +1095,7 @@ export default function PokedayApp(): React.JSX.Element {
 								}
 							/>
 						}
-						label="よいキャンプチケット"
+						label="良いキャンプチケット"
 					/>
 					<FormControlLabel
 						control={
@@ -1038,32 +1110,6 @@ export default function PokedayApp(): React.JSX.Element {
 						}
 						label="元気は常時満タン"
 					/>
-					<NumericTextField
-						label="睡眠スコア"
-						value={helpSettings.sleepScore}
-						min={0}
-						max={100}
-						disabled={helpSettings.isEnergyAlwaysFull}
-						onChange={(v) => updateHelpSettings({ sleepScore: v })}
-					/>
-					<FormControl size="small" sx={{ minWidth: 160 }}>
-						<InputLabel>おてつだいボーナス</InputLabel>
-						<Select
-							label="おてつだいボーナス"
-							value={helpSettings.helpBonusCount}
-							onChange={(e) =>
-								updateHelpSettings({
-									helpBonusCount: Number(e.target.value),
-								})
-							}
-						>
-							{[0, 1, 2, 3, 4].map((count) => (
-								<MenuItem key={count} value={count}>
-									{count === 0 ? "なし" : `${count}匹分`}
-								</MenuItem>
-							))}
-						</Select>
-					</FormControl>
 				</Box>
 				<Typography variant="subtitle2" sx={{ mt: 2 }}>
 					基準ポケモン
@@ -1183,7 +1229,7 @@ export default function PokedayApp(): React.JSX.Element {
 										onSlotChange={handleTeamSlotChange}
 										onReset={handleResetTeam}
 										ingredientEnabled={
-											ingredientEnabled[row.recipe.name] ?? {}
+											ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 										}
 										onIngredientToggle={handleIngredientToggle}
 									/>
@@ -1276,7 +1322,7 @@ export default function PokedayApp(): React.JSX.Element {
 												onSlotChange={handleTeamSlotChange}
 												onReset={handleResetTeam}
 												ingredientEnabled={
-													ingredientEnabled[row.recipe.name] ?? {}
+													ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 												}
 												onIngredientToggle={handleIngredientToggle}
 											/>
@@ -1288,8 +1334,12 @@ export default function PokedayApp(): React.JSX.Element {
 					</AccordionDetails>
 				</Accordion>
 			))}
-			{/* 食材→レシピの逆引き。レシピ定義だけから作る。 */}
-			<Accordion sx={{ mt: 2 }}>
+			{/* 食材→レシピの逆引き。レシピ定義だけから作る。
+				閉じている間は中身を描画しない（20食材分の行があるため）。 */}
+			<Accordion
+				sx={{ mt: 2 }}
+				slotProps={{ transition: { unmountOnExit: true } }}
+			>
 				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
 					<Typography variant="subtitle1">
 						食材からレシピを探す
@@ -1300,7 +1350,7 @@ export default function PokedayApp(): React.JSX.Element {
 						食材ごとに、その食材を使うレシピを Lv1
 						エナジーの高い順に並べています。個数は1食分の必要数です。
 					</Typography>
-					{getRecipesByIngredient().map(({ ingredient, recipes }) => (
+					{RECIPES_BY_INGREDIENT.map(({ ingredient, recipes }) => (
 						<Box
 							key={ingredient}
 							sx={{
@@ -1362,8 +1412,13 @@ export default function PokedayApp(): React.JSX.Element {
 				最初から持っている前提として必要数から外れる（集める手間が
 				いらない分、稼働日数が短くなる）。
 				おてつだいの前提は24時間・好物のきのみなしです。タップ頻度・
-				キャンプチケット・元気・睡眠スコア・おてつだいボーナスは
-				ステップ1の「おてつだいの条件」で変えられます。
+				良いキャンプチケット・元気はステップ1の「おてつだいの条件」で
+				変えられます。睡眠スコアは100で固定です（元気が常時満タンの
+				前提では計算に効きません）。レシピボーナスは料理ごとに
+				決まっていて、各料理の Lv1 エナジーに含まれています。
+				おてつだいボーナスは、各レシピのチームメンバー（自分の
+				ボックス）のサブスキルから自動で数えて適用します
+				（基準側は常に0です）。
 			</Typography>
 		</Container>
 		</>

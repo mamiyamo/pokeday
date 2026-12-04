@@ -6,7 +6,12 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { getRecipesByIngredient, pokedayRecipeGroups } from "./pokedayRecipes";
+import {
+	getRecipesByIngredient,
+	pokedayRecipeGroups,
+	recipeBonusForIngredientCount,
+} from "./pokedayRecipes";
+import { ingredientStrength } from "../calc/upstream";
 
 const dishesDir = fileURLToPath(
 	new URL("../../public/dishes", import.meta.url),
@@ -64,6 +69,37 @@ describe("料理画像", () => {
 			0,
 		);
 		expect(total).toBeLessThan(1024 * 1024);
+	});
+});
+
+describe("レシピボーナス", () => {
+	test("全品で Σ(食材エナジー×必要数) × (1 + ボーナス) ≒ Lv1 エナジー", () => {
+		// ゲームの定義: レシピ基本エナジー（Lv1）=
+		// 食材の総エナジー × (1 + 食材の数ボーナス)。
+		// つまり recipeBonus は baseEnergy に既に含まれている。
+		// 最終エナジー計算で再び掛けると二重計算になるため、
+		// ここでは「含まれている」こと自体を全品で担保する。
+		for (const recipe of allRecipes()) {
+			const ingredientEnergy = recipe.ingredients.reduce(
+				(sum, ing) => sum + ingredientStrength[ing.name] * ing.count,
+				0,
+			);
+			const expected = ingredientEnergy * (1 + recipe.recipeBonus / 100);
+			const relError = Math.abs(expected - recipe.baseEnergy) / recipe.baseEnergy;
+			expect(
+				relError,
+				`${recipe.name}: bonus=${recipe.recipeBonus}% expected≈${expected.toFixed(1)} base=${recipe.baseEnergy}`,
+			).toBeLessThan(0.001);
+			// 目安テーブルとも一致する（39個→25% など境界を含む）。
+			const totalCount = recipe.ingredients.reduce(
+				(sum, ing) => sum + ing.count,
+				0,
+			);
+			expect(
+				recipeBonusForIngredientCount(totalCount),
+				`${recipe.name}: ${totalCount}個`,
+			).toBe(recipe.recipeBonus);
+		}
 	});
 });
 

@@ -2,10 +2,11 @@
 // アイコン表示のテスト：上流 SVG・Serebii フォールバック・料理画像。
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
-import { PokemonIv } from "../calc/upstream";
+import { PokemonIv, Nature } from "../calc/upstream";
 import {
 	DishImage,
 	IngredientIconView,
+	NatureEffectView,
 	PokemonIconView,
 	SUBSKILL_RARITY_STYLE,
 	SubSkillBadge,
@@ -111,6 +112,40 @@ describe("DishImage", () => {
 		expect(img).not.toBeNull();
 		fireEvent.error(img as HTMLImageElement);
 		expect(container.querySelector("img")).toBeNull();
+	});
+});
+
+describe("NatureEffectView", () => {
+	test("アップ・ダウンを短縮ラベル＋▲▼で表示する", () => {
+		// いじっぱり（Adamant）は上流定義で
+		// おてつだいスピードアップ・食材確率ダウン。
+		render(<NatureEffectView nature={new Nature("Adamant")} />);
+		const view = screen.getByText("スピ▲食材▼");
+		expect(view.getAttribute("aria-label")).toContain("いじっぱり");
+		expect(view.getAttribute("aria-label")).toContain(
+			"おてつだいスピードアップ",
+		);
+		expect(view.getAttribute("aria-label")).toContain("食材確率ダウン");
+		// 食材アップの性格（ひかえめ=Modest は食材確率アップ・
+		// おてつだいスピードダウン）は「食材▲スピ▼」になる。
+		const { unmount } = render(
+			<NatureEffectView nature={new Nature("Modest")} />,
+		);
+		expect(screen.getByText("食材▲スピ▼")).toBeTruthy();
+		unmount();
+	});
+
+	test("中立性格は「—」で、正式名が aria-label に残る", () => {
+		render(<NatureEffectView nature={new Nature("Hardy")} />);
+		const view = screen.getByText("—");
+		expect(view.getAttribute("aria-label")).toContain("がんばりや");
+		expect(view.getAttribute("aria-label")).toContain("補正なし");
+	});
+
+	test("ミントで無効化すると補正なし表示になる", () => {
+		render(<NatureEffectView nature={new Nature("Adamant", true)} />);
+		const view = screen.getByText("—");
+		expect(view.getAttribute("aria-label")).toContain("ミント");
 	});
 });
 

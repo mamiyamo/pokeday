@@ -7,6 +7,7 @@ import Box from "@mui/material/Box";
 import React from "react";
 import {
 	IngredientIcon,
+	Nature,
 	PokemonIcon,
 	PokemonIv,
 	type IngredientName,
@@ -15,7 +16,7 @@ import {
 	getSubSkillBadge,
 	type SubSkillRarity,
 } from "../data/subSkillBadges";
-import { subSkillLabel } from "../data/names";
+import { natureLabel, subSkillLabel } from "../data/names";
 
 /**
  * サブスキルのレアリティ色。上流の SubSkillControl.tsx と同じ配色
@@ -36,7 +37,7 @@ export const SUBSKILL_RARITY_STYLE: Record<
  * 短縮ラベルと金・青・白の色で示し、正式名は title / aria-label に残す。
  * 未知の名前の場合は何も表示しない。
  */
-export function SubSkillBadge({
+export const SubSkillBadge = React.memo(function SubSkillBadge({
 	name,
 }: {
 	name: string;
@@ -70,7 +71,63 @@ export function SubSkillBadge({
 			{badge.short}
 		</Box>
 	);
-}
+});
+
+/**
+ * 性格の効果の短縮表記。アップは短縮ラベル＋▲、ダウンは短縮ラベル＋▼で示す
+ * （例：食材▲スピ▼）。短縮ラベルはゲーム・コミュニティの通称：
+ * 元気（げんき回復量）/ EXP / スピ（おてつだいスピード）/
+ * 食材（食材確率）/ スキル（スキル確率）。
+ * アップ・ダウンの判定は上流 Nature の upEffect / downEffect を使う
+ * （ミントで無効化されている場合は上流側で "No effect" になる）。
+ * 補正なし（中立・ミント）は「—」。正式名と効果の説明は title / aria-label。
+ */
+const NATURE_EFFECT_LABELS: Record<
+	string,
+	{ short: string; full: string }
+> = {
+	"Energy recovery": { short: "元気", full: "げんき回復量" },
+	"EXP gains": { short: "EXP", full: "EXP" },
+	"Speed of help": { short: "スピ", full: "おてつだいスピード" },
+	"Ingredient finding": { short: "食材", full: "食材確率" },
+	"Main skill chance": { short: "スキル", full: "スキル確率" },
+};
+
+export const NatureEffectView = React.memo(function NatureEffectView({
+	nature,
+}: {
+	nature: Nature;
+}): React.JSX.Element {
+	const up = NATURE_EFFECT_LABELS[nature.upEffect];
+	const down = NATURE_EFFECT_LABELS[nature.downEffect];
+	const name = natureLabel(nature.name);
+	const parts: string[] = [];
+	if (up !== undefined) {
+		parts.push(`${up.full}アップ`);
+	}
+	if (down !== undefined) {
+		parts.push(`${down.full}ダウン`);
+	}
+	// ミント使用時は upEffect / downEffect が両方 "No effect" になる
+	// （上流の hasEffect がミントで false を返す）ため、parts は空になる。
+	const title =
+		parts.length > 0
+			? `${name}（${parts.join("・")}）`
+			: `${name}（補正なし${nature.mint ? "・ミント" : ""}）`;
+	return (
+		<Box
+			component="span"
+			role="img"
+			aria-label={title}
+			title={title}
+			sx={{ whiteSpace: "nowrap", fontSize: "0.85rem" }}
+		>
+			{up !== undefined ? `${up.short}▲` : ""}
+			{down !== undefined ? `${down.short}▼` : ""}
+			{up === undefined && down === undefined ? "—" : ""}
+		</Box>
+	);
+});
 
 /** 料理画像の URL。Vite は public/ をそのまま dist に写す。 */
 export function dishImageUrl(image: string): string {
@@ -96,7 +153,7 @@ export function serebiiIconUrl(dex: number): string {
  * 上流にデータがない3匹だけ Serebii の画像を使い、読み込めなければ
  * 上流の灰色プレースホルダーにフォールバックする。
  */
-export function PokemonIconView({
+export const PokemonIconView = React.memo(function PokemonIconView({
 	idForm,
 	size = 40,
 	label,
@@ -126,10 +183,10 @@ export function PokemonIconView({
 		);
 	}
 	return <PokemonIcon idForm={idForm} shiny={false} size={size} />;
-}
+});
 
 /** 食材アイコン。上流の SVG を指定サイズで表示する。 */
-export function IngredientIconView({
+export const IngredientIconView = React.memo(function IngredientIconView({
 	name,
 	size = 24,
 	label,
@@ -153,7 +210,7 @@ export function IngredientIconView({
 			<IngredientIcon name={name} />
 		</Box>
 	);
-}
+});
 
 /** 料理画像。読み込めなければ何も表示しない（壊れた画像を出さない）。 */
 export function DishImage({

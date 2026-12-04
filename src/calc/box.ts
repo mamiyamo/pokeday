@@ -18,6 +18,7 @@ import {
 import {
 	calculateMinimumWorkDaysDetail,
 	getDailyIngredientDetailMap,
+	getDailyIngredientDetailMapWithStrengthParameter,
 	getRecipeFinalEnergy,
 	type PokedayIngredientDailyDetail,
 } from "./Pokeday";
@@ -586,7 +587,46 @@ export type BoxRecipeResult = {
 	energyPerDay: number | null;
 	/** チームごとの稼働日数（team と同じ並び）。 */
 	workDaysByPokemon: number[];
+	/**
+	 * このチームに適用したおてつだいボーナスの人数（0-4）。
+	 * チームメンバーのうち、現在のレベルで解放済みのサブスキルに
+	 * 「おてつだいボーナス」を持つ匹数を数えたもの（上流の Team 実装
+	 * MemberProfile.buildMemberProfiles と同じ数え方）。
+	 */
+	helpBonusCount: number;
 };
+
+/**
+ * チームのおてつだいボーナス人数を数える（上限4）。
+ * 上流の Team 機能と同じく、メンバー全員（自分を含む）の
+ * 解放済みサブスキルに「おてつだいボーナス」がある匹数を数え、
+ * その人数をチーム全員の計算に使う。
+ */
+export function countTeamHelpingBonus(team: PokemonBoxItem[]): number {
+	const count = team.filter(
+		(item) => item.iv.hasHelpingBonusInActiveSubSkills,
+	).length;
+	return Math.min(count, 4);
+}
+
+/**
+ * 食材スロット順の食材名（Lv30で2枠目、Lv60で3枠目が解放される順）。
+ * 食材タイプ「AAC」なら [A食材, A食材, C食材] を返す。
+ * 上流の PokemonIv.ingredient1/2/3 がスロット解決（幻のポケモンの
+ * mythIng 含む）を担う。3枠目を持たないポケモンは2枠まで。
+ * 'unknown' 系（未設定の幻の食材）は表示対象外として落とす。
+ */
+export function getIngredientSlotNames(iv: PokemonIv): IngredientName[] {
+	const names: IngredientName[] = [iv.ingredient1.name, iv.ingredient2.name];
+	if (iv.pokemon.ing3 !== undefined || iv.isMythical) {
+		try {
+			names.push(iv.ingredient3.name);
+		} catch {
+			// 3枠目を持たないポケモンは2枠のまま。
+		}
+	}
+	return names.filter((name) => !name.startsWith("unknown"));
+}
 
 /**
  * レシピに使うチームを、チェック済みのボックスから自動で選ぶ。
@@ -638,7 +678,13 @@ export function calculateBoxRecipeResult(args: {
 	const explicitTeam = args.team;
 	const teamItems = explicitTeam ?? items;
 	if (explicitTeam === undefined && teamItems.length === 0) {
-		return { team: [], totalDays: null, energyPerDay: null, workDaysByPokemon: [] };
+		return {
+			team: [],
+			totalDays: null,
+			energyPerDay: null,
+			workDaysByPokemon: [],
+			helpBonusCount: 0,
+		};
 	}
 	const detailMaps: BoxDetailMaps =
 		args.detailMaps ??
@@ -651,19 +697,50 @@ export function calculateBoxRecipeResult(args: {
 	const team =
 		explicitTeam ?? selectRecipeTeam(items, recipe, detailMaps);
 	if (team.length === 0) {
-		return { team: [], totalDays: null, energyPerDay: null, workDaysByPokemon: [] };
+		return {
+			team: [],
+			totalDays: null,
+			energyPerDay: null,
+			workDaysByPokemon: [],
+			helpBonusCount: 0,
+		};
+	}
+	// おてつだいボーナスは編成ごとに数える（ステップ1の全体設定ではない）。
+	// チームの自動選択はボーナスなしの供給量で行い、チームが決まってから
+	// メンバー全員に人数分のボーナスを適用して供給量を取り直す。
+	const helpBonusCount = countTeamHelpingBonus(team);
+	let effectiveDetailMaps = detailMaps;
+	if (helpBonusCount > 0) {
+		effectiveDetailMaps = new Map(detailMaps);
+		for (const item of team) {
+			effectiveDetailMaps.set(
+				item.id,
+				getDailyIngredientDetailMapWithStrengthParameter(
+					item,
+					helpParameter,
+					helpBonusCount,
+				),
+			);
+		}
 	}
 	const requirements = recipe.ingredients.map(
 		(ingredient) => ingredient.count * mealCount,
 	);
 	const ratesByPokemon = team.map((item) =>
 		recipe.ingredients.map(
-			(ingredient) => detailMaps.get(item.id)?.[ingredient.name]?.total ?? 0,
+			(ingredient) =>
+				effectiveDetailMaps.get(item.id)?.[ingredient.name]?.total ?? 0,
 		),
 	);
 	const result = calculateMinimumWorkDaysDetail(requirements, ratesByPokemon);
 	if (result === null || result.totalDays <= 0) {
-		return { team, totalDays: null, energyPerDay: null, workDaysByPokemon: [] };
+		return {
+			team,
+			totalDays: null,
+			energyPerDay: null,
+			workDaysByPokemon: [],
+			helpBonusCount,
+		};
 	}
 	const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
 	return {
@@ -671,6 +748,7 @@ export function calculateBoxRecipeResult(args: {
 		totalDays: result.totalDays,
 		energyPerDay: (finalEnergy * mealCount) / result.totalDays,
 		workDaysByPokemon: result.workDaysByPokemon,
+		helpBonusCount,
 	};
 }
 
