@@ -27,6 +27,17 @@ export const pokemonNameJa: StringMap = asStringMap(
 	(pokemonNamesJa as { pokemons?: unknown }).pokemons,
 );
 
+// ポケモン名（英語キー）の全一覧。手入力フォームの選択肢に使う。
+export const pokemonNameList: string[] = Object.keys(pokemonNameJa);
+
+export const natureNameJa: StringMap = asStringMap(
+	(ingredientDataJa as { natures?: unknown }).natures,
+);
+
+export const subSkillNameJa: StringMap = asStringMap(
+	(ingredientDataJa as { subskill?: unknown }).subskill,
+);
+
 export const eventNameJa: StringMap = asStringMap(
 	(eventNamesJa as { events?: unknown }).events,
 );
@@ -44,4 +55,12 @@ export function eventLabel(name: string): string {
 		return "なし";
 	}
 	return eventNameJa[name] ?? name;
+}
+
+export function natureLabel(name: string): string {
+	return natureNameJa[name] ?? name;
+}
+
+export function subSkillLabel(name: string): string {
+	return subSkillNameJa[name] ?? name;
 }
