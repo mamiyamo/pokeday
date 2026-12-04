@@ -174,10 +174,10 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 			serializeBoxEntries(entries),
 		);
 		render(<PokedayApp />);
-		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルが17品分出る。
+		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルが20品分出る。
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
 		expect(screen.queryByText("合計稼働日数（自分）")).toBeNull();
-		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(17);
+		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(20);
 		// みつあつめチョコワッフルのカードに、表と同じ自分の稼働効率が出る。
 		const card = screen
 			.getByText("みつあつめチョコワッフル")

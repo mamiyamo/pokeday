@@ -93,6 +93,8 @@ export const ingredientBaselineSources: Partial<Record<IngredientName, Ingredien
     coffee: { ingredientName: 'coffee', pokemonName: 'Vikavolt', ingredientType: 'AAA' },
     pumpkin: { ingredientName: 'pumpkin', pokemonName: 'Gourgeist (Small)', ingredientType: 'AAA' },
     avocado: { ingredientName: 'avocado', pokemonName: 'Flygon', ingredientType: 'AAA' },
+    // ひとくちナッツ：エルフーン（最終進化、モンメン系）。ing1 がナッツ。
+    nuts: { ingredientName: 'nuts', pokemonName: 'Whimsicott', ingredientType: 'AAA' },
 };
 
 function buildIngredientBaselineSubSkills(
