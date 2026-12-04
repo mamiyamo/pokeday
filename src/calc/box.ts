@@ -410,3 +410,118 @@ export function calculateBoxRecipeResult(args: {
 		workDaysByPokemon: result.workDaysByPokemon,
 	};
 }
+
+/**
+ * ボックスの並べ替え（上流の BoxSortConfig と同じ考え方：
+ * 並べ替えキー＋昇順/降順を保存する。ただし上流の sortPokemonItems は
+ * 強さ計算＋i18n に依存するため、Pokeday では名前・レベル等の
+ * 軽いキーだけで自前実装する。強さ順は計算コストが高いため対象外）。
+ */
+export type BoxSortKey = "name" | "level" | "skillLevel" | "ingredient" | "pokedex";
+
+export type BoxSortConfig = {
+	sort: BoxSortKey;
+	descending: boolean;
+};
+
+export const BOX_SORT_STORAGE_KEY = "PokedayBoxSort";
+
+export const DEFAULT_BOX_SORT: BoxSortConfig = {
+	sort: "level",
+	descending: true,
+};
+
+export const BOX_SORT_LABELS: Record<BoxSortKey, string> = {
+	name: "名前",
+	level: "レベル",
+	skillLevel: "スキルLv",
+	ingredient: "食材タイプ",
+	pokedex: "図鑑番号",
+};
+
+export function loadBoxSort(): BoxSortConfig {
+	const raw = readStorage(BOX_SORT_STORAGE_KEY);
+	if (raw === null || raw.trim() === "") {
+		return { ...DEFAULT_BOX_SORT };
+	}
+	try {
+		const parsed = JSON.parse(raw) as Partial<BoxSortConfig>;
+		const sort = parsed.sort;
+		if (
+			sort !== "name" &&
+			sort !== "level" &&
+			sort !== "skillLevel" &&
+			sort !== "ingredient" &&
+			sort !== "pokedex"
+		) {
+			return { ...DEFAULT_BOX_SORT };
+		}
+		return { sort, descending: parsed.descending !== false };
+	} catch {
+		return { ...DEFAULT_BOX_SORT };
+	}
+}
+
+export function saveBoxSort(config: BoxSortConfig): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			BOX_SORT_STORAGE_KEY,
+			JSON.stringify(config),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
+
+/**
+ * ボックス項目を並べ替える。元の配列は変更しない。
+ * 同値のときは図鑑番号→フォーム→追加順で安定させる。
+ * 名前は日本語名（上流の pokemons.json）で比べる。
+ */
+export function sortBoxEntries(
+	entries: BoxEntry[],
+	config: BoxSortConfig,
+	nameLabel: (pokemonName: string) => string,
+): BoxEntry[] {
+	const sorted = entries.map((entry, index) => ({ entry, index }));
+	const compare = (a: (typeof sorted)[number], b: (typeof sorted)[number]): number => {
+		const aIv = a.entry.item.iv;
+		const bIv = b.entry.item.iv;
+		let diff = 0;
+		switch (config.sort) {
+			case "name":
+				diff = nameLabel(aIv.pokemonName).localeCompare(
+					nameLabel(bIv.pokemonName),
+					"ja",
+				);
+				break;
+			case "level":
+				diff = aIv.level - bIv.level;
+				break;
+			case "skillLevel":
+				diff = aIv.skillLevel - bIv.skillLevel;
+				break;
+			case "ingredient":
+				diff = aIv.ingredient.localeCompare(bIv.ingredient);
+				break;
+			case "pokedex":
+				diff = aIv.pokemon.id - bIv.pokemon.id;
+				break;
+		}
+		if (diff === 0) {
+			diff = aIv.pokemon.id - bIv.pokemon.id;
+		}
+		if (diff === 0) {
+			diff = aIv.idForm - bIv.idForm;
+		}
+		if (diff === 0) {
+			diff = a.index - b.index;
+		}
+		return config.descending ? -diff : diff;
+	};
+	sorted.sort(compare);
+	return sorted.map(({ entry }) => entry);
+}

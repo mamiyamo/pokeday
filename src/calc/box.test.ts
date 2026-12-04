@@ -11,16 +11,20 @@ import {
 	getRecipeFinalEnergy,
 } from "./Pokeday";
 import {
+	BOX_SORT_STORAGE_KEY,
 	calculateBoxRecipeResult,
 	loadBoxEntries,
+	loadBoxSort,
 	loadManualTeams,
 	parseBoxImportText,
 	pruneManualTeams,
 	resolveManualTeam,
 	saveBoxEntries,
+	saveBoxSort,
 	saveManualTeams,
 	selectRecipeTeam,
 	serializeBoxEntries,
+	sortBoxEntries,
 	type BoxEntry,
 	type ManualTeams,
 } from "./box";
@@ -504,5 +508,61 @@ describe("manual teams", () => {
 			],
 		};
 		expect(pruneManualTeams(intact, entries)).toBe(intact);
+	});
+});
+
+describe("sortBoxEntries", () => {
+	const makeEntry = (pokemonName: string, level: number, skillLevel = 1): BoxEntry => ({
+		item: new PokemonBoxItem(
+			new PokemonIv({ pokemonName, level, skillLevel, ingredient: "AAA" }),
+		),
+		enabled: true,
+	});
+	const names = (entries: BoxEntry[]) =>
+		entries.map((e) => pokemonLabel(e.item.iv.pokemonName));
+
+	test("レベル降順が既定で、元の配列は変更しない", () => {
+		const entries = [
+			makeEntry("Bulbasaur", 30),
+			makeEntry("Ivysaur", 60),
+			makeEntry("Venusaur", 50),
+		];
+		const sorted = sortBoxEntries(entries, { sort: "level", descending: true }, pokemonLabel);
+		expect(names(sorted)).toEqual(["フシギソウ", "フシギバナ", "フシギダネ"]);
+		expect(names(entries)).toEqual(["フシギダネ", "フシギソウ", "フシギバナ"]);
+	});
+
+	test("名前順とスキルLv順で並べ替えられる", () => {
+		const entries = [
+			makeEntry("Venusaur", 60, 1),
+			makeEntry("Bulbasaur", 60, 8),
+			makeEntry("Ivysaur", 60, 3),
+		];
+		expect(
+			names(sortBoxEntries(entries, { sort: "name", descending: false }, pokemonLabel)),
+		).toEqual(["フシギソウ", "フシギダネ", "フシギバナ"]);
+		expect(
+			names(sortBoxEntries(entries, { sort: "skillLevel", descending: true }, pokemonLabel)),
+		).toEqual(["フシギダネ", "フシギソウ", "フシギバナ"]);
+	});
+
+	test("並べ替え設定を保存して読み込める", () => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+		saveBoxSort({ sort: "name", descending: false });
+		expect(loadBoxSort()).toEqual({ sort: "name", descending: false });
+		localStorage.removeItem(BOX_SORT_STORAGE_KEY);
+		expect(loadBoxSort()).toEqual({ sort: "level", descending: true });
 	});
 });

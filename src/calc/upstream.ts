@@ -29,7 +29,7 @@ export {
 	default as SubSkillList,
 	type SubSkillListProps,
 } from "../../upstream/src/util/SubSkillList";
-export { AlwaysTap } from "../../upstream/src/util/Energy";
+export { AlwaysTap, NoTap } from "../../upstream/src/util/Energy";
 export { getIngredientDrawIngredients } from "../../upstream/src/util/MainSkill";
 export { getEventBonus } from "../../upstream/src/data/events";
 export {

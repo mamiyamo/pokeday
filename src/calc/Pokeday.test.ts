@@ -267,4 +267,56 @@ describe('Pokeday', () => {
             }
         }
     });
+
+    test('help settings change daily supply (tap frequency / ticket / sleep)', () => {
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Venusaur',
+            level: 60,
+            ingredient: 'AAA',
+        }));
+        const honey = (map: ReturnType<typeof getDailyIngredientDetailMap>) =>
+            map.honey?.total ?? 0;
+
+        // 既定（常時タップ）では一番多くもらえる。
+        const always = honey(getDailyIngredientDetailMap(boxItem));
+        // タップ頻度を落とすと回収しきれず減る。
+        const hourly = honey(getDailyIngredientDetailMap(boxItem, {
+            parameter: createPokedayHelpParameterWith({
+                helpBonusCount: 0,
+                baseParameter: { tapFrequencyAwake: 60, tapFrequencyAsleep: 60 },
+            }),
+        }));
+        expect(hourly).toBeGreaterThan(0);
+        expect(hourly).toBeLessThan(always);
+
+        // タップ頻度を落とした状態では、キャンチケ（持ち越し上限×1.2）が効く。
+        const hourlyTicket = honey(getDailyIngredientDetailMap(boxItem, {
+            parameter: createPokedayHelpParameterWith({
+                helpBonusCount: 0,
+                baseParameter: {
+                    tapFrequencyAwake: 60,
+                    tapFrequencyAsleep: 60,
+                    isGoodCampTicketSet: true,
+                },
+            }),
+        }));
+        expect(hourlyTicket).toBeGreaterThan(hourly);
+
+        // 元気が常時満タンでないときは、睡眠スコアが効く。
+        const sleep100 = honey(getDailyIngredientDetailMap(boxItem, {
+            parameter: createPokedayHelpParameterWith({
+                helpBonusCount: 0,
+                baseParameter: { isEnergyAlwaysFull: false, sleepScore: 100 },
+            }),
+        }));
+        const sleep50 = honey(getDailyIngredientDetailMap(boxItem, {
+            parameter: createPokedayHelpParameterWith({
+                helpBonusCount: 0,
+                baseParameter: { isEnergyAlwaysFull: false, sleepScore: 50 },
+            }),
+        }));
+        expect(sleep100).toBeGreaterThan(0);
+        expect(sleep50).toBeGreaterThan(0);
+        expect(sleep50).toBeLessThan(sleep100);
+    });
 });
