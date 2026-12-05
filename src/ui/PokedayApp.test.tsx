@@ -425,6 +425,67 @@ describe("PokedayApp", () => {
 		).toBe("{}");
 	});
 
+	test("おてつだいサポートSをセットしたスキルLv8のミュウをチームに入れても落ちない", async () => {
+		// ミュウのスキルレベルは最大8だが、おてつだいサポートSの
+		// 最大は7。チームボーナス計算がレベルを丸めずに上流へ
+		// 渡して例外になり、画面がホワイトアウトした不具合の回帰。
+		const mew = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Mew",
+				level: 60,
+				skillLevel: 8,
+				ingredient: "AAA",
+				versatileSkill: "Extra Helpful S" as never,
+			}),
+		);
+		const others = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(pokemonName) =>
+				new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName,
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+		);
+		const entries = [mew, ...others].map((item) => ({
+			item,
+			enabled: true,
+		}));
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(entries),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				"みつあつめチョコワッフル": [
+					mew.serialize(),
+					others[0]!.serialize(),
+					others[1]!.serialize(),
+					others[2]!.serialize(),
+					null,
+				],
+			}),
+		);
+		render(<PokedayApp />);
+		expect(await screen.findByText("みつあつめチョコワッフル")).toBeTruthy();
+		const teamLabels = await screen.findAllByText(/自分のチーム：/);
+		expect(teamLabels.length).toBeGreaterThan(0);
+		const teamBlock = teamLabels
+			.map((label) => label.parentElement as HTMLElement)
+			.find(
+				(block) =>
+					within(block).queryByText(/ミュウ/) !== null &&
+					within(block).queryByText(/フシギバナ/) !== null,
+			);
+		expect(teamBlock).toBeDefined();
+		expect(teamBlock!.textContent).toContain("ミュウ Lv60");
+		// チームボーナス（スキル：+○○個）の行も出る。
+		expect(teamBlock!.textContent).toContain("スキル：");
+	});
+
 	test("基準ポケモンの内訳は最初は閉じていて、開くと個数/日が出る", async () => {
 		const entries = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
 			(pokemonName) => ({

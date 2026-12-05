@@ -1650,9 +1650,17 @@ export function calculateTeamSkillBonus(args: {
 				continue;
 			}
 			if (resolveMainSkillName(holder) === "Extra Helpful S") {
+				// スキルレベルは解決したスキルの最大レベルで丸める
+				// （上流 PokemonStrength の扱いと同じ。ミュウの
+				// スキルレベルは最大8だが、おてつだいサポートSの
+				// 最大は7で、そのまま getSkillValue に渡すと
+				// 上流が例外を投げる。鍋・チャンス・元気と同じ方針）。
 				const grantsPerActivation = getSkillValue(
 					"Extra Helpful S",
-					holder.iv.skillLevel,
+					Math.min(
+						holder.iv.skillLevel,
+						getMaxSkillLevel("Extra Helpful S"),
+					),
 				);
 				const totalGrants = stats.skillCount * grantsPerActivation;
 				ingredientNames.forEach((_, j) => {
@@ -1675,7 +1683,10 @@ export function calculateTeamSkillBonus(args: {
 				);
 				const grantsPerActivation = getSkillValue(
 					"Helper Boost",
-					holder.iv.skillLevel,
+					Math.min(
+						holder.iv.skillLevel,
+						getMaxSkillLevel("Helper Boost"),
+					),
 					species,
 				);
 				const totalGrants = stats.skillCount * grantsPerActivation;

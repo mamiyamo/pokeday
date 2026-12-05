@@ -941,6 +941,65 @@ describe("オールマイティー・ほっぺすりすり・コピーのレベ�
 		expect(bonusOf(result, "honey")).toBeCloseTo(expected, 6);
 	});
 
+	test("オールマイティー：おてつだいサポートSをスキルLv8でセットしても落ちず、Lv7として計算する", () => {
+		// ミュウのスキルレベルは最大8だが、おてつだいサポートSの
+		// 最大は7。丸めずに getSkillValue へ渡すと上流が例外を
+		// 投げ、画面がホワイトアウトした（2026-12-05 の不具合）。
+		const team = [
+			makeSkillItem("Mew", 8, "Extra Helpful S"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const detailMaps = new Map(
+			team.map((item) => [
+				item.id,
+				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+			]),
+		);
+		const perHelpYield = (item: PokemonBoxItem) => {
+			const stats = getMemberSkillStats(item, helpParameter, 0);
+			return stats.helpCount > 0
+				? (detailMaps.get(item.id)?.honey?.base ?? 0) / stats.helpCount
+				: 0;
+		};
+		const meanYield =
+			team.reduce((sum, item) => sum + perHelpYield(item), 0) / team.length;
+		const mewStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		// 付与数はスキルLv7（サポートSの最大）で評価する。
+		const expected =
+			mewStats.skillCount * getSkillValue("Extra Helpful S", 7) * meanYield;
+		expect(expected).toBeGreaterThan(0);
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expected, 6);
+		// Lv7のミュウとボーナスが一致することも確認する。
+		const teamLv7 = [
+			makeSkillItem("Mew", 7, "Extra Helpful S"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const resultLv7 = calculateBoxRecipeResult({
+			items: teamLv7,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: teamLv7,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(
+			bonusOf(resultLv7, "honey"),
+			10,
+		);
+	});
+
 	test("オールマイティー：セットスキルはシリアライズを往復し、フィールドなし文字列も読める", () => {
 		const mew = makeSkillItem("Mew", 1, "Berry Burst");
 		const restored = parseBoxImportText(JSON.stringify([mew.serialize()]));
