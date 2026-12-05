@@ -360,6 +360,47 @@ describe("BoxView の編集", () => {
 		expect(saved[0]?.item.iv.skillLevel).toBe(5);
 		expect(saved[0]?.item.iv.level).toBe(60);
 	});
+
+	const mewEntry: BoxEntry = {
+		item: new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Mew",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				nature: new Nature("Hardy"),
+				subSkills: new SubSkillList({}),
+			}),
+		),
+		enabled: true,
+	};
+
+	test("ミュウの編集ではセットスキルを選べて保存される", () => {
+		const onChange = vi.fn();
+		render(<BoxView entries={[mewEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form = screen.getByTestId("box-edit-form");
+		// Select の並びは ポケモン・セットスキル・食材タイプ・性格・
+		// サブスキル…。セットスキルはミュウのときだけ出る。
+		const comboboxes = within(form).getAllByRole("combobox");
+		fireEvent.mouseDown(comboboxes[1]!); // セットスキル
+		fireEvent.click(screen.getByRole("option", { name: "食材ゲットS" }));
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(saved[0]?.item.iv.pokemonName).toBe("Mew");
+		expect(saved[0]?.item.iv.versatileSkill).toBe("Ingredient Magnet S");
+	});
+
+	test("ミュウ以外ではセットスキルの選択欄は出ない", () => {
+		const onChange = vi.fn();
+		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form = screen.getByTestId("box-edit-form");
+		expect(
+			within(form).queryByText("セットスキル（オールマイティー）"),
+		).toBeNull();
+	});
 });
 
 describe("BoxView の1日供給・お気に入り・ミント", () => {

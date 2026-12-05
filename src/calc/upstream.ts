@@ -31,7 +31,12 @@ export {
 } from "../../upstream/src/util/SubSkillList";
 export { AlwaysTap, NoTap } from "../../upstream/src/util/Energy";
 export { ingredientStrength } from "../../upstream/src/util/PokemonRp";
-export { getIngredientDrawIngredients, getSkillValue } from "../../upstream/src/util/MainSkill";
+export {
+	getIngredientDrawIngredients,
+	getSkillValue,
+	VersatileCandidates,
+	type MainSkillName,
+} from "../../upstream/src/util/MainSkill";
 export { getEventBonus } from "../../upstream/src/data/events";
 export {
 	IngredientNames,
