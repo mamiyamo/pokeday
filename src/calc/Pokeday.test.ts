@@ -3,9 +3,11 @@ import { PokemonBoxItem, PokemonIv, createStrengthParameter } from './upstream';
 import {
     calculateMinimumWorkDays,
     calculateMinimumWorkDaysDetail,
+    calculateTeamWorkHours,
     createPokedayHelpParameter,
     createPokedayHelpParameterWith,
     filterEnabledIngredients,
+    getAwakeAsleepWindow,
     getDailyIngredientDetailMap,
     getIngredientBaselineDetailMap,
     getIngredientBaselineDetailMaps,
@@ -411,5 +413,118 @@ describe('Pokeday', () => {
         expect(allOn).not.toBeNull();
         expect(honeyOff).not.toBeNull();
         expect(honeyOff as number).toBeLessThan(allOn as number);
+    });
+});
+
+describe('時間モデル（起きている時間→寝ている時間）', () => {
+    test('getAwakeAsleepWindow は睡眠スコア100で 15.5時間 / 8.5時間', () => {
+        // 上流 Energy：睡眠時間（分）= スコア × 510 / 100 = 510分 = 8.5時間。
+        expect(getAwakeAsleepWindow({ sleepScore: 100 })).toEqual({
+            awakeHours: 15.5,
+            asleepHours: 8.5,
+        });
+        expect(getAwakeAsleepWindow({ sleepScore: 0 })).toEqual({
+            awakeHours: 24,
+            asleepHours: 0,
+        });
+    });
+
+    test('起きている時間で足りる分は、起きている時間だけで数える', () => {
+        // 起きている時間帯：155個（10個/時）、寝ている時間帯：42.5個（5個/時）。
+        const result = calculateTeamWorkHours(
+            [100],
+            [[155]],
+            [[42.5]],
+            15.5,
+            8.5,
+        );
+        expect(result).not.toBeNull();
+        // 100個 ÷ 10個/時 = 10時間（就寝前に集め終わる）。
+        expect(result?.hoursByPokemon[0]).toBeCloseTo(10, 9);
+        expect(result?.totalDays).toBeCloseTo(10 / 24, 9);
+        expect(result?.shortfallByIngredient).toEqual([0]);
+    });
+
+    test('足りなければ寝ている時間も使う（寝ている間の速さが効く）', () => {
+        // 180個：起きている時間帯で155個、残り25個は寝ている時間帯。
+        const slow = calculateTeamWorkHours(
+            [180],
+            [[155]],
+            [[42.5]], // 5個/時 → 25個に5時間
+            15.5,
+            8.5,
+        );
+        expect(slow?.hoursByPokemon[0]).toBeCloseTo(20.5, 9);
+        expect(slow?.totalDays).toBeCloseTo(20.5 / 24, 9);
+        // 寝ている時間帯が速ければ（10個/時）、その分だけ短くなる。
+        const fast = calculateTeamWorkHours(
+            [180],
+            [[155]],
+            [[85]],
+            15.5,
+            8.5,
+        );
+        expect(fast?.hoursByPokemon[0]).toBeCloseTo(18, 9);
+        expect(fast?.totalDays).toBeCloseTo(18 / 24, 9);
+    });
+
+    test('24時間を超える分は上限＋不足になる', () => {
+        // 200個：24時間フルでも 155 + 42.5 = 197.5個しか集まらない。
+        const result = calculateTeamWorkHours(
+            [200],
+            [[155]],
+            [[42.5]],
+            15.5,
+            8.5,
+        );
+        expect(result?.hoursByPokemon[0]).toBe(24);
+        expect(result?.totalDays).toBeNull();
+        expect(result?.shortfallByIngredient[0]).toBeCloseTo(2.5, 9);
+        expect(result?.memberShortfallByIngredient[0]?.[0]).toBeCloseTo(2.5, 9);
+    });
+
+    test('LP の割り当てが偏っても、余裕のあるメンバーが肩代わりする', () => {
+        // A（300個/日・寝ている時間帯は0）だけでは 350個に 24時間で
+        // 届かないが、B（100個/日）が肩代わりすれば集め切れる。
+        const result = calculateTeamWorkHours(
+            [350],
+            [[300], [100]],
+            [[0], [0]],
+            15.5,
+            8.5,
+        );
+        expect(result?.shortfallByIngredient).toEqual([0]);
+        expect(result?.hoursByPokemon[0]).toBe(24);
+        // B は不足分50個を起きている時間帯のレート（100/15.5 個/時）で集める。
+        expect(result?.hoursByPokemon[1]).toBeCloseTo(7.75, 9);
+        expect(result?.totalDays).toBeCloseTo((24 + 7.75) / 24, 9);
+    });
+
+    test('誰も持って来られない食材は、必要数そのままが不足になる', () => {
+        const result = calculateTeamWorkHours(
+            [10, 50],
+            [[155, 0]],
+            [[85, 0]],
+            15.5,
+            8.5,
+        );
+        expect(result?.totalDays).toBeNull();
+        expect(result?.shortfallByIngredient).toEqual([0, 50]);
+        // 持って来られる食材があるメンバーは24時間フルで働く扱い。
+        expect(result?.hoursByPokemon).toEqual([24]);
+    });
+
+    test('割り当て0のメンバーは0時間（編成不要）になる', () => {
+        // B は A より遅いだけなので LP は A だけに割り当てる。
+        const result = calculateTeamWorkHours(
+            [100],
+            [[155], [10]],
+            [[42.5], [0]],
+            15.5,
+            8.5,
+        );
+        expect(result?.hoursByPokemon[0]).toBeCloseTo(10, 9);
+        expect(result?.hoursByPokemon[1]).toBe(0);
+        expect(result?.totalDays).toBeCloseTo(10 / 24, 9);
     });
 });

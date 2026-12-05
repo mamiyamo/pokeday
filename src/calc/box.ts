@@ -17,6 +17,9 @@ import {
 } from "./upstream";
 import {
 	calculateMinimumWorkDaysDetail,
+	calculateTeamWorkHours,
+	getAwakeAsleepWindow,
+	getDailyIngredientAwakeDetailMap,
 	getDailyIngredientDetailMap,
 	getDailyIngredientDetailMapWithStrengthParameter,
 	getRecipeFinalEnergy,
@@ -771,14 +774,33 @@ export function migrateManualTeams(
 }
 
 export type BoxRecipeResult = {
-	/** LPで選ばれたチーム（最大5匹）。 */
+	/** 選ばれたチーム（最大5匹）。 */
 	team: PokemonBoxItem[];
-	/** チーム合計の稼働日数。チームが空・計算不能のとき null。 */
+	/**
+	 * チーム合計の稼働日数（メンバー全員の必要時間の合計 ÷ 24時間）。
+	 * チームが空・24時間では集め切れないとき null。
+	 */
 	totalDays: number | null;
 	/** 稼働効率（エナジー ÷ 稼働日数）。totalDays が null のとき null。 */
 	energyPerDay: number | null;
-	/** チームごとの稼働日数（team と同じ並び）。 */
+	/** チームごとの稼働日数（team と同じ並び）。必要時間 ÷ 24時間。 */
 	workDaysByPokemon: number[];
+	/**
+	 * メンバーごとの必要時間（時間、0〜24。team と同じ並び）。
+	 * 起きている時間から先に使うモデル（calculateTeamWorkHours）。
+	 * 0 のメンバーは「編成不要」。
+	 */
+	hoursByPokemon: number[];
+	/**
+	 * チーム全体の不足（個数が 0 より大きい食材だけ、レシピの食材順）。
+	 * 24時間働いても集め切れない分。空なら集め切れる。
+	 */
+	shortfall: { name: IngredientName; count: number }[];
+	/**
+	 * メンバーごとの不足（team と同じ並び。個数が 0 より大きい
+	 * 食材だけ）。そのメンバーの割り当てを24時間で集め切れなかった分。
+	 */
+	memberShortfall: { name: IngredientName; count: number }[][];
 	/**
 	 * このチームに適用したおてつだいボーナスの人数（0-4）。
 	 * チームメンバーのうち、現在のレベルで解放済みのサブスキルに
@@ -787,6 +809,23 @@ export type BoxRecipeResult = {
 	 */
 	helpBonusCount: number;
 };
+
+/** チームが無い・計算できないときの BoxRecipeResult。 */
+function emptyBoxRecipeResult(
+	team: PokemonBoxItem[],
+	helpBonusCount: number,
+): BoxRecipeResult {
+	return {
+		team,
+		totalDays: null,
+		energyPerDay: null,
+		workDaysByPokemon: [],
+		hoursByPokemon: [],
+		shortfall: [],
+		memberShortfall: [],
+		helpBonusCount,
+	};
+}
 
 /**
  * チームのおてつだいボーナス人数を数える（上限4）。
@@ -830,9 +869,12 @@ export function getIngredientSlotNames(iv: PokemonIv): IngredientName[] {
  *    持って来られる顔ぶれをまず作るのが目的。
  * 2. 残りの枠は、そのレシピの食材の1日供給量の合計が多い順に埋める。
  * 3. 入れ替え改善：カバレッジ（持って来られる食材の数）を落とさず、
- *    LPの総稼働日数が減る入れ替えだけを採用する。目的関数は LP の
- *    総稼働日数そのもの。必要数は1食分で比べる（LPの総稼働日数は
- *    食数に比例するので、チーム同士の優劣は食数によらず同じ）。
+ *    評価が良くなる入れ替えだけを採用する。評価は、起きている
+ *    時間帯の供給量マップ（awakeDetailMaps）が渡された場合は
+ *    時間モデル（calculateTeamWorkHours：不足の合計→合計稼働日数、
+ *    必要数は実際の食数で比べる）、渡されなければ従来の LP の
+ *    総稼働日数（必要数は1食分。LPの総稼働日数は食数に比例する
+ *    ので、チーム同士の優劣は食数によらず同じ）。
  * 全食材をまかなえる顔ぶれがボックス内に存在しない場合は、
  * まかなえる食材の数を最大化するところまでで止める（残りの食材は
  * LP が計算不能になり、呼び出し側は「—」表示のままになる）。
@@ -845,6 +887,20 @@ export function selectRecipeTeam(
 	items: PokemonBoxItem[],
 	recipe: PokedayRecipe,
 	detailMaps: Map<number, Partial<Record<string, PokedayIngredientDailyDetail>>>,
+	options?: {
+		/**
+		 * 起きている時間帯ぶんの供給量マップ。渡すとフェーズ3の
+		 * 入れ替え評価が新しい時間モデル（calculateTeamWorkHours）
+		 * になり、渡さなければ従来の LP 稼働日数で評価する。
+		 */
+		awakeDetailMaps?: BoxDetailMaps;
+		/** 評価に使う食数（時間モデルの24時間上限は食数で変わるため）。 */
+		mealCount?: 1 | 3;
+		/** 起きている時間（時間）。 */
+		awakeHours?: number;
+		/** 寝ている時間（時間）。 */
+		asleepHours?: number;
+	},
 ): PokemonBoxItem[] {
 	const ingredientCount = recipe.ingredients.length;
 	if (ingredientCount === 0 || items.length === 0) {
@@ -856,6 +912,10 @@ export function selectRecipeTeam(
 		index: number;
 		/** レシピの食材順の1日供給量。 */
 		rates: number[];
+		/** レシピの食材順の起きている時間帯ぶんの供給量（任意）。 */
+		awakeRates?: number[];
+		/** レシピの食材順の寝ている時間帯ぶんの供給量（任意）。 */
+		asleepRates?: number[];
 		/** 供給量の合計（表示順とタイブレーク用）。 */
 		score: number;
 	};
@@ -867,7 +927,28 @@ export function selectRecipeTeam(
 		);
 		const score = rates.reduce((sum, rate) => sum + rate, 0);
 		if (score > 0) {
-			candidates.push({ item, index, rates, score });
+			const awakeMap =
+				options?.awakeDetailMaps?.get(item.id);
+			const awakeRates =
+				awakeMap === undefined
+					? undefined
+					: recipe.ingredients.map(
+							(ingredient) =>
+								awakeMap[ingredient.name]?.total ?? 0,
+						);
+			candidates.push({
+				item,
+				index,
+				rates,
+				awakeRates,
+				asleepRates:
+					awakeRates === undefined
+						? undefined
+						: rates.map((total, j) =>
+								Math.max(0, total - (awakeRates[j] ?? 0)),
+							),
+				score,
+			});
 		}
 	});
 	if (candidates.length === 0) {
@@ -896,6 +977,40 @@ export function selectRecipeTeam(
 			requirements,
 			team.map((candidate) => candidate.rates),
 		)?.totalDays ?? null;
+
+	// 時間モデルでのチーム評価（不足の合計→小さく、合計稼働日数→小さく）。
+	// awakeDetailMaps が渡されたときだけ使う。評価の必要数は実際の
+	// 食数で数える（24時間の上限があるため、食数で優劣が変わる）。
+	const useHoursEvaluation =
+		options?.awakeDetailMaps !== undefined &&
+		options?.awakeHours !== undefined &&
+		options?.asleepHours !== undefined;
+	const hoursRequirements = recipe.ingredients.map(
+		(ingredient) => ingredient.count * (options?.mealCount ?? 1),
+	);
+	type TeamEvaluation = { shortfall: number; days: number };
+	const evaluateTeam = (team: Candidate[]): TeamEvaluation => {
+		const result = calculateTeamWorkHours(
+			hoursRequirements,
+			team.map((candidate) => candidate.awakeRates ?? candidate.rates),
+			team.map((candidate) => candidate.asleepRates ?? candidate.rates.map(() => 0)),
+			options?.awakeHours ?? 0,
+			options?.asleepHours ?? 0,
+		);
+		if (result === null) {
+			return { shortfall: Number.POSITIVE_INFINITY, days: Number.POSITIVE_INFINITY };
+		}
+		return {
+			shortfall: result.shortfallByIngredient.reduce(
+				(sum, amount) => sum + amount,
+				0,
+			),
+			days: result.totalDays ?? Number.POSITIVE_INFINITY,
+		};
+	};
+	const isBetterEvaluation = (a: TeamEvaluation, b: TeamEvaluation): boolean =>
+		a.shortfall < b.shortfall - 1e-9 ||
+		(Math.abs(a.shortfall - b.shortfall) <= 1e-9 && a.days < b.days - 1e-9);
 
 	// フェーズ1：カバレッジ優先の貪欲選択。
 	const team: Candidate[] = [];
@@ -940,11 +1055,16 @@ export function selectRecipeTeam(
 			inTeam.add(candidate);
 		}
 	}
-	// フェーズ3：入れ替え改善。カバレッジを落とさず LP の総稼働日数が
-	// 減る（または計算不能→可能になる）入れ替えだけを採用する。
+	// フェーズ3：入れ替え改善。カバレッジを落とさず、評価が良くなる
+	// 入れ替えだけを採用する。評価は、起きている時間帯の供給量が
+	// ある場合は時間モデル（不足→合計稼働日数）、無ければ従来の
+	// LP の総稼働日数。
 	const MAX_TEAM_SWAPS = 25;
 	let currentCovered = coveredCount(team);
-	let currentDays = lpDays(team);
+	let currentDays = useHoursEvaluation ? null : lpDays(team);
+	let currentEvaluation: TeamEvaluation | null = useHoursEvaluation
+		? evaluateTeam(team)
+		: null;
 	let acceptedSwaps = 0;
 	swapLoop: while (acceptedSwaps < MAX_TEAM_SWAPS) {
 		for (let slot = 0; slot < team.length; slot++) {
@@ -956,6 +1076,22 @@ export function selectRecipeTeam(
 				trial[slot] = candidate;
 				if (coveredCount(trial) < currentCovered) {
 					continue;
+				}
+				if (useHoursEvaluation) {
+					const evaluation = evaluateTeam(trial);
+					if (
+						currentEvaluation === null ||
+						!isBetterEvaluation(evaluation, currentEvaluation)
+					) {
+						continue;
+					}
+					inTeam.delete(team[slot]!);
+					team[slot] = candidate;
+					inTeam.add(candidate);
+					currentEvaluation = evaluation;
+					currentCovered = coveredCount(team);
+					acceptedSwaps++;
+					continue swapLoop;
 				}
 				const days = lpDays(trial);
 				if (days === null) {
@@ -994,6 +1130,11 @@ export function calculateBoxRecipeResult(args: {
 	/** 呼び出し側で用意した1日供給量マップ（省略時はここで計算する）。 */
 	detailMaps?: BoxDetailMaps;
 	/**
+	 * 起きている時間帯ぶんの供給量マップ（省略時はチーム分をここで
+	 * 計算する）。時間モデル（calculateTeamWorkHours）に使う。
+	 */
+	awakeDetailMaps?: BoxDetailMaps;
+	/**
 	 * 明示的なチーム。渡したとき（空配列も含む）は自動選択を使わず、
 	 * このチームをそのまま使う。省略時は selectRecipeTeam で自動選択する。
 	 * detailMaps を渡す場合、チームのメンバー分を含んでいること。
@@ -1004,13 +1145,7 @@ export function calculateBoxRecipeResult(args: {
 	const explicitTeam = args.team;
 	const teamItems = explicitTeam ?? items;
 	if (explicitTeam === undefined && teamItems.length === 0) {
-		return {
-			team: [],
-			totalDays: null,
-			energyPerDay: null,
-			workDaysByPokemon: [],
-			helpBonusCount: 0,
-		};
+		return emptyBoxRecipeResult([], 0);
 	}
 	const detailMaps: BoxDetailMaps =
 		args.detailMaps ??
@@ -1020,24 +1155,36 @@ export function calculateBoxRecipeResult(args: {
 				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
 			]),
 		);
+	// 起きている時間・寝ている時間の内訳（上流 Energy の1日モデル。
+	// 睡眠スコア100固定では 15.5時間 / 8.5時間）。
+	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 	const team =
-		explicitTeam ?? selectRecipeTeam(items, recipe, detailMaps);
+		explicitTeam ??
+		selectRecipeTeam(items, recipe, detailMaps, {
+			awakeDetailMaps: args.awakeDetailMaps,
+			mealCount,
+			awakeHours,
+			asleepHours,
+		});
 	if (team.length === 0) {
-		return {
-			team: [],
-			totalDays: null,
-			energyPerDay: null,
-			workDaysByPokemon: [],
-			helpBonusCount: 0,
-		};
+		return emptyBoxRecipeResult([], 0);
 	}
 	// おてつだいボーナスは編成ごとに数える（ステップ1の全体設定ではない）。
 	// チームの自動選択はボーナスなしの供給量で行い、チームが決まってから
 	// メンバー全員に人数分のボーナスを適用して供給量を取り直す。
 	const helpBonusCount = countTeamHelpingBonus(team);
 	let effectiveDetailMaps = detailMaps;
+	let effectiveAwakeMaps: BoxDetailMaps =
+		args.awakeDetailMaps ??
+		new Map(
+			team.map((item) => [
+				item.id,
+				getDailyIngredientAwakeDetailMap(item, helpParameter, 0),
+			]),
+		);
 	if (helpBonusCount > 0) {
 		effectiveDetailMaps = new Map(detailMaps);
+		effectiveAwakeMaps = new Map(effectiveAwakeMaps);
 		for (const item of team) {
 			effectiveDetailMaps.set(
 				item.id,
@@ -1047,33 +1194,77 @@ export function calculateBoxRecipeResult(args: {
 					helpBonusCount,
 				),
 			);
+			effectiveAwakeMaps.set(
+				item.id,
+				getDailyIngredientAwakeDetailMap(
+					item,
+					helpParameter,
+					helpBonusCount,
+				),
+			);
 		}
+	}
+	if (recipe.ingredients.length === 0) {
+		// 集める食材が無い（全部「持ち越し」）ときは稼働なし。
+		return emptyBoxRecipeResult(team, helpBonusCount);
 	}
 	const requirements = recipe.ingredients.map(
 		(ingredient) => ingredient.count * mealCount,
 	);
-	const ratesByPokemon = team.map((item) =>
+	// 時間モデル：起きている時間帯の供給量と、寝ている時間帯の
+	// 供給量（24時間 − 起きている時間帯）に分けて渡す。
+	const awakeRates = team.map((item) =>
 		recipe.ingredients.map(
 			(ingredient) =>
-				effectiveDetailMaps.get(item.id)?.[ingredient.name]?.total ?? 0,
+				effectiveAwakeMaps.get(item.id)?.[ingredient.name]?.total ?? 0,
 		),
 	);
-	const result = calculateMinimumWorkDaysDetail(requirements, ratesByPokemon);
-	if (result === null || result.totalDays <= 0) {
-		return {
-			team,
-			totalDays: null,
-			energyPerDay: null,
-			workDaysByPokemon: [],
-			helpBonusCount,
-		};
+	const asleepRates = team.map((item, index) =>
+		recipe.ingredients.map(
+			(ingredient, j) =>
+				Math.max(
+					0,
+					(effectiveDetailMaps.get(item.id)?.[ingredient.name]?.total ??
+						0) - (awakeRates[index]?.[j] ?? 0),
+				),
+		),
+	);
+	const hoursResult = calculateTeamWorkHours(
+		requirements,
+		awakeRates,
+		asleepRates,
+		awakeHours,
+		asleepHours,
+	);
+	if (hoursResult === null) {
+		return emptyBoxRecipeResult(team, helpBonusCount);
 	}
+	const dayHours = awakeHours + asleepHours;
+	const totalDays =
+		hoursResult.totalDays !== null && hoursResult.totalDays > 0
+			? hoursResult.totalDays
+			: null;
 	const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
+	const toShortfallList = (amounts: number[]) =>
+		recipe.ingredients
+			.map((ingredient, j) => ({
+				name: ingredient.name,
+				count: amounts[j] ?? 0,
+			}))
+			.filter((entry) => entry.count > 1e-6);
 	return {
 		team,
-		totalDays: result.totalDays,
-		energyPerDay: (finalEnergy * mealCount) / result.totalDays,
-		workDaysByPokemon: result.workDaysByPokemon,
+		totalDays,
+		energyPerDay:
+			totalDays === null ? null : (finalEnergy * mealCount) / totalDays,
+		workDaysByPokemon: hoursResult.hoursByPokemon.map(
+			(hours) => hours / dayHours,
+		),
+		hoursByPokemon: hoursResult.hoursByPokemon,
+		shortfall: toShortfallList(hoursResult.shortfallByIngredient),
+		memberShortfall: hoursResult.memberShortfallByIngredient.map(
+			toShortfallList,
+		),
 		helpBonusCount,
 	};
 }
