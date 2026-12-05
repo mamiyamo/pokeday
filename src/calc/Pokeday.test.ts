@@ -44,6 +44,56 @@ describe('Pokeday', () => {
         expect(detailMap.milk?.skill ?? 0).toBe(0);
     });
 
+    test('Plus distributes its main skill value and adds the bonus to the first ingredient', () => {
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Plusle',
+            level: 30,
+            ingredient: 'AAA',
+        }));
+        const detailMap = getDailyIngredientDetailMap(boxItem);
+
+        // 本体分は食材ゲットSと同じく全種へ配分される（2026-12-05 修正）。
+        expect(detailMap.cacao?.skill ?? 0).toBeGreaterThan(0);
+        expect(detailMap.potato?.skill ?? 0).toBeGreaterThan(0);
+        // 追加分（skillValue2）は1枠目（プラスルはコーヒー）に上乗せされるため、
+        // コーヒーのスキル分は他種の均等分より大きい。
+        expect(detailMap.coffee?.skill ?? 0).toBeGreaterThan(detailMap.cacao?.skill ?? 0);
+    });
+
+    test('Super Luck distributes skill ingredients equally across the fixed set', () => {
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Honchkrow',
+            level: 30,
+            ingredient: 'AAA',
+        }));
+        const detailMap = getDailyIngredientDetailMap(boxItem);
+
+        // 固定セット（キノコ・マメミート・大豆・コーヒー）へ均等配分する
+        // （上流のチームシミュレーションと同じ。総量は上流が 0.86 倍済み）。
+        expect(detailMap.mushroom?.skill ?? 0).toBeGreaterThan(0);
+        expect(detailMap.sausage?.skill ?? 0).toBeGreaterThan(0);
+        expect(detailMap.soy?.skill ?? 0).toBeGreaterThan(0);
+        expect(detailMap.coffee?.skill ?? 0).toBeGreaterThan(0);
+        expect(detailMap.mushroom?.skill ?? 0).toBeCloseTo(detailMap.coffee?.skill ?? 0, 10);
+        expect(detailMap.sausage?.skill ?? 0).toBeCloseTo(detailMap.soy?.skill ?? 0, 10);
+        expect(detailMap.potato?.skill ?? 0).toBe(0);
+    });
+
+    test('Build Up distributes skill ingredients like Ingredient Magnet S (all ingredients, equal)', () => {
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Heracross',
+            level: 30,
+            ingredient: 'AAA',
+        }));
+        const detailMap = getDailyIngredientDetailMap(boxItem);
+
+        // ヘラクロス自身の食材（ミツ・キノコ・ミート）以外にも付く。
+        expect(detailMap.cacao?.skill ?? 0).toBeGreaterThan(0);
+        expect(detailMap.oil?.skill ?? 0).toBeGreaterThan(0);
+        // 全種均等なので、自身の食材と他種でスキル分は同じ。
+        expect(detailMap.honey?.skill ?? 0).toBeCloseTo(detailMap.cacao?.skill ?? 0, 10);
+    });
+
     test('Sandslash Ingredient Draw S uses all three fixed ingredients', () => {
         const boxItem = new PokemonBoxItem(new PokemonIv({
             pokemonName: 'Sandslash',

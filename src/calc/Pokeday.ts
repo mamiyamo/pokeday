@@ -719,9 +719,11 @@ export function getDailyIngredientDetailMap(
     const skillName = boxItem.iv.pokemon.skill === "Versatile" ?
         boxItem.iv.versatileSkill : boxItem.iv.pokemon.skill;
     const ingredientPool = getSkillIngredientPool(boxItem, skillName);
+    // セレクト系（通常・きょううん・かいりきバサミ）は固定セット内を均等に引く
+    // （上流のチームシミュレーション IngredientDraw と同じ。2026-12-05 きょううんも均等に修正）。
     const shouldUseEqualWeight = skillName.startsWith("Ingredient Magnet S") ||
-        skillName === "Ingredient Draw S" ||
-        skillName === "Ingredient Draw S (Hyper Cutter)";
+        skillName.startsWith("Ingredient Draw S") ||
+        skillName === "Cooking Assist S (Bulk Up)";
     if (ingredientPool.length === 0) {
         return ret;
     }
@@ -752,9 +754,11 @@ export function getDailyIngredientDetailMap(
     };
 
     if (skillName === "Ingredient Magnet S (Plus)") {
-        // `Plus` has a dedicated fixed-ingredient effect in `skillValue2`.
-        // `skillValue` is not tied to a single ingredient icon in UI, so we
-        // don't distribute it here to avoid over-counting recipe-specific rows.
+        // 本体は食材ゲットSと同じく、総量を全種へ均等に配分する。
+        // 追加分は `skillValue2` で、1枠目の食材に計上する。
+        // 追加分の発動条件（チームにプラス／マイナス持ちがいること）は
+        // 「いる前提」で計算する（2026-12-05 ユーザー決定。上流も無条件に算出）。
+        addDistributedSkillIngredients(result.skillValue);
         addCount(boxItem.iv.pokemon.ing1.name, result.skillValue2, 'skill');
     }
     else if (skillName.startsWith("Ingredient Magnet S") ||
@@ -800,9 +804,11 @@ export function getDailyIngredientDetailMapWithStrengthParameter(
     const skillName = boxItem.iv.pokemon.skill === "Versatile" ?
         boxItem.iv.versatileSkill : boxItem.iv.pokemon.skill;
     const ingredientPool = getSkillIngredientPool(boxItem, skillName);
+    // セレクト系（通常・きょううん・かいりきバサミ）は固定セット内を均等に引く
+    // （上流のチームシミュレーション IngredientDraw と同じ。2026-12-05 きょううんも均等に修正）。
     const shouldUseEqualWeight = skillName.startsWith("Ingredient Magnet S") ||
-        skillName === "Ingredient Draw S" ||
-        skillName === "Ingredient Draw S (Hyper Cutter)";
+        skillName.startsWith("Ingredient Draw S") ||
+        skillName === "Cooking Assist S (Bulk Up)";
     if (ingredientPool.length === 0) {
         return ret;
     }
@@ -833,6 +839,9 @@ export function getDailyIngredientDetailMapWithStrengthParameter(
     };
 
     if (skillName === "Ingredient Magnet S (Plus)") {
+        // 本体は食材ゲットSと同じく、総量を全種へ均等に配分する。
+        // 追加分は `skillValue2` で、1枠目の食材に計上する（条件は「いる前提」）。
+        addDistributedSkillIngredients(result.skillValue);
         addCount(boxItem.iv.pokemon.ing1.name, result.skillValue2, 'skill');
     }
     else if (skillName.startsWith("Ingredient Magnet S") ||
@@ -842,6 +851,48 @@ export function getDailyIngredientDetailMapWithStrengthParameter(
     }
 
     return ret;
+}
+
+/**
+ * チーム文脈スキル（おてつだいサポートS・おてつだいブースト）の
+ * ボーナス計算に使う、メンバー1匹の1日あたりの基礎値。
+ * getDailyIngredientDetailMapWithStrengthParameter と同じ
+ * パラメータ基準（24時間・おてつだいボーナス人数つき）で計算する。
+ */
+export type PokedayMemberSkillStats = {
+    /**
+     * 1日の通常おてつだい回数（つまみ食いを除く）。
+     * 上流のチームシミュレーションで追加おてつだいが引く
+     * extraBagUsage は「通常おてつだい1回」の結果分布なので、
+     * 1回あたりの食材期待値の分母にはこちらを使う
+     * （つまみ食いはきのみ専用で食材を出さない）。
+     */
+    helpCount: number;
+    /** 1日のスキル発動回数（期待値）。 */
+    skillCount: number;
+};
+
+/**
+ * メンバー1匹の {@link PokedayMemberSkillStats} を返す。
+ * 追加おてつだいのボーナスはこの値と24時間供給量（base）だけから
+ * 一方向に計算し、計算した稼働時間は入力に使わない（反復しない）。
+ */
+export function getMemberSkillStats(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): PokedayMemberSkillStats {
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: 24,
+        helpBonusCount: helpBonus,
+    });
+    const result = strength.calculate();
+    return {
+        helpCount: result.total.normal,
+        skillCount: result.skillCount,
+    };
 }
 
 export function getIngredientBaselineDetailMap(
@@ -905,7 +956,9 @@ export function getIngredientBaselineDetailMaps(
 }
 
 export function getSkillIngredientPool(boxItem: PokemonBoxItem, skillName: string): IngredientName[] {
-    if (skillName.startsWith("Ingredient Magnet S")) {
+    // ビルドアップの食材分は食材ゲットSと同一仕様（Wiki・上流の扱い）のため、全種が対象。
+    if (skillName.startsWith("Ingredient Magnet S") ||
+        skillName === "Cooking Assist S (Bulk Up)") {
         return IngredientNames;
     }
 

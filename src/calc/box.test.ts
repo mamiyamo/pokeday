@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	createStrengthParameter,
+	getSkillValue,
 	Nature,
 	PokemonBoxItem,
 	PokemonIv,
@@ -11,6 +12,7 @@ import {
 	calculateMinimumWorkDaysDetail,
 	createPokedayHelpParameterWith,
 	getDailyIngredientDetailMap,
+	getMemberSkillStats,
 } from "./Pokeday";
 import {
 	BOX_SORT_STORAGE_KEY,
@@ -452,6 +454,335 @@ describe("calculateBoxRecipeResult", () => {
 		expect(result.shortfall[0]?.count).toBeCloseTo(7.266748900416118, 6);
 		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
 		expect(hoursSum(result)).toBeLessThan(hoursSum(plain));
+	});
+});
+
+describe("calculateBoxRecipeResult（チーム文脈スキル）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+
+	const detailMapsOf = (team: PokemonBoxItem[]) =>
+		new Map(
+			team.map((item) => [
+				item.id,
+				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+			]),
+		);
+	// 通常おてつだい1回あたりの素の食材期待値（base ÷ 通常おてつだい回数）。
+	const perHelpYield = (
+		detailMaps: ReturnType<typeof detailMapsOf>,
+		item: PokemonBoxItem,
+		name: "honey" | "corn" | "oil" | "cacao",
+	): number => {
+		const stats = getMemberSkillStats(item, helpParameter, 0);
+		return stats.helpCount > 0
+			? (detailMaps.get(item.id)?.[name]?.base ?? 0) / stats.helpCount
+			: 0;
+	};
+	const bonusOf = (
+		result: ReturnType<typeof calculateBoxRecipeResult>,
+		name: string,
+	): number =>
+		result.teamSkillBonus.find((entry) => entry.name === name)?.count ?? 0;
+
+	test("おてつだいサポートS：ボーナスは発動回数×付与数×全員の平均で計算される", () => {
+		const team = [
+			makeItem("Arcanine"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const detailMaps = detailMapsOf(team);
+		const meanYield = (name: "honey" | "corn" | "oil" | "cacao") =>
+			team.reduce(
+				(sum, item) => sum + perHelpYield(detailMaps, item, name),
+				0,
+			) / team.length;
+		const arcanineStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const expectedHoney =
+			arcanineStats.skillCount *
+			getSkillValue("Extra Helpful S", 1) *
+			meanYield("honey");
+		expect(expectedHoney).toBeGreaterThan(0);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expectedHoney, 6);
+	});
+
+	test("おてつだいサポートS：5匹目に所持者が入ると不足が減る", () => {
+		const plain = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		const team = [...makeBox(), makeItem("Arcanine")];
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team,
+		});
+		expect(result.teamSkillBonus.length).toBeGreaterThan(0);
+		const shortfallSum = (r: typeof result) =>
+			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
+		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
+		// ハチミツの不足はボーナスの分だけ減る（全員24時間上限のまま）。
+		const plainHoney =
+			plain.shortfall.find((entry) => entry.name === "honey")?.count ?? 0;
+		const resultHoney =
+			result.shortfall.find((entry) => entry.name === "honey")?.count ?? 0;
+		expect(resultHoney).toBeCloseTo(
+			plainHoney - bonusOf(result, "honey"),
+			4,
+		);
+	});
+
+	test("おてつだいブースト：全員分の合計と、タイプの種類数で増える付与数を使う", () => {
+		// チームA：炎タイプはエンテイだけ → 種類数1 → 付与数は Lv1 で 2。
+		const teamA = [
+			makeItem("Entei"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		// チームB：炎タイプが3種（エンテイ・リザードン・ブースター）
+		// → 種類数3 → 付与数は Lv1 で 3。
+		const teamB = [
+			makeItem("Entei"),
+			makeItem("Charizard"),
+			makeItem("Flareon"),
+			makeItem("Venusaur"),
+		];
+		expect(getSkillValue("Helper Boost", 1, 1)).toBe(2);
+		expect(getSkillValue("Helper Boost", 1, 3)).toBe(3);
+
+		const expectedBonus = (team: PokemonBoxItem[], species: number) => {
+			const detailMaps = detailMapsOf(team);
+			const sumYield = team.reduce(
+				(sum, item) => sum + perHelpYield(detailMaps, item, "honey"),
+				0,
+			);
+			const enteiStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+			return (
+				enteiStats.skillCount *
+				getSkillValue("Helper Boost", 1, species) *
+				sumYield
+			);
+		};
+		const resultA = calculateBoxRecipeResult({
+			items: teamA,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: teamA,
+		});
+		expect(bonusOf(resultA, "honey")).toBeCloseTo(expectedBonus(teamA, 1), 6);
+		const resultB = calculateBoxRecipeResult({
+			items: teamB,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: teamB,
+		});
+		expect(bonusOf(resultB, "honey")).toBeCloseTo(expectedBonus(teamB, 3), 6);
+		expect(bonusOf(resultB, "honey")).toBeGreaterThan(0);
+	});
+
+	// 発動1回あたりのスキル食材期待値（detailMaps の skill 成分 ÷ 発動回数）。
+	const perActivationSkill = (
+		detailMaps: ReturnType<typeof detailMapsOf>,
+		item: PokemonBoxItem,
+		name: "honey" | "corn" | "oil" | "cacao",
+	): number => {
+		const stats = getMemberSkillStats(item, helpParameter, 0);
+		return stats.skillCount > 0
+			? (detailMaps.get(item.id)?.[name]?.skill ?? 0) / stats.skillCount
+			: 0;
+	};
+
+	test("スキルコピー：コピー先が食材スキル1匹だけなら、その発動1回分×自分の発動回数になる", () => {
+		// バリヤード（Skill Copy (Mimic)）＋フシギバナ（食材ゲットS）。
+		const team = [makeItem("Mr. Mime"), makeItem("Venusaur")];
+		const detailMaps = detailMapsOf(team);
+		const mimeStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const expectedHoney =
+			mimeStats.skillCount *
+			perActivationSkill(detailMaps, team[1]!, "honey");
+		expect(expectedHoney).toBeGreaterThan(0);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expectedHoney, 6);
+	});
+
+	test("スキルコピー：食材スキルでないメンバーも平均の分母に入る", () => {
+		// アブソル（エナジーチャージM）はコピー可能だが食材は0
+		// → フシギバナの発動1回分が平均で半分になる。
+		const team = [
+			makeItem("Mr. Mime"),
+			makeItem("Venusaur"),
+			makeItem("Absol"),
+		];
+		const detailMaps = detailMapsOf(team);
+		const mimeStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const expectedHoney =
+			(mimeStats.skillCount *
+				perActivationSkill(detailMaps, team[1]!, "honey")) /
+			2;
+		expect(expectedHoney).toBeGreaterThan(0);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expectedHoney, 6);
+	});
+
+	test("スキルコピー：コピー先がスキルコピー自身なら食材0の対象として数える", () => {
+		// バリヤードとメタモンは互いのコピー先になるが食材は0。
+		// どちらもフシギバナの発動1回分の半分だけを得る。
+		const team = [
+			makeItem("Mr. Mime"),
+			makeItem("Ditto"),
+			makeItem("Venusaur"),
+		];
+		const detailMaps = detailMapsOf(team);
+		const perActivation = perActivationSkill(detailMaps, team[2]!, "honey");
+		const mimeStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const dittoStats = getMemberSkillStats(team[1]!, helpParameter, 0);
+		const expectedHoney =
+			((mimeStats.skillCount + dittoStats.skillCount) * perActivation) / 2;
+		expect(expectedHoney).toBeGreaterThan(0);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expectedHoney, 6);
+	});
+
+	test("スキルコピー：コピー先がいない／コピー不可だけではボーナスは付かない", () => {
+		const aloneTeam = [makeItem("Ditto")];
+		const alone = calculateBoxRecipeResult({
+			items: aloneTeam,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: aloneTeam,
+		});
+		expect(alone.teamSkillBonus).toEqual([]);
+
+		// ダークライ（あくむ）はコピー不可 → コピー先候補が0。
+		const nonCopyableTeam = [makeItem("Mr. Mime"), makeItem("Darkrai")];
+		const nonCopyable = calculateBoxRecipeResult({
+			items: nonCopyableTeam,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: nonCopyableTeam,
+		});
+		expect(nonCopyable.teamSkillBonus).toEqual([]);
+	});
+
+	test("ゆびをふる（ランダム系）はボーナス対象にしない", () => {
+		// ピッピ（Metronome）がいてもボーナスは付かない。
+		const team = [makeItem("Clefairy"), makeItem("Venusaur")];
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(result.teamSkillBonus).toEqual([]);
+	});
+
+	test("所持者がボックスにいるだけではボーナスは付かない", () => {
+		const box = [...makeBox(), makeItem("Arcanine")];
+		const team = box.slice(0, 4);
+		const result = calculateBoxRecipeResult({
+			items: box,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team,
+		});
+		expect(result.teamSkillBonus).toEqual([]);
+		// 数値も既知の4匹のまま。
+		expect(result.shortfall[0]?.count).toBeCloseTo(16.889611344895286, 6);
+	});
+
+	test("対象スキルを持つポケモンがいなければボーナスは空（回帰）", () => {
+		const result = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(result.teamSkillBonus).toEqual([]);
+		expect(result.totalDays).toBeNull();
+		expect(result.hoursByPokemon).toEqual([24, 24, 24, 24]);
+	});
+
+	test("決定的：同じ入力では同じ結果になる", () => {
+		const team = [...makeBox(), makeItem("Arcanine")];
+		const args = {
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3 as const,
+			team,
+		};
+		const first = calculateBoxRecipeResult(args);
+		const second = calculateBoxRecipeResult(args);
+		expect(second.teamSkillBonus).toEqual(first.teamSkillBonus);
+		expect(second.hoursByPokemon).toEqual(first.hoursByPokemon);
+		expect(second.shortfall).toEqual(first.shortfall);
+		expect(second.totalDays).toEqual(first.totalDays);
 	});
 });
 
