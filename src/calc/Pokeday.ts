@@ -13,6 +13,7 @@ import {
     PokemonIv,
     PokemonStrength,
     createStrengthParameter,
+    type EnergyResult,
     noFavoriteFieldIndex,
     recipeLevelBonus,
     StrengthParameter,
@@ -683,106 +684,21 @@ export function getDailyIngredientCountMap(
     return ret;
 }
 
-export function getDailyIngredientDetailMap(
+/** 上流 PokemonStrength.calculate() の結果型。 */
+type StrengthCalculateResult = ReturnType<
+    InstanceType<typeof PokemonStrength>["calculate"]
+>;
+
+/**
+ * 上流の計算結果から食材の詳細マップ（base / skill / total）を
+ * 作る共通処理。getDailyIngredientDetailMap と
+ * getDailyIngredientDetailMapWithStrengthParameter で共有する
+ * （配分の規則はこの関数が唯一の定義）。
+ */
+function buildIngredientDetailMap(
     boxItem: PokemonBoxItem,
-    options?: {
-        helpBonusCount?: number;
-        parameter?: PokedayHelpParameterOverrides;
-    }
+    result: StrengthCalculateResult,
 ): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
-    const helpBonusCount = options?.helpBonusCount ?? 0;
-    const strength = new PokemonStrength(boxItem.iv, createPokedayHelpParameterWith({
-        helpBonusCount,
-        baseParameter: options?.parameter,
-    }));
-    const result = strength.calculate();
-    const ret: Partial<Record<IngredientName, PokedayIngredientDailyDetail>> = {};
-    const addCount = (ingredientName: IngredientName, count: number, type: 'base'|'skill') => {
-        if (count <= 0) {
-            return;
-        }
-        const current = ret[ingredientName] ?? {base: 0, skill: 0, total: 0};
-        const next = {
-            ...current,
-            total: current.total + count,
-        };
-        next[type] = current[type] + count;
-        ret[ingredientName] = next;
-    };
-
-    // Base ingredients from regular helps.
-    for (const ingredient of result.ingredients) {
-        addCount(ingredient.name, ingredient.count, 'base');
-    }
-
-    // Skill-based ingredients are distributed over unlocked ingredients as expected values.
-    const skillName = boxItem.iv.pokemon.skill === "Versatile" ?
-        boxItem.iv.versatileSkill : boxItem.iv.pokemon.skill;
-    const ingredientPool = getSkillIngredientPool(boxItem, skillName);
-    // セレクト系（通常・きょううん・かいりきバサミ）は固定セット内を均等に引く
-    // （上流のチームシミュレーション IngredientDraw と同じ。2026-12-05 きょううんも均等に修正）。
-    const shouldUseEqualWeight = skillName.startsWith("Ingredient Magnet S") ||
-        skillName.startsWith("Ingredient Draw S") ||
-        skillName === "Cooking Assist S (Bulk Up)";
-    if (ingredientPool.length === 0) {
-        return ret;
-    }
-
-    const weightMap: Partial<Record<IngredientName, number>> = {};
-    let weightSum = 0;
-    for (const ingredientName of ingredientPool) {
-        const weight = shouldUseEqualWeight ? 1 :
-            (result.ingredients.find(x => x.name === ingredientName)?.count ?? 0);
-        weightMap[ingredientName] = weight;
-        weightSum += weight;
-    }
-    if (weightSum <= 0) {
-        for (const ingredientName of ingredientPool) {
-            weightMap[ingredientName] = 1;
-        }
-        weightSum = ingredientPool.length;
-    }
-
-    const addDistributedSkillIngredients = (totalCount: number) => {
-        if (totalCount <= 0) {
-            return;
-        }
-        for (const ingredientName of ingredientPool) {
-            const weight = weightMap[ingredientName] ?? 0;
-            addCount(ingredientName, totalCount * weight / weightSum, 'skill');
-        }
-    };
-
-    if (skillName === "Ingredient Magnet S (Plus)") {
-        // 本体は食材ゲットSと同じく、総量を全種へ均等に配分する。
-        // 追加分は `skillValue2` で、1枠目の食材に計上する。
-        // 追加分の発動条件（チームにプラス／マイナス持ちがいること）は
-        // 「いる前提」で計算する（2026-12-05 ユーザー決定。上流も無条件に算出）。
-        addDistributedSkillIngredients(result.skillValue);
-        addCount(boxItem.iv.pokemon.ing1.name, result.skillValue2, 'skill');
-    }
-    else if (skillName.startsWith("Ingredient Magnet S") ||
-        skillName.startsWith("Ingredient Draw S") ||
-        skillName === "Cooking Assist S (Bulk Up)") {
-        addDistributedSkillIngredients(result.skillValue);
-    }
-
-    return ret;
-}
-
-export function getDailyIngredientDetailMapWithStrengthParameter(
-    boxItem: PokemonBoxItem,
-    parameter: StrengthParameter,
-    helpBonusCount: number = 0,
-    periodHours: number = 24,
-): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
-    const strength = new PokemonStrength(boxItem.iv, {
-        ...parameter,
-        period: periodHours,
-        helpBonusCount: helpBonus,
-    });
-    const result = strength.calculate();
     const ret: Partial<Record<IngredientName, PokedayIngredientDailyDetail>> = {};
     const addCount = (ingredientName: IngredientName, count: number, type: 'base'|'skill') => {
         if (count <= 0) {
@@ -851,6 +767,38 @@ export function getDailyIngredientDetailMapWithStrengthParameter(
     }
 
     return ret;
+}
+
+export function getDailyIngredientDetailMap(
+    boxItem: PokemonBoxItem,
+    options?: {
+        helpBonusCount?: number;
+        parameter?: PokedayHelpParameterOverrides;
+    }
+): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
+    const helpBonusCount = options?.helpBonusCount ?? 0;
+    const strength = new PokemonStrength(boxItem.iv, createPokedayHelpParameterWith({
+        helpBonusCount,
+        baseParameter: options?.parameter,
+    }));
+    const result = strength.calculate();
+    return buildIngredientDetailMap(boxItem, result);
+}
+
+export function getDailyIngredientDetailMapWithStrengthParameter(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+    periodHours: number = 24,
+): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: periodHours,
+        helpBonusCount: helpBonus,
+    });
+    const result = strength.calculate();
+    return buildIngredientDetailMap(boxItem, result);
 }
 
 /**
@@ -974,6 +922,102 @@ export function getMemberSkillStats(
 }
 
 /**
+ * 上流 Energy のイベント列から、起きている時間帯（起床〜就寝）の
+ * 元気の範囲を読む。
+ *
+ * 上流の元気モデル（upstream/src/util/Energy.ts）:
+ * - 元気は「経過時間」で減る（10分ごとに1。おてつだい回数では
+ *   減らない）。イベント間は単調に下がるだけなので、区間の
+ *   最低値は次のイベントの energyBefore に一致する。
+ * - 回復はイベントでのみ起こる：料理（時刻 2・6・12 時間目、
+ *   現在の元気に応じて +1〜9）、げんきオールS の想定
+ *   （パラメータ e4eEnergy × e4eCount。上流
+ *   createStrengthParameter の既定は 18 × 3回）、睡眠
+ *   （起床イベントで睡眠スコアぶんを回復）。
+ * - ポケモン自身の回復スキル（げんきチャージS・つきのひかりの
+ *   自分分など）は Energy のシミュレーションには入らない
+ *   （発動回数は元気曲線から導かれる側で、曲線には戻らない）。
+ * - 先頭イベント（起床）の energyBefore は、上流の実装で
+ *   「前日の就寝中の最低値」が入るため、起きている時間帯の
+ *   最低値には含めない。就寝中も元気は下がり続けるが、
+ *   睡眠スコア100では起床時に 100（性格の元気回復係数が
+ *   1未満の場合はその分だけ低い値）まで戻るため、維持の
+ *   対象は起きている時間帯とする。
+ */
+export function getAwakeVigorRange(energy: EnergyResult): {
+    morningVigor: number;
+    minAwakeVigor: number;
+} {
+    const sleepTime = energy.sleepTime;
+    let morningVigor = 100;
+    let minAwakeVigor = Number.POSITIVE_INFINITY;
+    energy.events.forEach((event, index) => {
+        if (index === 0) {
+            morningVigor = event.energyAfter;
+        }
+        if (event.minutes > sleepTime) {
+            return;
+        }
+        minAwakeVigor = Math.min(minAwakeVigor, event.energyAfter);
+        if (index > 0) {
+            minAwakeVigor = Math.min(minAwakeVigor, event.energyBefore);
+        }
+    });
+    if (!Number.isFinite(minAwakeVigor)) {
+        minAwakeVigor = morningVigor;
+    }
+    return { morningVigor, minAwakeVigor };
+}
+
+/**
+ * メンバー1匹の「シナリオ計算」一式：24時間供給量マップ・
+ * 基礎値（{@link PokedayMemberSkillStats}）・元気の範囲を、
+ * 1回の上流計算からまとめて返す。元気維持の参考枠組み
+ * （calculateVigorMaintenanceResult）が、元気の前提だけが違う
+ * 2つのシナリオでチーム全員分を計算するために使う。
+ * 元気の範囲は {@link getAwakeVigorRange} を参照
+ * （元気は常時満タンのパラメータでは朝・最低とも 100 になる）。
+ */
+export type PokedayMemberScenarioData = {
+    detailMap: Partial<Record<IngredientName, PokedayIngredientDailyDetail>>;
+    stats: PokedayMemberSkillStats;
+    /** 起床直後の元気（上流 Energy の定常状態の朝の値）。 */
+    morningVigor: number;
+    /** 起きている時間帯の元気の最低値。 */
+    minAwakeVigor: number;
+};
+
+export function getMemberScenarioData(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): PokedayMemberScenarioData {
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: 24,
+        helpBonusCount: helpBonus,
+    });
+    const result = strength.calculate();
+    const { morningVigor, minAwakeVigor } = getAwakeVigorRange(result.energy);
+    return {
+        detailMap: buildIngredientDetailMap(boxItem, result),
+        stats: {
+            helpCount: result.total.normal,
+            skillCount: result.skillCount,
+            berryStrength: result.berryTotalStrength,
+            skillEnergy: referenceSkillEnergy(
+                resolveStrengthSkillName(boxItem),
+                result.skillStrength,
+                result.skillStrength2,
+            ),
+        },
+        morningVigor,
+        minAwakeVigor,
+    };
+}
+
+/**
  * 起きている時間帯ぶんの（きのみ＋スキル）エナジー（参考エナジー用）。
  * getDailyIngredientAwakeDetailMap と同じ period の仕組み
  * （period = 起きている時間）で計算する。寝ている時間帯ぶんは
@@ -998,6 +1042,29 @@ export function getMemberAwakeEnergy(
         result.skillStrength,
         result.skillStrength2,
     );
+}
+
+/**
+ * 起きている時間帯ぶんのスキル発動回数（期待値）。
+ * getMemberAwakeEnergy と同じ period の仕組み（period = 起きている
+ * 時間）で計算する。寝ている時間帯ぶんは「24時間の発動回数 −
+ * これ」で得る（供給量の差し引きと同じ考え方）。
+ * 鍋要員の発動レート（起きている時間帯／寝ている時間帯）の
+ * 算出に使う。
+ */
+export function getMemberAwakeSkillCount(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): number {
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const { awakeHours } = getAwakeAsleepWindow(parameter);
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: awakeHours,
+        helpBonusCount: helpBonus,
+    });
+    return strength.calculate().skillCount;
 }
 
 export function getIngredientBaselineDetailMap(

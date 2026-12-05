@@ -30,9 +30,15 @@ export {
 	type SubSkillListProps,
 } from "../../upstream/src/util/SubSkillList";
 export { AlwaysTap, NoTap } from "../../upstream/src/util/Energy";
+export {
+	default as Energy,
+	type EnergyResult,
+} from "../../upstream/src/util/Energy";
 export { ingredientStrength } from "../../upstream/src/util/PokemonRp";
 export {
 	getIngredientDrawIngredients,
+	getMaxSkillLevel,
+	getSkillSubValue,
 	getSkillValue,
 	VersatileCandidates,
 	type MainSkillName,
