@@ -32,15 +32,19 @@ import {
 	createPokedayHelpParameterWith,
 	defaultIngredientBaselinePokemonConfig,
 	filterEnabledIngredients,
+	getAwakeAsleepWindow,
 	getDailyIngredientDetailMap,
+	getDailyIngredientDetailMapWithStrengthParameter,
 	getIngredientBaselineDetailMaps,
 	getRecipeFinalEnergy,
 	ingredientBaselineSources,
 	type IngredientBaselineDetailMaps,
 	type IngredientBaselinePokemonConfig,
+	type PokedayIngredientDailyDetail,
 } from "../calc/Pokeday";
 import {
 	calculateBoxRecipeResult,
+	getIngredientSlotNames,
 	loadAutoTeams,
 	loadBoxEntries,
 	loadIngredientEnabled,
@@ -78,6 +82,7 @@ import {
 	NoTap,
 	type IngredientName,
 	type PokemonBoxItem,
+	type StrengthParameter,
 } from "../calc/upstream";
 import {
 	getRecipesByIngredient,
@@ -116,6 +121,26 @@ function formatDays(value: number): string {
 	return `${value.toFixed(2)}日（${days}日${hours}時間${minutes}分）`;
 }
 
+/** 自分のチームのメンバー1匹の必要時間（何日（何時間））。 */
+function formatTeamHours(hours: number): string {
+	return `${(hours / 24).toFixed(2)}日（${hours.toFixed(1)}時間）`;
+}
+
+/** 不足の個数（小数1桁、.0 は省く）。 */
+function formatShortfallCount(value: number): string {
+	const text = value.toFixed(1);
+	return text.endsWith(".0") ? text.slice(0, -2) : text;
+}
+
+/** 不足1件分の表示（例：ハチミツ 16.9個）。 */
+type ShortfallEntry = { label: string; count: number };
+
+function formatShortfall(entries: ShortfallEntry[]): string {
+	return entries
+		.map((entry) => `${entry.label} ${formatShortfallCount(entry.count)}個`)
+		.join("・");
+}
+
 type RecipeRow = {
 	recipe: PokedayRecipe;
 	finalEnergy: number;
@@ -128,8 +153,19 @@ type RecipeRow = {
 	boxHelpBonusCount: number;
 	/** 自分のボックスの稼働効率と基準の差（%）。ボックス未使用時は null。 */
 	boxDiffPercent: number | null;
-	/** レシピに使われた自分のチーム（アイコン用の idForm と稼働日数）。 */
-	boxTeam: { name: string; idForm: number; workDays: number }[];
+	/** レシピに使われた自分のチーム（アイコン・レベル・食材・必要時間）。 */
+	boxTeam: {
+		name: string;
+		idForm: number;
+		level: number;
+		ingredientNames: IngredientName[];
+		/** 必要時間（時間、0〜24）。0 なら「編成不要」。 */
+		hours: number;
+		/** このメンバーの不足（不足がある食材だけ）。 */
+		shortfall: ShortfallEntry[];
+	}[];
+	/** チーム全体の不足（不足がある食材だけ）。 */
+	boxShortfall: ShortfallEntry[];
 	/** 手動チームかどうか（false なら自動選択）。 */
 	isManual: boolean;
 	/** ピッカーに表示中のチーム（枠順のシリアライズ文字列、空き枠は null）。 */
@@ -252,6 +288,7 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 													display: "flex",
 													alignItems: "center",
 													gap: 1,
+													flexWrap: "wrap",
 												}}
 											>
 												<PokemonIconView
@@ -259,10 +296,33 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 													size={28}
 													label={pokemonLabel(item.iv.pokemonName)}
 												/>
-												{pokemonLabel(item.iv.pokemonName)}
-												（1日{" "}
-												{recipeSupplyPerDay(item, row.recipe).toFixed(1)}
-												個）
+												<Typography variant="body2">
+													{pokemonLabel(item.iv.pokemonName)}{" "}
+													Lv{item.iv.level}
+												</Typography>
+												<Box
+													sx={{
+														display: "flex",
+														alignItems: "center",
+														gap: 0.25,
+													}}
+												>
+													{getIngredientSlotNames(item.iv).map(
+														(name, index) => (
+															<IngredientIconView
+																key={index}
+																name={name}
+																size={18}
+																label={ingredientLabel(name)}
+															/>
+														),
+													)}
+												</Box>
+												<Typography variant="body2">
+													（
+													{recipeSupplyPerDay(item, row.recipe).toFixed(1)}
+													個/日）
+												</Typography>
 											</Box>
 										</MenuItem>
 									))}
@@ -295,9 +355,10 @@ type RecipeDetailProps = {
 	) => void;
 };
 
-/** レシピ1品分の詳細：必要食材・自分のチーム・チーム選択。
+/** レシピ1品分の詳細：必要食材・基準ポケモン・自分のチーム・チーム選択。
  * 食材はアイコン＋個数が主で、名前はアイコンの説明に入れる。
- * 基準の1日供給量と基準ポケモンはアイコンで示す。 */
+ * 基準ポケモンの供給量は折りたたみの中に食材アイコン＋個数/日で示す。
+ * 自分のチームはメンバーごとに必要時間を何日（何時間）で示す。 */
 const RecipeDetail = React.memo(function RecipeDetail({
 	row,
 	mealCount,
@@ -325,9 +386,6 @@ const RecipeDetail = React.memo(function RecipeDetail({
 				}}
 			>
 				{row.recipe.ingredients.map((ingredient) => {
-					const baselineIdForm = baselineIdFormByIngredient.get(
-						ingredient.name,
-					);
 					// OFF の食材は持ち越し（最初から持っている前提）で、
 					// 必要数は 0 として計算から外れる。表示も薄くする。
 					const enabled = ingredientEnabled[ingredient.name] !== false;
@@ -400,27 +458,84 @@ const RecipeDetail = React.memo(function RecipeDetail({
 									{enabled ? "集める" : "持ち越し"}
 								</Typography>
 							</Box>
-							<Typography variant="caption" color="text.secondary">
-								基準
-								{baselineDetailMaps[ingredient.name]?.[
-									ingredient.name
-								]?.total?.toFixed(1) ?? "—"}
-								/日
-							</Typography>
-							{baselineIdForm !== undefined && (
-								<PokemonIconView
-									idForm={baselineIdForm}
-									size={24}
-									label={pokemonLabel(
-										ingredientBaselineSources[ingredient.name]
-											?.pokemonName ?? "",
-									)}
-								/>
-							)}
 						</Box>
 					);
 				})}
 			</Box>
+			{/* 基準ポケモンの供給量は、見たいときだけ開けるよう
+				既定では折りたたんでおく。食材アイコン＋個数/日で示す。 */}
+			<Accordion
+				disableGutters
+				elevation={0}
+				slotProps={{ transition: { unmountOnExit: true } }}
+				sx={{
+					mt: 0.5,
+					backgroundColor: "transparent",
+					"&:before": { display: "none" },
+				}}
+			>
+				<AccordionSummary
+					expandIcon={<ExpandMoreIcon />}
+					sx={{ px: 0, minHeight: 36, "& .MuiAccordionSummary-content": { my: 0.5 } }}
+				>
+					<Typography variant="body2" color="text.secondary">
+						基準ポケモン
+					</Typography>
+				</AccordionSummary>
+				<AccordionDetails sx={{ px: 0, pt: 0, pb: 0.5 }}>
+					<Box
+						sx={{
+							display: "flex",
+							flexWrap: "wrap",
+							gap: 1.5,
+							alignItems: "center",
+						}}
+					>
+						{row.recipe.ingredients.map((ingredient) => {
+							const baselineIdForm = baselineIdFormByIngredient.get(
+								ingredient.name,
+							);
+							const baselineName = pokemonLabel(
+								ingredientBaselineSources[ingredient.name]
+									?.pokemonName ?? "",
+							);
+							const supply =
+								baselineDetailMaps[ingredient.name]?.[
+									ingredient.name
+								]?.total;
+							return (
+								<Box
+									key={ingredient.name}
+									sx={{
+										display: "flex",
+										alignItems: "center",
+										gap: 0.5,
+									}}
+									title={`${baselineName}の${ingredientLabel(ingredient.name)}`}
+								>
+									{baselineIdForm !== undefined && (
+										<PokemonIconView
+											idForm={baselineIdForm}
+											size={24}
+											label={baselineName}
+										/>
+									)}
+									<IngredientIconView
+										name={ingredient.name}
+										size={22}
+										label={ingredientLabel(ingredient.name)}
+									/>
+									<Typography variant="body2">
+										{supply === undefined
+											? "—"
+											: `${supply.toFixed(1)}個/日`}
+									</Typography>
+								</Box>
+							);
+						})}
+					</Box>
+				</AccordionDetails>
+			</Accordion>
 			{row.boxTeam.length > 0 && (
 				<Box sx={{ mt: 0.5 }}>
 					{/* ラベルとメンバーを同じ flex 行に入れると、1匹目だけが
@@ -432,6 +547,12 @@ const RecipeDetail = React.memo(function RecipeDetail({
 						{row.boxHelpBonusCount > 0 &&
 							`おてつだいボーナス${row.boxHelpBonusCount}匹分を適用`}
 					</Typography>
+					{row.boxShortfall.length > 0 && (
+						<Typography variant="body2" color="error.main">
+							不足：{formatShortfall(row.boxShortfall)}
+							（24時間では集め切れません）
+						</Typography>
+					)}
 					<Box
 						sx={{
 							display: "flex",
@@ -463,7 +584,34 @@ const RecipeDetail = React.memo(function RecipeDetail({
 									/>
 								</Box>
 								<Typography variant="body2">
-									{member.name}（{member.workDays.toFixed(2)}日）
+									{member.name} Lv{member.level}
+								</Typography>
+								<Box
+									sx={{
+										display: "flex",
+										alignItems: "center",
+										gap: 0.25,
+									}}
+								>
+									{member.ingredientNames.map((name, index) => (
+										<IngredientIconView
+											key={index}
+											name={name}
+											size={18}
+											label={ingredientLabel(name)}
+										/>
+									))}
+								</Box>
+								<Typography variant="body2">
+									{member.hours <= 0 ? (
+										"編成不要"
+									) : (
+										<>
+											{formatTeamHours(member.hours)}
+											{member.shortfall.length > 0 &&
+												` +不足${formatShortfall(member.shortfall)}`}
+										</>
+									)}
 								</Typography>
 							</Box>
 						))}
@@ -585,6 +733,57 @@ const RecipeCard = React.memo(function RecipeCard(
 
 /** 食材→レシピ逆引きはレシピ定義だけから決まるので、モジュールで一度だけ作る。 */
 const RECIPES_BY_INGREDIENT = getRecipesByIngredient();
+
+type DetailMapCompute = (
+	item: PokemonBoxItem,
+) => Partial<Record<string, PokedayIngredientDailyDetail>>;
+
+/**
+ * ボックス全体の供給量マップを、項目単位（id＋シリアライズ文字列）で
+ * キャッシュしながら作る。100匹規模で1匹の編集のたびに全員分を
+ * 再計算しないため。パラメータが変わったらキャッシュは破棄する。
+ */
+function useCachedDetailMaps(
+	boxEntries: BoxEntry[],
+	parameter: StrengthParameter,
+	compute: DetailMapCompute,
+): BoxDetailMaps {
+	const stateRef = React.useRef<{
+		parameter: StrengthParameter | null;
+		compute: DetailMapCompute | null;
+		cache: Map<string, Partial<Record<string, PokedayIngredientDailyDetail>>>;
+	}>({ parameter: null, compute: null, cache: new Map() });
+	return React.useMemo(() => {
+		const state = stateRef.current;
+		if (state.parameter !== parameter || state.compute !== compute) {
+			state.parameter = parameter;
+			state.compute = compute;
+			state.cache = new Map();
+		}
+		const cache = state.cache;
+		const maps: BoxDetailMaps = new Map();
+		const currentKeys = new Set<string>();
+		for (const entry of boxEntries) {
+			const key = `${entry.item.id}:${entry.item.serialize()}`;
+			currentKeys.add(key);
+			let detail = cache.get(key);
+			if (detail === undefined) {
+				detail = compute(entry.item);
+				cache.set(key, detail);
+			}
+			maps.set(entry.item.id, detail);
+		}
+		// 編集・削除で残った古いキーは、たまったら掃除する。
+		if (cache.size > currentKeys.size + 32) {
+			for (const key of [...cache.keys()]) {
+				if (!currentKeys.has(key)) {
+					cache.delete(key);
+				}
+			}
+		}
+		return maps;
+	}, [boxEntries, parameter, compute]);
+}
 
 /** 食材 ON/OFF が未記録のレシピに渡す空マップ（memo を効かせるため共有する）。 */
 const EMPTY_INGREDIENT_ENABLED: Partial<Record<string, boolean>> = {};
@@ -743,43 +942,36 @@ export default function PokedayApp(): React.JSX.Element {
 	// ボックス一覧の「1日供給」表示にも使うため、チェックOFFの分も含めて
 	// ボックス全体で計算する。チーム選択に使うのはチェック済みだけ。
 	// 100匹規模で1匹の編集のたびに全員分を再計算しないよう、
-	// 項目ごとに（id＋シリアライズ文字列）でキャッシュし、変わった
-	// 項目だけを計算し直す。おてつだい条件が変わったら全て破棄する。
-	const detailCacheRef = React.useRef<{
-		parameter: typeof helpParameter | null;
-		cache: Map<string, ReturnType<typeof getDailyIngredientDetailMap>>;
-	}>({ parameter: null, cache: new Map() });
-	const boxDetailMaps: BoxDetailMaps = React.useMemo(() => {
-		const state = detailCacheRef.current;
-		if (state.parameter !== helpParameter) {
-			state.parameter = helpParameter;
-			state.cache = new Map();
-		}
-		const cache = state.cache;
-		const maps: BoxDetailMaps = new Map();
-		const currentKeys = new Set<string>();
-		for (const entry of boxEntries) {
-			const key = `${entry.item.id}:${entry.item.serialize()}`;
-			currentKeys.add(key);
-			let detail = cache.get(key);
-			if (detail === undefined) {
-				detail = getDailyIngredientDetailMap(entry.item, {
-					parameter: helpParameter,
-				});
-				cache.set(key, detail);
-			}
-			maps.set(entry.item.id, detail);
-		}
-		// 編集・削除で残った古いキーは、たまったら掃除する。
-		if (cache.size > currentKeys.size + 32) {
-			for (const key of [...cache.keys()]) {
-				if (!currentKeys.has(key)) {
-					cache.delete(key);
-				}
-			}
-		}
-		return maps;
-	}, [boxEntries, helpParameter]);
+	// 項目ごとにキャッシュする（useCachedDetailMaps）。
+	// おてつだい条件が変わったら全て破棄する。
+	const computeTotalDetail = React.useCallback<DetailMapCompute>(
+		(item) => getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+		[helpParameter],
+	);
+	const boxDetailMaps = useCachedDetailMaps(
+		boxEntries,
+		helpParameter,
+		computeTotalDetail,
+	);
+
+	// 起きている時間帯ぶんの供給量（時間モデル用）。上流の period に
+	// 起きている時間を渡して計算する。寝ている時間帯ぶんは
+	// 24時間の供給量から差し引いて求める（calculateBoxRecipeResult）。
+	const computeAwakeDetail = React.useCallback<DetailMapCompute>(
+		(item) =>
+			getDailyIngredientDetailMapWithStrengthParameter(
+				item,
+				helpParameter,
+				0,
+				getAwakeAsleepWindow(helpParameter).awakeHours,
+			),
+		[helpParameter],
+	);
+	const awakeBoxDetailMaps = useCachedDetailMaps(
+		boxEntries,
+		helpParameter,
+		computeAwakeDetail,
+	);
 
 	// 基準ポケモンの1日あたり食材供給量（全レシピの食材分を一度だけ計算する）。
 	const baselineDetailMaps = React.useMemo(
@@ -796,6 +988,7 @@ export default function PokedayApp(): React.JSX.Element {
 	// 全レシピのチームを組み直し、スナップショットとして固定する。
 	// 自動選択が走るのはこのタイミングだけ。
 	const handleAutoTeam = React.useCallback(() => {
+		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 		const next: AutoTeams = {};
 		for (const group of pokedayRecipeGroups) {
 			for (const recipe of group.recipes) {
@@ -807,6 +1000,12 @@ export default function PokedayApp(): React.JSX.Element {
 					checkedBoxItems,
 					{ ...recipe, ingredients: enabledIngredients },
 					boxDetailMaps,
+					{
+						awakeDetailMaps: awakeBoxDetailMaps,
+						mealCount,
+						awakeHours,
+						asleepHours,
+					},
 				);
 				next[recipe.name] = {
 					members: team.map((item) => item.serialize()),
@@ -817,7 +1016,14 @@ export default function PokedayApp(): React.JSX.Element {
 			}
 		}
 		setAutoTeams(next);
-	}, [checkedBoxItems, boxDetailMaps, ingredientEnabled]);
+	}, [
+		checkedBoxItems,
+		boxDetailMaps,
+		awakeBoxDetailMaps,
+		ingredientEnabled,
+		helpParameter,
+		mealCount,
+	]);
 
 	const rowsByGroup = React.useMemo(() => {
 		return pokedayRecipeGroups.map((group) => {
@@ -878,6 +1084,7 @@ export default function PokedayApp(): React.JSX.Element {
 						helpParameter,
 						mealCount,
 						detailMaps: boxDetailMaps,
+						awakeDetailMaps: awakeBoxDetailMaps,
 						team: displayTeam,
 					});
 				} else if (snapshot === undefined || displayTeam.length === 0) {
@@ -886,6 +1093,9 @@ export default function PokedayApp(): React.JSX.Element {
 						totalDays: null,
 						energyPerDay: null,
 						workDaysByPokemon: [],
+						hoursByPokemon: [],
+						shortfall: [],
+						memberShortfall: [],
 						helpBonusCount: 0,
 					};
 				} else {
@@ -902,6 +1112,7 @@ export default function PokedayApp(): React.JSX.Element {
 						helpParameter,
 						mealCount,
 						detailMaps: boxDetailMaps,
+						awakeDetailMaps: awakeBoxDetailMaps,
 						team: displayTeam,
 					});
 				}
@@ -922,7 +1133,19 @@ export default function PokedayApp(): React.JSX.Element {
 					boxTeam: boxResult.team.map((item, index) => ({
 						name: pokemonLabel(item.iv.pokemonName),
 						idForm: item.iv.idForm,
-						workDays: boxResult.workDaysByPokemon[index] ?? 0,
+						level: item.iv.level,
+						ingredientNames: getIngredientSlotNames(item.iv),
+						hours: boxResult.hoursByPokemon[index] ?? 0,
+						shortfall: (boxResult.memberShortfall[index] ?? []).map(
+							(entry) => ({
+								label: ingredientLabel(entry.name),
+								count: entry.count,
+							}),
+						),
+					})),
+					boxShortfall: boxResult.shortfall.map((entry) => ({
+						label: ingredientLabel(entry.name),
+						count: entry.count,
 					})),
 					isManual,
 					// ピッカーの初期表示は現在使っているチーム（手動がなければ自動）。
@@ -945,6 +1168,7 @@ export default function PokedayApp(): React.JSX.Element {
 		baselineDetailMaps,
 		checkedBoxItems,
 		boxDetailMaps,
+		awakeBoxDetailMaps,
 		manualTeams,
 		autoTeams,
 		ingredientEnabled,
@@ -1506,7 +1730,14 @@ export default function PokedayApp(): React.JSX.Element {
 			</Accordion>
 			<Typography variant="caption" color="text.secondary" sx={{ mt: 2, display: "block" }}>
 				稼働効率＝最終エナジー×食数÷合計稼働日数。大きいほど効率がよい。
-				合計稼働日数はチーム合計の稼働日数（並行稼働の合計）で、カレンダー日数ではない。
+				基準の合計稼働日数は、基準ポケモンが並行して働く日数の合計です。
+				自分のチームの必要時間は、起きている時間（15.5時間）を先に使い、
+				足りなければ寝ている時間（8.5時間）も使って計算します
+				（タップ頻度で時間帯ごとの集める速さが変わります）。
+				1匹の上限は24時間で、上限でも集め切れない分は「不足」として
+				表示し、その料理の稼働効率（自分）は「—」になります。
+				合計稼働日数（自分）はメンバー全員の必要時間の合計 ÷ 24時間です。
+				必要時間が0のメンバーは「編成不要」です。
 				自分のボックスのチームは、ステップ3の「自動編成」を押したときだけ組みます。
 				必要な食材をすべて持って来られる顔ぶれを優先し、そのうえで稼働日数が少なくなるように選びます。
 				食材のON/OFFやボックスの変更は、次にボタンを押すまで自分のチームには反映されません

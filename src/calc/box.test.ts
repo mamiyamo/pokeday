@@ -11,8 +11,6 @@ import {
 	calculateMinimumWorkDaysDetail,
 	createPokedayHelpParameterWith,
 	getDailyIngredientDetailMap,
-	getDailyIngredientDetailMapWithStrengthParameter,
-	getRecipeFinalEnergy,
 } from "./Pokeday";
 import {
 	BOX_SORT_STORAGE_KEY,
@@ -205,7 +203,7 @@ describe("calculateBoxRecipeResult", () => {
 	});
 	const recipe = recipeByName("みつあつめチョコワッフル");
 
-	test("既知のボックスで回帰値と一致する", () => {
+	test("既知のボックスでは新しい時間モデルの値と一致する", () => {
 		const result = calculateBoxRecipeResult({
 			items: makeBox(),
 			recipe,
@@ -219,21 +217,54 @@ describe("calculateBoxRecipeResult", () => {
 			"Toxicroak",
 			"Absol",
 		]);
-		// 期待値は元のダイアログと同じ計算経路（24時間・常時タップ・
-		// 元気満タン・睡眠100・好物のきのみなし）で求めたもの。
-		expect(result.totalDays).toBeCloseTo(4.410023285284809, 9);
-		expect(result.energyPerDay).toBeCloseTo(27910.736981981892, 6);
-		expect(result.workDaysByPokemon).toHaveLength(4);
-		expect(result.workDaysByPokemon[0]).toBeCloseTo(1.173921776843877, 9);
-		// 効率式：エナジー ÷ 稼働日数（基準版と同一の式）。
-		expect(result.energyPerDay).toBeCloseTo(
-			(getRecipeFinalEnergy(recipe, parameter) * 3) /
-				(result.totalDays ?? 1),
+		// 新しい時間モデル（2026-12-05）：1匹の上限は24時間。
+		// このボックスでは LP の割り当てが全員1日を超える
+		// （後述の配線チェック参照）ため、全員24時間でも集め切れず、
+		// 合計稼働日数・効率は出ない（不足だけが表示される）。
+		expect(result.totalDays).toBeNull();
+		expect(result.energyPerDay).toBeNull();
+		expect(result.hoursByPokemon).toEqual([24, 24, 24, 24]);
+		expect(result.workDaysByPokemon).toEqual([1, 1, 1, 1]);
+		// 不足＝必要数 − 全員が24時間で集める量。
+		expect(result.shortfall.map((entry) => entry.name)).toEqual([
+			"honey",
+			"corn",
+			"oil",
+			"cacao",
+		]);
+		expect(result.shortfall[0]?.count).toBeCloseTo(16.889611344895286, 6);
+		expect(result.shortfall[1]?.count).toBeCloseTo(0.313647626074399, 6);
+		expect(result.shortfall[2]?.count).toBeCloseTo(14.975512371972684, 6);
+		expect(result.shortfall[3]?.count).toBeCloseTo(1.100803166256462, 6);
+		// メンバーごとの不足（ハチミツはフシギバナだけが担当）。
+		expect(result.memberShortfall[0]?.[0]?.name).toBe("honey");
+		expect(result.memberShortfall[0]?.[0]?.count).toBeCloseTo(
+			16.889611344895286,
 			6,
 		);
 	});
 
-	test("配線チェック：直接のLP計算と一致する", () => {
+	test("1食分なら24時間に収まり、合計稼働日数と効率が出る", () => {
+		const result = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+		});
+		expect(result.shortfall).toEqual([]);
+		// 必要時間は全員が起きている時間帯（15.5時間）に収まる。
+		expect(result.hoursByPokemon[0]).toBeCloseTo(9.391374214751, 6);
+		expect(result.hoursByPokemon[1]).toBeCloseTo(8.020111533291557, 6);
+		expect(result.hoursByPokemon[2]).toBeCloseTo(9.738706861854029, 6);
+		expect(result.hoursByPokemon[3]).toBeCloseTo(8.129993672381852, 6);
+		// 合計稼働日数 = 時間の合計 ÷ 24。効率は従来と同じ値になる
+		// （3食分の旧モデル 4.41日 / 27,910.74 と比例関係）。
+		expect(result.totalDays).toBeCloseTo(1.4700077617616014, 9);
+		expect(result.energyPerDay).toBeCloseTo(27910.736981981892, 6);
+	});
+
+	test("配線チェック：割り当て（LP）は従来どおりで、時間モデルが上限をかける", () => {
 		const items = makeBox();
 		const result = calculateBoxRecipeResult({
 			items,
@@ -254,7 +285,11 @@ describe("calculateBoxRecipeResult", () => {
 			),
 		);
 		const direct = calculateMinimumWorkDaysDetail(requirements, rates);
-		expect(result.totalDays).toBeCloseTo(direct?.totalDays ?? 0, 9);
+		// LP の割り当て自体は従来モデルと同じ（合計4.41日・全員1日超）。
+		expect(direct?.totalDays).toBeCloseTo(4.410023285284809, 9);
+		expect(direct?.workDaysByPokemon[0]).toBeCloseTo(1.173921776843877, 9);
+		// 時間モデルでは1匹24時間が上限のため集め切れない。
+		expect(result.totalDays).toBeNull();
 	});
 
 	test("空のボックスは null を返す", () => {
@@ -270,10 +305,12 @@ describe("calculateBoxRecipeResult", () => {
 		expect(result.team).toEqual([]);
 	});
 
-	test("明示チームは自動選択を使わず、そのままLPにかける", () => {
+	test("明示チームは自動選択を使わず、そのまま使う", () => {
 		const items = makeBox();
-		// フシギバナ＋アブソルの2匹だけでは、自動チーム（4匹）より
-		// 大幅に稼働日数が増える（アブソルはこのレシピでは働かない）。
+		// フシギバナ＋アブソルの2匹だけの手動チーム。
+		// LP の割り当ては全てフシギバナに行くが、再配分でアブソルも
+		// カカオ担当として24時間働く。それでもコーン・オイルは
+		// ほぼ集まらない（フシギバナのわずかな分だけ）。
 		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
 		const manualTeam = [byName.get("Venusaur")!, byName.get("Absol")!];
 		const result = calculateBoxRecipeResult({
@@ -288,18 +325,23 @@ describe("calculateBoxRecipeResult", () => {
 			"Venusaur",
 			"Absol",
 		]);
-		expect(result.totalDays).toBeCloseTo(139.43016120835193, 9);
-		expect(result.energyPerDay).toBeCloseTo(882.7860409346426, 6);
-		const auto = calculateBoxRecipeResult({
-			items,
-			recipe,
-			parameter,
-			helpParameter,
-			mealCount: 3,
-		});
-		expect(result.totalDays).toBeGreaterThan(auto.totalDays ?? 0);
-		expect(result.energyPerDay).toBeLessThan(auto.energyPerDay ?? 0);
-		// 配線チェック：直接のLP計算とも一致する。
+		// 24時間では集め切れないので合計稼働日数・効率は出ない。
+		expect(result.totalDays).toBeNull();
+		expect(result.energyPerDay).toBeNull();
+		expect(result.hoursByPokemon).toEqual([24, 24]);
+		expect(result.shortfall.map((entry) => entry.name)).toEqual([
+			"honey",
+			"corn",
+			"oil",
+			"cacao",
+		]);
+		expect(result.shortfall[1]?.count).toBeCloseTo(83.39754785283165, 6);
+		expect(result.shortfall[3]?.count).toBeCloseTo(1.100803166256462, 6);
+		// 不足は全てフシギバナの分として表示される（アブソルは担当分を
+		// 集め切っている）。
+		expect(result.memberShortfall[0]).toHaveLength(4);
+		expect(result.memberShortfall[1]).toEqual([]);
+		// 割り当て（LP）自体は従来どおり 139.43日（全てフシギバナ）。
 		const requirements = recipe.ingredients.map(
 			(ingredient) => ingredient.count * 3,
 		);
@@ -312,7 +354,11 @@ describe("calculateBoxRecipeResult", () => {
 			),
 		);
 		const direct = calculateMinimumWorkDaysDetail(requirements, rates);
-		expect(result.totalDays).toBeCloseTo(direct?.totalDays ?? 0, 9);
+		expect(direct?.totalDays).toBeCloseTo(139.43016120835193, 9);
+		expect(direct?.workDaysByPokemon).toEqual([
+			expect.closeTo(139.43016120835193, 9),
+			0,
+		]);
 	});
 
 	test("明示チームが食材をまかなえないと null を返す", () => {
@@ -329,7 +375,18 @@ describe("calculateBoxRecipeResult", () => {
 		expect(result.team.map((item) => item.iv.pokemonName)).toEqual(["Absol"]);
 		expect(result.totalDays).toBeNull();
 		expect(result.energyPerDay).toBeNull();
-		expect(result.workDaysByPokemon).toEqual([]);
+		// カカオ担当として24時間フルで働く扱いになり、
+		// 他の食材は必要数がそのまま不足になる。
+		expect(result.hoursByPokemon).toEqual([24]);
+		expect(result.workDaysByPokemon).toEqual([1]);
+		expect(result.shortfall.map((entry) => entry.name)).toEqual([
+			"honey",
+			"corn",
+			"oil",
+			"cacao",
+		]);
+		expect(result.shortfall[0]?.count).toBe(114);
+		expect(result.shortfall[3]?.count).toBeCloseTo(1.7032553134248047, 6);
 	});
 
 	test("明示の空チームは null を返す", () => {
@@ -375,7 +432,7 @@ describe("calculateBoxRecipeResult", () => {
 			mealCount: 3,
 		});
 		expect(result.helpBonusCount).toBe(2);
-		// ボーナスなしの同じ顔ぶれより稼働日数が減り、効率が上がる。
+		// ボーナスなしの同じ顔ぶれより不足が減り、必要時間も減る。
 		const plain = calculateBoxRecipeResult({
 			items: makeBox(),
 			recipe,
@@ -384,24 +441,17 @@ describe("calculateBoxRecipeResult", () => {
 			mealCount: 3,
 		});
 		expect(plain.helpBonusCount).toBe(0);
-		expect(result.totalDays).toBeLessThan(plain.totalDays ?? Infinity);
-		expect(result.energyPerDay).toBeGreaterThan(plain.energyPerDay ?? 0);
-		// 配線チェック：helpBonusCount=2 で供給量を取り直した直接計算と一致する。
-		const requirements = recipe.ingredients.map(
-			(ingredient) => ingredient.count * 3,
-		);
-		const rates = result.team.map((item) =>
-			recipe.ingredients.map(
-				(ingredient) =>
-					getDailyIngredientDetailMapWithStrengthParameter(
-						item,
-						helpParameter,
-						2,
-					)[ingredient.name]?.total ?? 0,
-			),
-		);
-		const direct = calculateMinimumWorkDaysDetail(requirements, rates);
-		expect(result.totalDays).toBeCloseTo(direct?.totalDays ?? 0, 9);
+		const shortfallSum = (r: typeof result) =>
+			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
+		const hoursSum = (r: typeof result) =>
+			r.hoursByPokemon.reduce((sum, hours) => sum + hours, 0);
+		// ボーナスなしでは4食材とも不足する（合計 約33.3個）が、
+		// おてボ2匹分で不足はオイルだけ（約7.3個）まで減る。
+		expect(shortfallSum(plain)).toBeCloseTo(33.27957450919883, 6);
+		expect(result.shortfall.map((entry) => entry.name)).toEqual(["oil"]);
+		expect(result.shortfall[0]?.count).toBeCloseTo(7.266748900416118, 6);
+		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
+		expect(hoursSum(result)).toBeLessThan(hoursSum(plain));
 	});
 });
 
@@ -770,11 +820,14 @@ describe("updateBoxEntry（編集）", () => {
 		});
 	}
 
-	test("レベルを下げると1日供給量が減り、稼働日数が増えて効率が下がる", () => {
+	test("レベルを下げると1日供給量が減り、不足が増える", () => {
 		const entries = makeBox().map((item) => ({ item, enabled: true }));
 		const before = boxResult(entries);
-		expect(before.totalDays).toBeCloseTo(4.410023285284809, 9);
-		expect(before.energyPerDay).toBeCloseTo(27910.736981981892, 6);
+		// 時間モデルでは、このボックスは3食分を24時間で集め切れない。
+		expect(before.totalDays).toBeNull();
+		const shortfallSum = (r: typeof before) =>
+			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
+		expect(shortfallSum(before)).toBeCloseTo(33.27957450919883, 6);
 
 		// フシギバナ（ハニー担当）を Lv60 → Lv30 にする。
 		const edited = editEntry(entries[0]!, { level: 30 });
@@ -794,16 +847,18 @@ describe("updateBoxEntry（編集）", () => {
 			entries[2]!,
 			entries[3]!,
 		]);
-		expect(after.totalDays).toBeGreaterThan(before.totalDays ?? 0);
-		expect(after.energyPerDay).toBeLessThan(before.energyPerDay ?? 0);
+		expect(after.totalDays).toBeNull();
+		expect(shortfallSum(after)).toBeGreaterThan(shortfallSum(before));
 	});
 
-	test("スキルレベルを上げると供給量が増え、稼働日数が減って効率が上がる", () => {
+	test("スキルレベルを上げると供給量が増え、不足が減る", () => {
 		// フシギバナのメインスキルは「食材ゲットS」で、スキルレベルが
 		// 上がると発動で得られる食材が増える。食材ゲットSの最大
 		// スキルレベルは 7（上流がスキルごとにクランプする）。
 		const entries = makeBox().map((item) => ({ item, enabled: true }));
 		const before = boxResult(entries);
+		const shortfallSum = (r: typeof before) =>
+			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
 		const edited = editEntry(entries[0]!, { skillLevel: 7 });
 		expect(edited.item.iv.skillLevel).toBe(7);
 		const honeyBefore = getDailyIngredientDetailMap(entries[0]!.item, {
@@ -819,8 +874,7 @@ describe("updateBoxEntry（編集）", () => {
 			entries[2]!,
 			entries[3]!,
 		]);
-		expect(after.totalDays).toBeLessThan(before.totalDays ?? 0);
-		expect(after.energyPerDay).toBeGreaterThan(before.energyPerDay ?? 0);
+		expect(shortfallSum(after)).toBeLessThan(shortfallSum(before));
 	});
 
 	test("編集は保存キーで往復し、候補フラグ・属性・IDを引き継ぐ", () => {
@@ -1023,7 +1077,7 @@ describe("ingredient enabled（集める／持ち越し）", () => {
 		expect(backOn).toEqual({});
 	});
 
-	test("OFF の食材はボックスの LP からも外れ、稼働日数が減る", () => {
+	test("OFF の食材はボックスの計算からも外れ、不足が減る", () => {
 		const items = makeBox();
 		const recipe = recipeByName("みつあつめチョコワッフル");
 		const parameter = createStrengthParameter({
@@ -1036,6 +1090,8 @@ describe("ingredient enabled（集める／持ち越し）", () => {
 		const helpParameter = createPokedayHelpParameterWith({
 			helpBonusCount: 0,
 		});
+		const shortfallSum = (r: ReturnType<typeof calculateBoxRecipeResult>) =>
+			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
 		const allOn = calculateBoxRecipeResult({
 			items,
 			recipe,
@@ -1055,14 +1111,17 @@ describe("ingredient enabled（集める／持ち越し）", () => {
 			helpParameter,
 			mealCount: 3,
 		});
-		expect(allOn.totalDays).not.toBeNull();
-		expect(honeyOff.totalDays).not.toBeNull();
-		expect(honeyOff.totalDays as number).toBeLessThan(
-			allOn.totalDays as number,
-		);
-		expect(honeyOff.energyPerDay as number).toBeGreaterThan(
-			allOn.energyPerDay as number,
-		);
+		// どちらの場合も3食分は24時間で集め切れないが、ハチミツを
+		// 持ち越しにすると、その分だけ不足が減る。
+		expect(allOn.totalDays).toBeNull();
+		expect(honeyOff.totalDays).toBeNull();
+		expect(honeyOff.shortfall.map((entry) => entry.name)).toEqual([
+			"corn",
+			"oil",
+			"cacao",
+		]);
+		expect(shortfallSum(honeyOff)).toBeLessThan(shortfallSum(allOn));
+		expect(shortfallSum(honeyOff)).toBeCloseTo(16.389963164303545, 6);
 	});
 });
 
@@ -1230,9 +1289,34 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 		);
 	}
 
+	/**
+	 * 起きている時間帯ぶんの偽装マップ。合計に 15.5/24 を掛けて作る
+	 * （時間帯ごとのレートが均一になる分け方）。
+	 */
+	function fakeAwakeDetailMaps(
+		items: PokemonBoxItem[],
+		totalsByIndex: Partial<Record<string, number>>[],
+	) {
+		return new Map(
+			items.map((item, index) => {
+				const detail: Record<
+					string,
+					{ base: number; skill: number; total: number }
+				> = {};
+				for (const [name, total] of Object.entries(totalsByIndex[index] ?? {})) {
+					if (total !== undefined) {
+						const awake = (total * 15.5) / 24;
+						detail[name] = { base: awake, skill: 0, total: awake };
+					}
+				}
+				return [item.id, detail] as const;
+			}),
+		);
+	}
+
 	test("供給量上位だけでは欠ける食材を、少量でも持って来るポケモンで補う", () => {
 		// 上位5匹はハニー・コーン・オイルしか持って来ず、カカオが欠ける。
-		// 6匹目だけがカカオを持って来る（供給量は一番少ない）。
+		// 6匹目だけがカカオを持って来る（供給量の合計は一番少ない）。
 		const items = [
 			"Venusaur",
 			"Charizard",
@@ -1241,14 +1325,16 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 			"Pikachu",
 			"Dragonite",
 		].map((name) => makeItem(name));
-		const detailMaps = fakeDetailMaps(items, [
+		const totals = [
 			{ honey: 50, corn: 50, oil: 50 },
 			{ honey: 45, corn: 45, oil: 45 },
 			{ honey: 40, corn: 40, oil: 40 },
 			{ honey: 35, corn: 35, oil: 35 },
 			{ honey: 30, corn: 30, oil: 30 },
-			{ cacao: 20 },
-		]);
+			{ cacao: 25 },
+		];
+		const detailMaps = fakeDetailMaps(items, totals);
+		const awakeDetailMaps = fakeAwakeDetailMaps(items, totals);
 
 		// 旧方式（供給量の合計が多い上位5匹）ではカカオを誰も持って
 		// 来られないため、LP は計算不能になる。
@@ -1282,21 +1368,44 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 			),
 		).toEqual(team.map((item) => item.serialize()));
 
-		// そのチームなら LP が解けて、有限の稼働日数になる。
-		const result = calculateBoxRecipeResult({
+		// 1食分なら24時間に収まる：カカオ担当は 21個 ÷ 25個/日 で
+		// 20.16時間、他の担当は先頭の1匹が 18.24時間で、残りは0時間。
+		const oneMeal = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			detailMaps,
+			awakeDetailMaps,
+		});
+		expect(oneMeal.team.map((item) => item.iv.pokemonName)).toContain(
+			"Dragonite",
+		);
+		expect(oneMeal.shortfall).toEqual([]);
+		expect(oneMeal.totalDays).toBeCloseTo(1.6, 9);
+		const dragoniteIndex = oneMeal.team.findIndex(
+			(item) => item.iv.pokemonName === "Dragonite",
+		);
+		expect(oneMeal.hoursByPokemon[dragoniteIndex]).toBeCloseTo(20.16, 9);
+
+		// 3食分ではカカオ担当が24時間でも届かない（63個 ÷ 25個/日）。
+		// 他の食材は残りのメンバーが肩代わりして集め切るため、
+		// 不足はカカオ 38個（63 − 25）だけになる。
+		const threeMeals = calculateBoxRecipeResult({
 			items,
 			recipe,
 			parameter,
 			helpParameter,
 			mealCount: 3,
 			detailMaps,
+			awakeDetailMaps,
 		});
-		expect(result.team.map((item) => item.iv.pokemonName)).toContain(
-			"Dragonite",
-		);
-		expect(result.totalDays).not.toBeNull();
-		expect(Number.isFinite(result.totalDays ?? NaN)).toBe(true);
-		expect(result.energyPerDay).not.toBeNull();
+		expect(threeMeals.totalDays).toBeNull();
+		expect(threeMeals.energyPerDay).toBeNull();
+		expect(threeMeals.shortfall).toHaveLength(1);
+		expect(threeMeals.shortfall[0]?.name).toBe("cacao");
+		expect(threeMeals.shortfall[0]?.count).toBeCloseTo(38, 6);
 	});
 
 	test("全食材をまかなえないボックスでは、まかなえる食材の数を最大化する", () => {
@@ -1304,14 +1413,16 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 		const items = ["Venusaur", "Charizard", "Blastoise", "Gengar", "Pikachu", "Dragonite"].map(
 			(name) => makeItem(name),
 		);
-		const detailMaps = fakeDetailMaps(items, [
+		const totals = [
 			{ honey: 50 },
 			{ corn: 50 },
 			{ oil: 50 },
 			{ honey: 40, corn: 40 },
 			{ honey: 30, oil: 30 },
 			{ corn: 20, oil: 20 },
-		]);
+		];
+		const detailMaps = fakeDetailMaps(items, totals);
+		const awakeDetailMaps = fakeAwakeDetailMaps(items, totals);
 		const team = selectRecipeTeam(items, recipe, detailMaps);
 		expect(team).toHaveLength(5);
 		// ハニー・コーン・オイルの3種はまかなえている（カカオは不可能）。
@@ -1334,9 +1445,16 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 			helpParameter,
 			mealCount: 3,
 			detailMaps,
+			awakeDetailMaps,
 		});
 		expect(result.totalDays).toBeNull();
 		expect(result.energyPerDay).toBeNull();
+		// 不足はカカオの必要数そのまま（63個）と、選ばれた5匹では
+		// あと4個届かないオイル。
+		expect(result.shortfall).toEqual([
+			{ name: "oil", count: 4 },
+			{ name: "cacao", count: 63 },
+		]);
 	});
 });
 

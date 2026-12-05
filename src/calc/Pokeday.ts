@@ -280,6 +280,330 @@ export function calculateMinimumWorkDays(
 }
 
 /**
+ * 上流 Energy の1日の内訳（起きている時間・寝ている時間）。
+ * 上流では睡眠スコアから睡眠時間（分）= スコア × 510 / 100 が決まり、
+ * 起床から就寝まで（1440 − 睡眠時間）が起きている時間になる。
+ * Pokeday では睡眠スコアは100固定なので、起きている時間 15.5時間・
+ * 寝ている時間 8.5時間になる。
+ */
+export type AwakeAsleepWindow = {
+    awakeHours: number;
+    asleepHours: number;
+};
+
+export function getAwakeAsleepWindow(
+    parameter: Pick<StrengthParameter, 'sleepScore'>,
+): AwakeAsleepWindow {
+    const sleepMinutes = (parameter.sleepScore * 510) / 100;
+    return {
+        awakeHours: (1440 - sleepMinutes) / 60,
+        asleepHours: sleepMinutes / 60,
+    };
+}
+
+/**
+ * 起きている時間帯だけの1日供給量（詳細マップ）。
+ * 上流の HelpCount は period（時間）を渡すと、その時間ぶんだけを
+ * 起床からの経過として計算する。period = 起きている時間にすると
+ * 就寝前の窓だけが計算され、タップ頻度（起きている間）もそのまま
+ * 効く。寝ている時間帯の供給量は「24時間の供給量 − これ」で得る
+ * （睡眠中の計算は起きている間のシミュレーション状態を引き継ぐため、
+ * 差し引きが最も整合する）。
+ */
+export function getDailyIngredientAwakeDetailMap(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
+    const { awakeHours } = getAwakeAsleepWindow(parameter);
+    return getDailyIngredientDetailMapWithStrengthParameter(
+        boxItem,
+        parameter,
+        helpBonusCount,
+        awakeHours,
+    );
+}
+
+export type TeamWorkHoursResult = {
+    /**
+     * チーム合計の稼働日数（メンバー全員の時間の合計 ÷ 24時間）。
+     * 24時間では集め切れない食材があるときは null。
+     */
+    totalDays: number | null;
+    /** メンバーごとの必要時間（時間、0〜24。入力と同じ並び）。 */
+    hoursByPokemon: number[];
+    /** チーム全体の不足（食材順。集め切れる食材は 0）。 */
+    shortfallByIngredient: number[];
+    /**
+     * メンバーごとの不足（食材順）。チームに不足がある食材について、
+     * チームの不足を「LP の割り当て − 24時間で集めた量」のギャップに
+     * 比例して配分したもの（合計はチームの不足と一致する）。
+     * チームとして集め切れる食材については 0（他のメンバーの
+     * 多めの収穫でまかなえている分は不足として数えない）。
+     */
+    memberShortfallByIngredient: number[][];
+};
+
+const HOURS_EPSILON = 1e-6;
+
+/**
+ * 自分のチームの「必要時間」を計算する新しいモデル。
+ *
+ * 考え方（ユーザーの指定）:
+ * - ポケモンは起きている時間と寝ている時間で集める速さが違う
+ *   （タップ頻度が違うため）。まず起きている時間を入れて計算し、
+ *   足りなければ寝ている時間も入れる。
+ * - 1匹の時間は24時間（1日）が上限。24時間でも割り当てを
+ *   集め切れない分は「不足」になる。
+ *
+ * 手順:
+ * 1. 割り当て: 従来の LP（calculateMinimumWorkDaysDetail）を
+ *    1日供給量（起きている時間帯＋寝ている時間帯）に対して解き、
+ *    メンバーごとの担当量（食材ごと）を決める。
+ * 2. 時間への変換: メンバーごとに、担当量を「起きている時間帯の
+ *    レート（個/時）→ 寝ている時間帯のレート」の順で集めるのに
+ *    かかる時間を求める（食材は並行して集まるので、最も遅い
+ *    食材に合わせる）。24時間で打ち切る。
+ * 3. 再配分: 上限に達したメンバーの不足を、まだ24時間に
+ *    達していないメンバーが肩代わりできる場合は肩代わりする
+ *    （LP の割り当てが偏っていても、チームとして集め切れるなら
+ *    集め切れる扱いにする）。決定的（不足が最大の食材→
+ *    追加時間が最小のメンバーの順に処理）。
+ * 4. 合計稼働日数 = 全員の時間の合計 ÷ 24。不足が残る場合は
+ *    totalDays = null（効率も出さない）。
+ *
+ * 供給量は「時間帯ごとの合計」（個）で受け取る。レートは
+ * 合計 ÷ 時間帯の長さ（時間）で求める線形近似で、上流の
+ * タップシミュレーションの結果（時間帯ごとの合計）とは
+ * 24時間・起きている時間帯の境界では一致する。
+ */
+export function calculateTeamWorkHours(
+    requirements: number[],
+    awakeSupplyByPokemon: number[][],
+    asleepSupplyByPokemon: number[][],
+    awakeHours: number,
+    asleepHours: number,
+): TeamWorkHoursResult | null {
+    const pokemonCount = awakeSupplyByPokemon.length;
+    const ingredientCount = requirements.length;
+    if (pokemonCount === 0 || ingredientCount === 0) {
+        return null;
+    }
+    const dayHours = awakeHours + asleepHours;
+    // 1日ぶんの供給量（LP の割り当て用）。
+    const dailyRates = awakeSupplyByPokemon.map((awakeRow, index) =>
+        awakeRow.map(
+            (value, j) => value + (asleepSupplyByPokemon[index]?.[j] ?? 0),
+        ),
+    );
+    const awakeRatePerHour = awakeSupplyByPokemon.map((row) =>
+        row.map((value) => (awakeHours > 0 ? value / awakeHours : 0)),
+    );
+    const asleepRatePerHour = asleepSupplyByPokemon.map((row) =>
+        row.map((value) => (asleepHours > 0 ? value / asleepHours : 0)),
+    );
+    // 時間 t まで働いたときに集まる量（起きている時間帯→寝ている時間帯）。
+    const deliveredAt = (
+        pokemonIndex: number,
+        ingredientIndex: number,
+        hours: number,
+    ): number => {
+        const awakePart =
+            awakeRatePerHour[pokemonIndex][ingredientIndex] *
+            Math.min(hours, awakeHours);
+        const asleepPart =
+            asleepRatePerHour[pokemonIndex][ingredientIndex] *
+            Math.max(0, hours - awakeHours);
+        return awakePart + asleepPart;
+    };
+    // 量 amount を集めるのにかかる時間（起きている時間帯から使う）。
+    const timeToGather = (
+        pokemonIndex: number,
+        ingredientIndex: number,
+        amount: number,
+    ): number => {
+        if (amount <= 0) {
+            return 0;
+        }
+        const rateAwake = awakeRatePerHour[pokemonIndex][ingredientIndex];
+        const rateAsleep = asleepRatePerHour[pokemonIndex][ingredientIndex];
+        const awakeCapacity = rateAwake * awakeHours;
+        if (amount <= awakeCapacity) {
+            return amount / rateAwake;
+        }
+        if (rateAsleep > 0) {
+            return awakeHours + (amount - awakeCapacity) / rateAsleep;
+        }
+        return Number.POSITIVE_INFINITY;
+    };
+    // 現在の時間から追加で extra 個を集めるのにかかる追加時間。
+    const extraTimeToGather = (
+        pokemonIndex: number,
+        ingredientIndex: number,
+        extra: number,
+        currentHours: number,
+    ): number => {
+        if (extra <= 0) {
+            return 0;
+        }
+        const rateAwake = awakeRatePerHour[pokemonIndex][ingredientIndex];
+        const rateAsleep = asleepRatePerHour[pokemonIndex][ingredientIndex];
+        let remaining = extra;
+        let elapsed = 0;
+        if (currentHours < awakeHours) {
+            const canGather = rateAwake * (awakeHours - currentHours);
+            if (remaining <= canGather) {
+                return rateAwake > 0 ? remaining / rateAwake : Number.POSITIVE_INFINITY;
+            }
+            remaining -= canGather;
+            elapsed = awakeHours - currentHours;
+        }
+        if (rateAsleep <= 0) {
+            return Number.POSITIVE_INFINITY;
+        }
+        return elapsed + remaining / rateAsleep;
+    };
+
+    const zeroMatrix = (): number[][] =>
+        Array.from({ length: pokemonCount }, () =>
+            new Array<number>(ingredientCount).fill(0),
+        );
+
+    const lp = calculateMinimumWorkDaysDetail(requirements, dailyRates);
+    if (lp === null) {
+        // 必要食材のどれかをチームの誰も持って来られない。
+        // 全員が24時間働いても届かない分がチームの不足になる。
+        const shortfallByIngredient = requirements.map((requirement, j) => {
+            let capacity = 0;
+            for (let i = 0; i < pokemonCount; i++) {
+                capacity += dailyRates[i][j];
+            }
+            return Math.max(0, requirement - capacity);
+        });
+        const hoursByPokemon = dailyRates.map((row) =>
+            requirements.some(
+                (requirement, j) => requirement > 0 && row[j] > 0,
+            )
+                ? dayHours
+                : 0,
+        );
+        return {
+            totalDays: null,
+            hoursByPokemon,
+            shortfallByIngredient,
+            memberShortfallByIngredient: zeroMatrix(),
+        };
+    }
+
+    // LP の割り当て量（メンバー×食材）。
+    const assigned = lp.workDaysByPokemon.map((days, index) =>
+        dailyRates[index].map((rate) => rate * days),
+    );
+    // 割り当てを時間に変換する（24時間で打ち切り）。
+    const hoursByPokemon = assigned.map((row, index) => {
+        let hours = 0;
+        row.forEach((amount, j) => {
+            hours = Math.max(hours, timeToGather(index, j, amount));
+        });
+        return Math.min(dayHours, hours);
+    });
+    const deliveredRows = (): number[][] =>
+        hoursByPokemon.map((hours, index) =>
+            requirements.map((_, j) => deliveredAt(index, j, hours)),
+        );
+    let delivered = deliveredRows();
+    const teamShortfall = (): number[] =>
+        requirements.map((requirement, j) => {
+            let total = 0;
+            for (let i = 0; i < pokemonCount; i++) {
+                total += delivered[i][j];
+            }
+            return Math.max(0, requirement - total);
+        });
+
+    // 再配分：不足している食材を、まだ時間に余裕のあるメンバーが
+    // 肩代わりする。1回ごとに、不足が大きい食材から順に、
+    // 肩代わりできるメンバーがいる食材を1つ処理する。
+    // （不足最大の食材が誰にも肩代わりできない場合でも、
+    // 別の食材の不足は解消できることがあるため、そこで止めない。）
+    for (let round = 0; round < 64; round++) {
+        const shortfall = teamShortfall();
+        const targets = shortfall
+            .map((amount, j) => ({ amount, j }))
+            .filter(({ amount }) => amount > HOURS_EPSILON)
+            .sort((a, b) => b.amount - a.amount || a.j - b.j);
+        if (targets.length === 0) {
+            break;
+        }
+        let extended = false;
+        for (const { amount: targetAmount, j: target } of targets) {
+            let bestMember = -1;
+            let bestDelta = Number.POSITIVE_INFINITY;
+            for (let i = 0; i < pokemonCount; i++) {
+                if (hoursByPokemon[i] >= dayHours - HOURS_EPSILON) {
+                    continue;
+                }
+                const delta = extraTimeToGather(
+                    i,
+                    target,
+                    targetAmount,
+                    hoursByPokemon[i],
+                );
+                if (delta < bestDelta) {
+                    bestDelta = delta;
+                    bestMember = i;
+                }
+            }
+            if (bestMember === -1 || !Number.isFinite(bestDelta)) {
+                continue;
+            }
+            hoursByPokemon[bestMember] = Math.min(
+                dayHours,
+                hoursByPokemon[bestMember] + bestDelta,
+            );
+            extended = true;
+            break;
+        }
+        if (!extended) {
+            break;
+        }
+        delivered = deliveredRows();
+    }
+
+    const shortfallByIngredient = teamShortfall();
+    const feasible = shortfallByIngredient.every(
+        (amount) => amount <= HOURS_EPSILON,
+    );
+    // メンバーごとの不足は、チームの不足を「割り当て − 実績」の
+    // 過不足（ギャップ）に比例して配分する。LP の割り当てが24時間を
+    // 大きく超えるメンバー（例：1匹で何日分も割り当てられる場合）
+    // でも、表示される不足はチームの不足の範囲に収まる。
+    const memberShortfallByIngredient = assigned.map((row, index) =>
+        row.map((amount, j) => {
+            if (shortfallByIngredient[j] <= HOURS_EPSILON) {
+                return 0;
+            }
+            let gapTotal = 0;
+            for (let i = 0; i < pokemonCount; i++) {
+                gapTotal += Math.max(0, assigned[i][j] - delivered[i][j]);
+            }
+            if (gapTotal <= HOURS_EPSILON) {
+                return 0;
+            }
+            const gap = Math.max(0, amount - delivered[index][j]);
+            return (shortfallByIngredient[j] * gap) / gapTotal;
+        }),
+    );
+    const totalHours = hoursByPokemon.reduce((sum, hours) => sum + hours, 0);
+    return {
+        totalDays: feasible ? totalHours / dayHours : null,
+        hoursByPokemon,
+        shortfallByIngredient,
+        memberShortfallByIngredient,
+    };
+}
+
+/**
  * レシピの食材のうち「集める」が ON のものだけを返す。
  * OFF の食材は持ち越し（最初から持っている前提）として扱い、
  * LP の必要数には含めない。未指定はすべて ON と同じ。
