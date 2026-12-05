@@ -870,7 +870,79 @@ export type PokedayMemberSkillStats = {
     helpCount: number;
     /** 1日のスキル発動回数（期待値）。 */
     skillCount: number;
+    /** 1日のきのみエナジー（上流の berryTotalStrength そのまま）。 */
+    berryStrength: number;
+    /**
+     * 1日のスキルエナジー（参考エナジー用に調整済み）。
+     * 上流の skillStrength + skillStrength2 から、料理エナジー側や
+     * 食材・チーム文脈ボーナス側で数える分を除いたもの。
+     * 除外の定義は {@link referenceSkillEnergy} を参照。
+     */
+    skillEnergy: number;
 };
+
+/**
+ * 参考エナジー（きのみ＋スキル）に数えるスキルエナジー。
+ * 上流の skillStrength / skillStrength2 には「食材のエナジー換算値」が
+ * 含まれるため、そのまま使うと料理の最終エナジーと二重計上になる。
+ * 次の定義で統一する（本人分の按分・スキルコピーの発動1回あたり
+ * 単価の両方に適用する）：
+ *
+ * - 食材・鍋側に価値があるスキルはスキル分を 0 にする：
+ *   食材ゲットS系統（通常・プラス・プレゼント）、食材セレクトS系統
+ *   （通常・きょううん・かいりきバサミ）、ビルドアップ、
+ *   料理パワーアップS（通常・マイナス）、料理アドバンスS
+ *   （マジカルフレイム）。これらが生み出す価値は食材そのもの・
+ *   鍋の拡張であり、食材供給量・料理エナジー側で数える。
+ *   なおマジカルフレイムのエナジーチャージM分は、上流の単体計算で
+ *   skillStrength2 = 0 とされているため、上流に従い 0 になる。
+ * - おてつだいサポートS・おてつだいブーストは 0 にする：付与
+ *   おてつだいの価値はチーム文脈ボーナス（食材＋きのみエナジー）
+ *   で別に数えるため（上流の skillStrength は付与分の概算換算で、
+ *   そのまま本人分に入れると二重計上になる）。
+ * - げんきエールS（ヒールパルス）は skillStrength2 だけを除く：
+ *   skillStrength2 は付与おてつだいの換算値で食材分も混ざるため。
+ *   pokeday ではヒールパルスの付与おてつだいはモデル化しない
+ *   方針で統一する（skillStrength は上流でも 0）。
+ * - 残りは上流の値どおり：エナジーチャージ系（Charge Strength
+ *   S/M・ランダム・たくわえる・あくむ）、きのみバースト系統、
+ *   きのみゾーン（サイコブレイク）、ゆめのかけらゲットS
+ *   （はどう）の skillStrength2、エナジーサポートS
+ *   （げっこうよく）の skillStrength2 など。げんき回復系
+ *   （Charge Energy S 等）や ゆめのかけらゲットS 本体は
+ *   上流で元々 0 なので自動的に 0 になる。
+ * - ランダム系（ゆびをふる・ゆめのかけらゲットS（ランダム））は
+ *   ユーザーの判断で 0 とする（上流でも元々 0 だが、判断を明示
+ *   するためここで弾く）。オールマイティー（へんげんじざい）で
+ *   この2つをセットした場合も同じく 0（セット先に透過しない）。
+ */
+export function referenceSkillEnergy(
+    skillName: string,
+    skillStrength: number,
+    skillStrength2: number,
+): number {
+    if (skillName.startsWith("Ingredient Magnet S") ||
+        skillName.startsWith("Ingredient Draw S") ||
+        skillName === "Cooking Assist S (Bulk Up)" ||
+        skillName.startsWith("Cooking Power-Up S") ||
+        skillName.startsWith("Cooking Advance S") ||
+        skillName === "Extra Helpful S" ||
+        skillName === "Helper Boost" ||
+        skillName === "Metronome" ||
+        skillName === "Dream Shard Magnet S (Random)") {
+        return 0;
+    }
+    if (skillName === "Energizing Cheer S (Heal Pulse)") {
+        return skillStrength;
+    }
+    return skillStrength + skillStrength2;
+}
+
+/** メインスキル名の解決（へんげんじざいはセット先スキルを見る。供給量計算と同じ）。 */
+function resolveStrengthSkillName(boxItem: PokemonBoxItem): string {
+    return boxItem.iv.pokemon.skill === "Versatile" ?
+        boxItem.iv.versatileSkill : boxItem.iv.pokemon.skill;
+}
 
 /**
  * メンバー1匹の {@link PokedayMemberSkillStats} を返す。
@@ -892,7 +964,40 @@ export function getMemberSkillStats(
     return {
         helpCount: result.total.normal,
         skillCount: result.skillCount,
+        berryStrength: result.berryTotalStrength,
+        skillEnergy: referenceSkillEnergy(
+            resolveStrengthSkillName(boxItem),
+            result.skillStrength,
+            result.skillStrength2,
+        ),
     };
+}
+
+/**
+ * 起きている時間帯ぶんの（きのみ＋スキル）エナジー（参考エナジー用）。
+ * getDailyIngredientAwakeDetailMap と同じ period の仕組み
+ * （period = 起きている時間）で計算する。寝ている時間帯ぶんは
+ * 「24時間のエナジー − これ」で得る（供給量の差し引きと同じ考え方）。
+ * スキル分は {@link referenceSkillEnergy} で調整済みの値を使う。
+ */
+export function getMemberAwakeEnergy(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): number {
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const { awakeHours } = getAwakeAsleepWindow(parameter);
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: awakeHours,
+        helpBonusCount: helpBonus,
+    });
+    const result = strength.calculate();
+    return result.berryTotalStrength + referenceSkillEnergy(
+        resolveStrengthSkillName(boxItem),
+        result.skillStrength,
+        result.skillStrength2,
+    );
 }
 
 export function getIngredientBaselineDetailMap(

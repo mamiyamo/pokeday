@@ -58,14 +58,16 @@ import {
 import {
 	IngredientTypes,
 	Nature,
+	PokemonIv,
 	SubSkill,
+	VersatileCandidates,
 	pokemonIdFormByName,
 	type IngredientName,
-	type PokemonIv,
 } from "../calc/upstream";
 import type { PokedayIngredientDailyDetail } from "../calc/Pokeday";
 import {
 	ingredientLabel,
+	mainSkillLabel,
 	natureLabel,
 	pokemonLabel,
 	pokemonNameList,
@@ -235,6 +237,21 @@ function BoxEntryFormFields({
 		return map;
 	}, []);
 
+	// 選択中のポケモンのメインスキル（オールマイティーかどうかで
+	// セット先スキルの選択欄を出すために使う）。
+	const selectedMainSkill = React.useMemo(() => {
+		try {
+			return new PokemonIv({
+				pokemonName: values.pokemonName,
+				level: 1,
+				skillLevel: 1,
+				ingredient: "AAA",
+			}).pokemon.skill;
+		} catch {
+			return "";
+		}
+	}, [values.pokemonName]);
+
 	return (
 		<>
 			<FormControl size="small" sx={{ minWidth: 180, width: { xs: "100%", sm: "auto" } }}>
@@ -276,6 +293,22 @@ function BoxEntryFormFields({
 				onChange={(v) => onChange({ skillLevel: v })}
 				sx={{ width: { xs: "100%", sm: 110 } }}
 			/>
+			{selectedMainSkill === "Versatile" && (
+				<FormControl size="small" sx={{ minWidth: 200, width: { xs: "100%", sm: "auto" } }}>
+					<InputLabel>セットスキル（オールマイティー）</InputLabel>
+					<Select
+						label="セットスキル（オールマイティー）"
+						value={values.versatileSkill ?? "Metronome"}
+						onChange={(e) => onChange({ versatileSkill: e.target.value })}
+					>
+						{VersatileCandidates.map((name) => (
+							<MenuItem key={name} value={name}>
+								{mainSkillLabel(name)}
+							</MenuItem>
+						))}
+					</Select>
+				</FormControl>
+			)}
 			<FormControl size="small" sx={{ minWidth: 110, width: { xs: "100%", sm: "auto" } }}>
 				<InputLabel>食材タイプ</InputLabel>
 				<Select
@@ -390,6 +423,7 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 		neutralizingMint: false,
 		subSkills: {},
 		nickname: "",
+		versatileSkill: "Metronome",
 	}));
 	const [error, setError] = React.useState("");
 

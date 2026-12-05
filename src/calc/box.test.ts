@@ -5,14 +5,17 @@ import {
 	Nature,
 	PokemonBoxItem,
 	PokemonIv,
+	PokemonStrength,
 	SubSkill,
 	SubSkillList,
 } from "./upstream";
 import {
 	calculateMinimumWorkDaysDetail,
 	createPokedayHelpParameterWith,
+	getAwakeAsleepWindow,
 	getDailyIngredientDetailMap,
 	getMemberSkillStats,
+	referenceSkillEnergy,
 } from "./Pokeday";
 import {
 	BOX_SORT_STORAGE_KEY,
@@ -783,6 +786,629 @@ describe("calculateBoxRecipeResult（チーム文脈スキル）", () => {
 		expect(second.hoursByPokemon).toEqual(first.hoursByPokemon);
 		expect(second.shortfall).toEqual(first.shortfall);
 		expect(second.totalDays).toEqual(first.totalDays);
+	});
+});
+
+describe("オールマイティー・ほっぺすりすり・コピーのレベル参照", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+	const bonusOf = (
+		result: ReturnType<typeof calculateBoxRecipeResult>,
+		name: string,
+	): number =>
+		result.teamSkillBonus.find((entry) => entry.name === name)?.count ?? 0;
+
+	const makeSkillItem = (
+		pokemonName: string,
+		skillLevel: number,
+		versatileSkill?: string,
+	): PokemonBoxItem =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level: 60,
+				skillLevel,
+				ingredient: "AAA",
+				...(versatileSkill !== undefined
+					? { versatileSkill: versatileSkill as never }
+					: {}),
+			}),
+		);
+	const skillIngredientSum = (item: PokemonBoxItem): number => {
+		const detailMap = getDailyIngredientDetailMap(item, {
+			parameter: helpParameter,
+		});
+		return Object.values(detailMap).reduce(
+			(sum, detail) => sum + (detail?.skill ?? 0),
+			0,
+		);
+	};
+
+	test("オールマイティー：食材ゲットSをセットすると全種均等のスキル食材が出る", () => {
+		const mew = makeSkillItem("Mew", 1, "Ingredient Magnet S");
+		const detailMap = getDailyIngredientDetailMap(mew, {
+			parameter: helpParameter,
+		});
+		const skillOf = (name: "cacao" | "oil" | "honey") =>
+			detailMap[name]?.skill ?? 0;
+		expect(skillOf("cacao")).toBeGreaterThan(0);
+		// 全種均等なので、どの食材も同量になる。
+		expect(skillOf("cacao")).toBeCloseTo(skillOf("oil"), 10);
+		expect(skillOf("honey")).toBeCloseTo(skillOf("cacao"), 10);
+	});
+
+	test("オールマイティー：エナジーチャージMをセットするとスキルエナジーが出て食材は出ない", () => {
+		const mew = makeSkillItem("Mew", 1, "Charge Strength M");
+		const stats = getMemberSkillStats(mew, helpParameter, 0);
+		expect(stats.skillEnergy).toBeGreaterThan(0);
+		expect(skillIngredientSum(mew)).toBe(0);
+	});
+
+	test("オールマイティー：ゆびをふる・ゆめのかけらゲットS（ランダム）・未設定では食材もエナジーも0", () => {
+		for (const setSkill of [
+			"Metronome",
+			"Dream Shard Magnet S (Random)",
+			undefined,
+		]) {
+			const mew = makeSkillItem("Mew", 1, setSkill);
+			expect(getMemberSkillStats(mew, helpParameter, 0).skillEnergy).toBe(0);
+			expect(skillIngredientSum(mew)).toBe(0);
+		}
+		// 未設定の既定は上流どおり ゆびをふる。
+		expect(makeSkillItem("Mew", 1).iv.versatileSkill).toBe("Metronome");
+	});
+
+	test("オールマイティー：おてつだいサポートSをセットするとチームボーナスに参加する", () => {
+		const team = [
+			makeSkillItem("Mew", 1, "Extra Helpful S"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const detailMaps = new Map(
+			team.map((item) => [
+				item.id,
+				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+			]),
+		);
+		const perHelpYield = (item: PokemonBoxItem) => {
+			const stats = getMemberSkillStats(item, helpParameter, 0);
+			return stats.helpCount > 0
+				? (detailMaps.get(item.id)?.honey?.base ?? 0) / stats.helpCount
+				: 0;
+		};
+		const meanYield =
+			team.reduce((sum, item) => sum + perHelpYield(item), 0) / team.length;
+		const mewStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const expected =
+			mewStats.skillCount * getSkillValue("Extra Helpful S", 1) * meanYield;
+		expect(expected).toBeGreaterThan(0);
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expected, 6);
+	});
+
+	test("オールマイティー：セットスキルはシリアライズを往復し、フィールドなし文字列も読める", () => {
+		const mew = makeSkillItem("Mew", 1, "Berry Burst");
+		const restored = parseBoxImportText(JSON.stringify([mew.serialize()]));
+		expect(restored.entries).toHaveLength(1);
+		expect(restored.entries[0]?.item.iv.versatileSkill).toBe("Berry Burst");
+
+		// セット先スキルのビット（array16[4] の上位バイトの下位4ビット）を
+		// 潰した「フィールドなし」文字列も、例外なく既定の
+		// ゆびをふる として読み込める。
+		const stripVersatileField = (serialized: string): string => {
+			const bin = atob(serialized.replace(/-/g, "/"));
+			const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+			bytes[9] = bytes[9]! & 0xf0;
+			let out = "";
+			bytes.forEach((b) => {
+				out += String.fromCharCode(b);
+			});
+			return btoa(out).replace(/\//g, "-").substring(0, serialized.length);
+		};
+		const parsed = parseBoxImportText(
+			JSON.stringify([stripVersatileField(mew.serialize())]),
+		);
+		expect(parsed.entries).toHaveLength(1);
+		expect(parsed.entries[0]?.item.iv.pokemonName).toBe("Mew");
+		expect(parsed.entries[0]?.item.iv.versatileSkill).toBe("Metronome");
+	});
+
+	// ほっぺすりすりの期待値（上流 Team の EnergizingCheerNuzzleSkill と
+	// 同じ式）：自分の発動回数 × 全員の (p × 発動1回あたり) の平均。
+	// p = 1 − (1 − 対象の発動率) ^ (トゲデマルのスキルレベル + 1)。
+	const nuzzleExpectedHoney = (team: PokemonBoxItem[]): number => {
+		const togeStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const exponent = team[0]!.iv.skillLevel + 1;
+		let sum = 0;
+		for (const member of team) {
+			const stats = getMemberSkillStats(member, helpParameter, 0);
+			const rate =
+				stats.helpCount > 0 ? stats.skillCount / stats.helpCount : 0;
+			const p = 1 - (1 - rate) ** exponent;
+			const detailMap = getDailyIngredientDetailMap(member, {
+				parameter: helpParameter,
+			});
+			const perActivation =
+				stats.skillCount > 0
+					? (detailMap.honey?.skill ?? 0) / stats.skillCount
+					: 0;
+			sum += p * perActivation;
+		}
+		return (togeStats.skillCount * sum) / team.length;
+	};
+
+	test("ほっぺすりすり：ボーナスは p × 発動1回あたりの期待値になる", () => {
+		const team = [makeSkillItem("Togedemaru", 1), makeItem("Venusaur")];
+		const expected = nuzzleExpectedHoney(team);
+		expect(expected).toBeGreaterThan(0);
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expected, 6);
+	});
+
+	test("ほっぺすりすり：確率はトゲデマルのレベルで変わり、対象のレベルでは変わらない", () => {
+		// トゲデマルのレベルを上げると指数が増えて p が上がる
+		// （発動回数の増加分を除いても式どおりに増える）。
+		const teamLv1 = [makeSkillItem("Togedemaru", 1), makeItem("Venusaur")];
+		const teamLv3 = [makeSkillItem("Togedemaru", 3), makeItem("Venusaur")];
+		for (const team of [teamLv1, teamLv3]) {
+			const result = calculateBoxRecipeResult({
+				items: team,
+				recipe,
+				parameter,
+				helpParameter,
+				mealCount: 1,
+				team,
+			});
+			expect(bonusOf(result, "honey")).toBeCloseTo(
+				nuzzleExpectedHoney(team),
+				6,
+			);
+		}
+		expect(bonusOf(
+			calculateBoxRecipeResult({
+				items: teamLv3,
+				recipe,
+				parameter,
+				helpParameter,
+				mealCount: 1,
+				team: teamLv3,
+			}),
+			"honey",
+		)).toBeGreaterThan(bonusOf(
+			calculateBoxRecipeResult({
+				items: teamLv1,
+				recipe,
+				parameter,
+				helpParameter,
+				mealCount: 1,
+				team: teamLv1,
+			}),
+			"honey",
+		));
+		// 対象（フシギバナ）のレベルを変えても p は同じで、
+		// 変わるのは発動1回あたりの量だけ（式どおり）。
+		const teamTargetLv3 = [
+			makeSkillItem("Togedemaru", 1),
+			makeSkillItem("Venusaur", 3),
+		];
+		const resultTarget = calculateBoxRecipeResult({
+			items: teamTargetLv3,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: teamTargetLv3,
+		});
+		expect(bonusOf(resultTarget, "honey")).toBeCloseTo(
+			nuzzleExpectedHoney(teamTargetLv3),
+			6,
+		);
+	});
+
+	test("スキルコピー：単価はコピー側のスキルレベルで評価する", () => {
+		// バリヤード Lv3 がフシギバナ Lv1 の食材ゲットSをコピーする。
+		// 発動1回あたりは全種均等なので、ハチミツの単価は
+		// 食材ゲットS Lv3 の1回分 ÷ 20種 で手計算できる。
+		const team = [makeSkillItem("Mr. Mime", 3), makeSkillItem("Venusaur", 1)];
+		const mimeStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const expected =
+			(mimeStats.skillCount * getSkillValue("Ingredient Magnet S", 3)) / 20;
+		expect(expected).toBeGreaterThan(0);
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(bonusOf(result, "honey")).toBeCloseTo(expected, 4);
+		// コピー先自身のレベル（Lv1）で評価した値より大きい
+		// （レベル参照がコピー側であることの確認）。
+		const teamSameLevel = [
+			makeSkillItem("Mr. Mime", 1),
+			makeSkillItem("Venusaur", 1),
+		];
+		const resultSameLevel = calculateBoxRecipeResult({
+			items: teamSameLevel,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: teamSameLevel,
+		});
+		expect(bonusOf(result, "honey")).toBeGreaterThan(
+			bonusOf(resultSameLevel, "honey"),
+		);
+	});
+});
+
+describe("calculateBoxRecipeResult（参考エナジー）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+
+	// 上流を直接叩いて、その期間のきのみエナジーとスキルエナジーを求める。
+	// skill は上流の生の値（skillStrength + skillStrength2）、
+	// adjustedSkill は参考エナジーの定義（referenceSkillEnergy）適用後。
+	const upstreamEnergy = (item: PokemonBoxItem, period: number) => {
+		const strength = new PokemonStrength(item.iv, {
+			...helpParameter,
+			period,
+			helpBonusCount: 0,
+		});
+		const result = strength.calculate();
+		const skillName =
+			item.iv.pokemon.skill === "Versatile"
+				? item.iv.versatileSkill
+				: item.iv.pokemon.skill;
+		return {
+			berry: result.berryTotalStrength,
+			skill: result.skillStrength + result.skillStrength2,
+			adjustedSkill: referenceSkillEnergy(
+				skillName,
+				result.skillStrength,
+				result.skillStrength2,
+			),
+		};
+	};
+	// 稼働時間の按分（起きている時間帯→寝ている時間帯の順）。
+	const prorate = (item: PokemonBoxItem, hours: number): number => {
+		const full = upstreamEnergy(item, 24);
+		const awake = upstreamEnergy(item, awakeHours);
+		const fullEnergy = full.berry + full.adjustedSkill;
+		const awakeEnergy = awake.berry + awake.adjustedSkill;
+		const asleepEnergy = Math.max(0, fullEnergy - awakeEnergy);
+		return (
+			(awakeEnergy * Math.min(hours, awakeHours)) / awakeHours +
+			(asleepEnergy * Math.max(0, hours - awakeHours)) / asleepHours
+		);
+	};
+	const bonusOf = (
+		result: ReturnType<typeof calculateBoxRecipeResult>,
+		name: string,
+	): number =>
+		result.teamSkillBonus.find((entry) => entry.name === name)?.count ?? 0;
+
+	test("メンバー分は上流の期間別エナジーを稼働時間で按分した値になる", () => {
+		const result = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+		});
+		expect(result.shortfall).toEqual([]);
+		// 全員が起きている時間帯に収まる（既存テストの時間）。
+		expect(result.hoursByPokemon[0]).toBeCloseTo(9.391374214751, 6);
+		result.team.forEach((item, index) => {
+			expect(result.energyByPokemon[index]).toBeCloseTo(
+				prorate(item, result.hoursByPokemon[index] ?? 0),
+				4,
+			);
+			expect(result.energyByPokemon[index]).toBeGreaterThan(0);
+		});
+		// ボーナスが無いチームでは合計＝メンバー分の合計。
+		expect(result.teamSkillBonusEnergy).toBe(0);
+		expect(result.totalEnergy).toBeCloseTo(
+			result.energyByPokemon.reduce((sum, value) => sum + value, 0),
+			4,
+		);
+		// 1日あたり＝合計 ÷ 合計稼働日数。効率（料理エナジー側）は不変。
+		expect(result.referenceEnergyPerDay).toBeCloseTo(
+			(result.totalEnergy ?? 0) / (result.totalDays ?? 1),
+			4,
+		);
+		expect(result.energyPerDay).toBeCloseTo(27910.736981981892, 6);
+	});
+
+	test("寝ている時間帯まで使う場合は、寝ている時間帯のレートでも按分する", () => {
+		// カカオだけの仮レシピで、アブソル1匹が起きている時間帯を
+		// 超えて寝ている時間帯まで働くケースを作る。
+		const absol = makeItem("Absol");
+		const cacaoRecipe = {
+			...recipe,
+			name: "テスト用カカオのみ",
+			ingredients: [{ name: "cacao" as const, count: 50 }],
+		};
+		const result = calculateBoxRecipeResult({
+			items: [absol],
+			recipe: cacaoRecipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: [absol],
+		});
+		const hours = result.hoursByPokemon[0] ?? 0;
+		expect(hours).toBeGreaterThan(awakeHours);
+		expect(hours).toBeLessThan(24);
+		expect(result.shortfall).toEqual([]);
+		expect(result.energyByPokemon[0]).toBeCloseTo(prorate(absol, hours), 4);
+	});
+
+	test("食材ゲットS持ちの本人分はきのみ分のみ（スキル分は入らない）", () => {
+		const venusaur = makeItem("Venusaur");
+		// 上流の生 skillStrength は食材のエナジー換算で正の値を持つ。
+		expect(upstreamEnergy(venusaur, 24).skill).toBeGreaterThan(0);
+		// 参考エナジーの定義では食材スキルは0。
+		expect(getMemberSkillStats(venusaur, helpParameter, 0).skillEnergy).toBe(
+			0,
+		);
+		const result = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+		});
+		const hours = result.hoursByPokemon[0] ?? 0;
+		const awakeBerry = upstreamEnergy(venusaur, awakeHours).berry;
+		expect(result.energyByPokemon[0]).toBeCloseTo(
+			(awakeBerry * hours) / awakeHours,
+			4,
+		);
+	});
+
+	test("エナジーチャージS持ち（ライチュウ）は本人分にスキル分が入る", () => {
+		// ライチュウは ABA でショウガ担当にできる（AAA は全枠リンゴ）。
+		const raichu = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Raichu",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "ABA",
+			}),
+		);
+		const stats = getMemberSkillStats(raichu, helpParameter, 0);
+		// Charge Strength S は調整後も正のスキルエナジーを持つ。
+		expect(stats.skillEnergy).toBeGreaterThan(0);
+		expect(stats.skillEnergy).toBeCloseTo(upstreamEnergy(raichu, 24).skill, 6);
+		// ショウガ担当として24時間働く（他の食材はまかなえない）。
+		const curry = recipeByName("とびはねるカレーうどん");
+		const result = calculateBoxRecipeResult({
+			items: [raichu],
+			recipe: curry,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team: [raichu],
+		});
+		expect(result.hoursByPokemon[0]).toBe(24);
+		const full = upstreamEnergy(raichu, 24);
+		expect(result.energyByPokemon[0]).toBeCloseTo(full.berry + full.skill, 4);
+		expect(result.energyByPokemon[0]).toBeGreaterThan(full.berry);
+	});
+
+	test("おてつだいサポートS：ボーナスエナジーは発動回数×付与数×全員の平均（きのみ）", () => {
+		const team = [
+			makeItem("Arcanine"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const statsList = team.map((item) =>
+			getMemberSkillStats(item, helpParameter, 0),
+		);
+		const perHelpBerry = statsList.map((stats) =>
+			stats.helpCount > 0 ? stats.berryStrength / stats.helpCount : 0,
+		);
+		const meanBerry =
+			perHelpBerry.reduce((sum, value) => sum + value, 0) / team.length;
+		const expected =
+			(statsList[0]?.skillCount ?? 0) *
+			getSkillValue("Extra Helpful S", 1) *
+			meanBerry;
+		expect(expected).toBeGreaterThan(0);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(result.teamSkillBonusEnergy).toBeCloseTo(expected, 4);
+		expect(result.totalEnergy).toBeCloseTo(
+			result.energyByPokemon.reduce((sum, value) => sum + value, 0) +
+				expected,
+			4,
+		);
+	});
+
+	test("おてつだいブースト：ボーナスエナジーは全員のきのみ合計を使う", () => {
+		const team = [
+			makeItem("Entei"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const statsList = team.map((item) =>
+			getMemberSkillStats(item, helpParameter, 0),
+		);
+		const sumBerry = statsList.reduce(
+			(sum, stats) =>
+				sum +
+				(stats.helpCount > 0 ? stats.berryStrength / stats.helpCount : 0),
+			0,
+		);
+		// 炎タイプはエンテイだけ → 種類数1 → 付与数は Lv1 で 2。
+		const expected =
+			(statsList[0]?.skillCount ?? 0) *
+			getSkillValue("Helper Boost", 1, 1) *
+			sumBerry;
+		expect(expected).toBeGreaterThan(0);
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(result.teamSkillBonusEnergy).toBeCloseTo(expected, 4);
+	});
+
+	test("サポートS所持者の本人分にスキル分は入らず、価値はボーナス分だけに入る", () => {
+		// ウインディがハーブ担当として実際に働くレシピ。
+		const team = [
+			makeItem("Arcanine"),
+			makeItem("Bewear"),
+			makeItem("Tyranitar"),
+		];
+		const curry = recipeByName("れんごくコーンキーマカレー");
+		// 上流の生 skillStrength は付与おてつだいの換算値として正の値。
+		const arcanine = team[0]!;
+		expect(upstreamEnergy(arcanine, 24).skill).toBeGreaterThan(0);
+		expect(getMemberSkillStats(arcanine, helpParameter, 0).skillEnergy).toBe(
+			0,
+		);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe: curry,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		const hours = result.hoursByPokemon[0] ?? 0;
+		expect(hours).toBeGreaterThan(0);
+		// 本人分はきのみだけの按分（prorate は調整済みスキル＝0で計算される）。
+		expect(result.energyByPokemon[0]).toBeCloseTo(
+			prorate(arcanine, hours),
+			4,
+		);
+		const fullBerry = upstreamEnergy(arcanine, 24).berry;
+		const awakeBerry = upstreamEnergy(arcanine, awakeHours).berry;
+		const berryOnly =
+			(awakeBerry * Math.min(hours, awakeHours)) / awakeHours +
+			((fullBerry - awakeBerry) * Math.max(0, hours - awakeHours)) /
+				asleepHours;
+		expect(result.energyByPokemon[0]).toBeCloseTo(berryOnly, 4);
+		// 付与おてつだいの価値はボーナスエナジー側にだけ入る。
+		expect(result.teamSkillBonusEnergy).toBeGreaterThan(0);
+	});
+
+	test("スキルコピー：エナジーチャージSをコピーするとボーナスエナジーが付く", () => {
+		// バリヤード＋ピカチュウ（Charge Strength S）。
+		const team = [makeItem("Mr. Mime"), makeItem("Pikachu")];
+		const mimeStats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		const pikachuStats = getMemberSkillStats(team[1]!, helpParameter, 0);
+		expect(pikachuStats.skillEnergy).toBeGreaterThan(0);
+		const expected =
+			mimeStats.skillCount *
+			(pikachuStats.skillEnergy / pikachuStats.skillCount);
+		expect(expected).toBeGreaterThan(0);
+
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		expect(result.teamSkillBonusEnergy).toBeCloseTo(expected, 4);
+		// ピカチュウは食材スキルではないので食材ボーナスは付かない。
+		expect(result.teamSkillBonus).toEqual([]);
+	});
+
+	test("スキルコピー：コピー先が食材スキルだけならボーナスエナジーは0", () => {
+		// バリヤード＋フシギバナ（食材ゲットS）。
+		const team = [makeItem("Mr. Mime"), makeItem("Venusaur")];
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		// 食材ボーナスは付くが、エナジーは付かない（食材分は食材側で数える）。
+		expect(bonusOf(result, "honey")).toBeGreaterThan(0);
+		expect(result.teamSkillBonusEnergy).toBe(0);
+	});
+
+	test("集め切れないチームでも合計だけは出て、1日あたりは出ない", () => {
+		const result = calculateBoxRecipeResult({
+			items: makeBox(),
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(result.totalDays).toBeNull();
+		expect(result.energyPerDay).toBeNull();
+		expect(result.referenceEnergyPerDay).toBeNull();
+		expect(result.totalEnergy).not.toBeNull();
+		expect(Number.isFinite(result.totalEnergy ?? Number.NaN)).toBe(true);
+		expect(result.totalEnergy ?? 0).toBeGreaterThan(0);
+		// 全員24時間働くので、各メンバーは24時間分のエナジーそのもの。
+		result.team.forEach((item, index) => {
+			const full = upstreamEnergy(item, 24);
+			expect(result.energyByPokemon[index]).toBeCloseTo(
+				full.berry + full.adjustedSkill,
+				4,
+			);
+		});
 	});
 });
 

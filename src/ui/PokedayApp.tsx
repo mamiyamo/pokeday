@@ -163,6 +163,8 @@ type RecipeRow = {
 		hours: number;
 		/** このメンバーの不足（不足がある食材だけ）。 */
 		shortfall: ShortfallEntry[];
+		/** このメンバーの参考エナジー（きのみ＋スキル、稼働時間で按分）。 */
+		energy: number;
 	}[];
 	/** チーム全体の不足（不足がある食材だけ）。 */
 	boxShortfall: ShortfallEntry[];
@@ -171,6 +173,12 @@ type RecipeRow = {
 	 * 差し引かれた食材（差し引いた食材だけ）。
 	 */
 	boxTeamSkillBonus: { name: IngredientName; label: string; count: number }[];
+	/** 参考エナジーの合計（きのみ＋スキル）。チームが無いとき null。 */
+	boxTotalEnergy: number | null;
+	/** 1日あたりの参考エナジー。合計稼働日数が出ないとき null。 */
+	boxReferenceEnergyPerDay: number | null;
+	/** チーム文脈スキルのボーナスエナジー（合計の内数）。 */
+	boxTeamSkillBonusEnergy: number;
 	/** 手動チームかどうか（false なら自動選択）。 */
 	isManual: boolean;
 	/** ピッカーに表示中のチーム（枠順のシリアライズ文字列、空き枠は null）。 */
@@ -588,6 +596,19 @@ const RecipeDetail = React.memo(function RecipeDetail({
 							))}
 						</Box>
 					)}
+					{row.boxTotalEnergy !== null && (
+						<Typography
+							variant="body2"
+							color="text.secondary"
+							sx={{ mt: 0.25 }}
+						>
+							参考エナジー：合計 {formatNumber(row.boxTotalEnergy)}
+							{row.boxReferenceEnergyPerDay !== null &&
+								`（1日あたり ${formatNumber(row.boxReferenceEnergyPerDay)}）`}
+							{row.boxTeamSkillBonusEnergy > 0 &&
+								`・スキルボーナス +${formatNumber(row.boxTeamSkillBonusEnergy)}`}
+						</Typography>
+					)}
 					<Box
 						sx={{
 							display: "flex",
@@ -648,6 +669,11 @@ const RecipeDetail = React.memo(function RecipeDetail({
 										</>
 									)}
 								</Typography>
+								{member.hours > 0 && (
+									<Typography variant="body2" color="text.secondary">
+										参考 {formatNumber(member.energy)}
+									</Typography>
+								)}
 							</Box>
 						))}
 					</Box>
@@ -1133,6 +1159,10 @@ export default function PokedayApp(): React.JSX.Element {
 						memberShortfall: [],
 						helpBonusCount: 0,
 						teamSkillBonus: [],
+						energyByPokemon: [],
+						teamSkillBonusEnergy: 0,
+						totalEnergy: null,
+						referenceEnergyPerDay: null,
 					};
 				} else {
 					const snapshotRecipe = {
@@ -1178,6 +1208,7 @@ export default function PokedayApp(): React.JSX.Element {
 								count: entry.count,
 							}),
 						),
+						energy: boxResult.energyByPokemon[index] ?? 0,
 					})),
 					boxShortfall: boxResult.shortfall.map((entry) => ({
 						label: ingredientLabel(entry.name),
@@ -1188,6 +1219,9 @@ export default function PokedayApp(): React.JSX.Element {
 						label: ingredientLabel(entry.name),
 						count: entry.count,
 					})),
+					boxTotalEnergy: boxResult.totalEnergy,
+					boxReferenceEnergyPerDay: boxResult.referenceEnergyPerDay,
+					boxTeamSkillBonusEnergy: boxResult.teamSkillBonusEnergy,
 					isManual,
 					// ピッカーの初期表示は現在使っているチーム（手動がなければ自動）。
 					// 枠を変えるまで手動にはならず、保存もしない。
