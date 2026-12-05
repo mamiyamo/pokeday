@@ -6,6 +6,7 @@
 // 保存先は旧ツールと衝突しないよう別キー `PokedayBox` を使う。
 import {
 	deserializeBoxItem,
+	getSkillValue,
 	IngredientTypes,
 	Nature,
 	PokemonBoxItem,
@@ -22,6 +23,7 @@ import {
 	getDailyIngredientAwakeDetailMap,
 	getDailyIngredientDetailMap,
 	getDailyIngredientDetailMapWithStrengthParameter,
+	getMemberSkillStats,
 	getRecipeFinalEnergy,
 	type PokedayIngredientDailyDetail,
 } from "./Pokeday";
@@ -808,6 +810,12 @@ export type BoxRecipeResult = {
 	 * MemberProfile.buildMemberProfiles と同じ数え方）。
 	 */
 	helpBonusCount: number;
+	/**
+	 * チーム文脈スキル（おてつだいサポートS・おてつだいブースト）で
+	 * 必要数から差し引いた食材（実際に差し引いた量。個数が 0 より
+	 * 大きい食材だけ、レシピの食材順）。
+	 */
+	teamSkillBonus: { name: IngredientName; count: number }[];
 };
 
 /** チームが無い・計算できないときの BoxRecipeResult。 */
@@ -824,6 +832,7 @@ function emptyBoxRecipeResult(
 		shortfall: [],
 		memberShortfall: [],
 		helpBonusCount,
+		teamSkillBonus: [],
 	};
 }
 
@@ -838,6 +847,201 @@ export function countTeamHelpingBonus(team: PokemonBoxItem[]): number {
 		(item) => item.iv.hasHelpingBonusInActiveSubSkills,
 	).length;
 	return Math.min(count, 4);
+}
+
+/** メインスキル名の解決（へんげんじざいはセット先スキルを見る。既存の供給量計算と同じ）。 */
+function resolveMainSkillName(item: PokemonBoxItem): string {
+	return item.iv.pokemon.skill === "Versatile"
+		? item.iv.versatileSkill
+		: item.iv.pokemon.skill;
+}
+
+/**
+ * スキルコピー系かどうか（上流のスキル名は "Skill Copy" /
+ * "Skill Copy (Mimic)" / "Skill Copy (Transform)" の3種で、
+ * 上流 Team の SkillFactory はいずれも SkillCopySkill に
+ * 割り当てる）。所持者はバリヤード系統（Mimic）とメタモン
+ * （Transform）で、無印の "Skill Copy" の所持者は現行データ
+ * にはいない。ゆびをふる（Metronome）やへんげんじざい
+ * （Versatile）などのランダム系は名前が別なので対象に
+ * ならない（ユーザーの判断で0のまま。「Skill Copy (Random)」
+ * という名前は上流に存在しない）。
+ */
+function isSkillCopySkill(skillName: string): boolean {
+	return skillName.startsWith("Skill Copy");
+}
+
+/**
+ * スキルコピーでコピーできないスキル（上流 Team の
+ * Skill/SkillCopy.ts の nonCopyableSkills と同じ）。
+ * 所持者はそれぞれダークライ・ラティアス・ラティオス・
+ * ミュウツー。
+ */
+const nonCopyableSkillNames: ReadonlySet<string> = new Set([
+	"Charge Strength M (Bad Dreams)",
+	"Energizing Cheer S (Heal Pulse)",
+	"Berry Burst (Draco Meteor)",
+	"Berry Zone (Psystrike)",
+]);
+
+/**
+ * チーム文脈スキル（おてつだいサポートS / おてつだいブースト /
+ * スキルコピー）の1日あたり食材ボーナスを計算する。返り値は
+ * ingredientNames と同じ並びのボーナス量（個）。
+ *
+ * モデル（一方向・決定的・反復なし）:
+ * - 入力は各メンバーの24時間供給量（detailMaps）と
+ *   おてつだい回数・スキル発動回数（getMemberSkillStats）だけ。
+ *   ここで計算したボーナスや稼働時間は入力に戻さない。
+ * - 「通常おてつだい1回あたりの素の食材期待値」は
+ *   base ÷ 通常おてつだい回数。上流のチームシミュレーションでも
+ *   追加おてつだいは通常おてつだい1回の結果分布（extraBagUsage）を
+ *   引くだけで、スキルは発動しない（PendingExtraHelp.ts）。
+ *   そのため付与されたおてつだいからは素の食材・きのみだけが出る
+ *   前提で、スキル由来の食材は数えない。
+ * - おてつだいサポートS：対象はチーム全員（自分を含む）から
+ *   一様ランダムなので、期待値は「発動回数 × 1回あたりの付与数
+ *   （上流 getSkillValue）× 全員の1回あたり期待値の平均」。
+ * - おてつだいブースト：全員に付与されるので合計を使う。
+ *   付与数は所持者と同じタイプの「異なる idForm の数」で増える
+ *   （上流 Team の calculateSpecies と同じ数え方。単体計算の
+ *   既定値 helperBoostSpecies は使わない）。
+ * - スキルコピー：コピー先は自分以外のチームメンバーから
+ *   一様ランダム（コピー不可スキル所持者を除く、上流
+ *   SkillCopy.ts と同じ）。期待値は「自分の発動回数 ×
+ *   コピー先全員の『発動1回あたりのスキル食材ベクトル』の
+ *   平均」。発動1回あたりは detailMaps の skill 成分 ÷
+ *   そのメンバーの発動回数。食材スキルでないメンバーは
+ *   0ベクトルとして平均の分母に入る（コピー先がスキルコピー
+ *   自身の場合も、上流ではエナジーチャージSになるため0）。
+ *   簡略化：おてつだいサポートS／ブーストをコピーしても0
+ *   （その2つの価値はこのボーナス計算でしか出ず、detailMaps の
+ *   skill 成分は0。再帰はしない）。
+ */
+export function calculateTeamSkillBonus(args: {
+	team: PokemonBoxItem[];
+	/** チームの実効24時間供給量マップ（おてつだいボーナス適用後）。base と skill を使う。 */
+	detailMaps: BoxDetailMaps;
+	helpParameter: StrengthParameter;
+	helpBonusCount: number;
+	/** レシピの「集める」食材（返り値の並びはこれに合わせる）。 */
+	ingredientNames: IngredientName[];
+}): number[] {
+	const { team, detailMaps, helpParameter, helpBonusCount, ingredientNames } =
+		args;
+	const bonus = new Array<number>(ingredientNames.length).fill(0);
+	const holders = team.filter((item) => {
+		const skillName = resolveMainSkillName(item);
+		return skillName === "Extra Helpful S" || skillName === "Helper Boost";
+	});
+	const copiers = team.filter((item) =>
+		isSkillCopySkill(resolveMainSkillName(item)),
+	);
+	if (team.length === 0 || (holders.length === 0 && copiers.length === 0)) {
+		return bonus;
+	}
+	const statsList = team.map((item) =>
+		getMemberSkillStats(item, helpParameter, helpBonusCount),
+	);
+	if (holders.length > 0) {
+		// メンバーごとの「通常おてつだい1回あたり」の素の食材期待値。
+		const perHelpYields = team.map((item, index) => {
+			const helpCount = statsList[index]?.helpCount ?? 0;
+			const detailMap = detailMaps.get(item.id);
+			return ingredientNames.map((name) => {
+				const base = detailMap?.[name]?.base ?? 0;
+				return helpCount > 0 ? base / helpCount : 0;
+			});
+		});
+		const sumYields = ingredientNames.map((_, j) =>
+			perHelpYields.reduce((sum, row) => sum + (row[j] ?? 0), 0),
+		);
+		const meanYields = sumYields.map((value) => value / team.length);
+		for (const holder of holders) {
+			const holderIndex = team.indexOf(holder);
+			const stats = statsList[holderIndex];
+			if (stats === undefined || stats.skillCount <= 0) {
+				continue;
+			}
+			if (resolveMainSkillName(holder) === "Extra Helpful S") {
+				const grantsPerActivation = getSkillValue(
+					"Extra Helpful S",
+					holder.iv.skillLevel,
+				);
+				const totalGrants = stats.skillCount * grantsPerActivation;
+				ingredientNames.forEach((_, j) => {
+					bonus[j] = (bonus[j] ?? 0) + totalGrants * (meanYields[j] ?? 0);
+				});
+			} else {
+				// おてつだいブースト：所持者と同じタイプの異なる
+				// idForm の数（上流 calculateSpecies と同じ）。
+				const species = Math.min(
+					5,
+					new Set(
+						team
+							.filter(
+								(member) =>
+									member.iv.pokemon.type === holder.iv.pokemon.type,
+							)
+							.map((member) => member.iv.idForm),
+					).size,
+				);
+				const grantsPerActivation = getSkillValue(
+					"Helper Boost",
+					holder.iv.skillLevel,
+					species,
+				);
+				const totalGrants = stats.skillCount * grantsPerActivation;
+				ingredientNames.forEach((_, j) => {
+					bonus[j] = (bonus[j] ?? 0) + totalGrants * (sumYields[j] ?? 0);
+				});
+			}
+		}
+	}
+	for (const copier of copiers) {
+		const copierIndex = team.indexOf(copier);
+		const copierStats = statsList[copierIndex];
+		if (copierStats === undefined || copierStats.skillCount <= 0) {
+			continue;
+		}
+		// コピー先候補：自分以外で、コピー不可スキルの所持者を除く。
+		const targets = team.filter(
+			(member, memberIndex) =>
+				memberIndex !== copierIndex &&
+				!nonCopyableSkillNames.has(resolveMainSkillName(member)),
+		);
+		if (targets.length === 0) {
+			continue;
+		}
+		// コピー先の「発動1回あたりのスキル食材ベクトル」の合計。
+		// 発動回数が0のメンバーは0ベクトルとして分母に入る。
+		const sumVectors = new Array<number>(ingredientNames.length).fill(0);
+		for (const target of targets) {
+			// コピー先がスキルコピー自身の場合は、上流では
+			// エナジーチャージS として発動するため食材は0
+			// （分母には入る）。
+			if (isSkillCopySkill(resolveMainSkillName(target))) {
+				continue;
+			}
+			const targetStats = statsList[team.indexOf(target)];
+			const activations = targetStats?.skillCount ?? 0;
+			if (activations <= 0) {
+				continue;
+			}
+			const detailMap = detailMaps.get(target.id);
+			ingredientNames.forEach((name, j) => {
+				sumVectors[j] =
+					(sumVectors[j] ?? 0) +
+					(detailMap?.[name]?.skill ?? 0) / activations;
+			});
+		}
+		ingredientNames.forEach((_, j) => {
+			bonus[j] =
+				(bonus[j] ?? 0) +
+				(copierStats.skillCount * (sumVectors[j] ?? 0)) / targets.length;
+		});
+	}
+	return bonus;
 }
 
 /**
@@ -1211,6 +1415,27 @@ export function calculateBoxRecipeResult(args: {
 	const requirements = recipe.ingredients.map(
 		(ingredient) => ingredient.count * mealCount,
 	);
+	// チーム文脈スキル（おてつだいサポートS・おてつだいブースト・
+	// スキルコピー）の
+	// ボーナスを、LP 割り当て・時間変換の前に必要数から差し引く。
+	// ボーナスは24時間供給量だけから一方向に計算する（稼働時間を
+	// 入力に戻さないので、再計算が繰り返しになることはない）。
+	const teamSkillBonusVector = calculateTeamSkillBonus({
+		team,
+		detailMaps: effectiveDetailMaps,
+		helpParameter,
+		helpBonusCount,
+		ingredientNames: recipe.ingredients.map(
+			(ingredient) => ingredient.name,
+		),
+	});
+	const adjustedRequirements = requirements.map((requirement, j) =>
+		Math.max(0, requirement - (teamSkillBonusVector[j] ?? 0)),
+	);
+	// 記録・表示用は「実際に差し引いた量」（必要数で頭打ち）。
+	const appliedTeamSkillBonus = teamSkillBonusVector.map((amount, j) =>
+		Math.min(amount, requirements[j] ?? 0),
+	);
 	// 時間モデル：起きている時間帯の供給量と、寝ている時間帯の
 	// 供給量（24時間 − 起きている時間帯）に分けて渡す。
 	const awakeRates = team.map((item) =>
@@ -1230,7 +1455,7 @@ export function calculateBoxRecipeResult(args: {
 		),
 	);
 	const hoursResult = calculateTeamWorkHours(
-		requirements,
+		adjustedRequirements,
 		awakeRates,
 		asleepRates,
 		awakeHours,
@@ -1266,6 +1491,7 @@ export function calculateBoxRecipeResult(args: {
 			toShortfallList,
 		),
 		helpBonusCount,
+		teamSkillBonus: toShortfallList(appliedTeamSkillBonus),
 	};
 }
 

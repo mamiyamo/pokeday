@@ -166,6 +166,11 @@ type RecipeRow = {
 	}[];
 	/** チーム全体の不足（不足がある食材だけ）。 */
 	boxShortfall: ShortfallEntry[];
+	/**
+	 * チーム文脈スキル（おてつだいサポートS・おてつだいブースト）で
+	 * 差し引かれた食材（差し引いた食材だけ）。
+	 */
+	boxTeamSkillBonus: { name: IngredientName; label: string; count: number }[];
 	/** 手動チームかどうか（false なら自動選択）。 */
 	isManual: boolean;
 	/** ピッカーに表示中のチーム（枠順のシリアライズ文字列、空き枠は null）。 */
@@ -552,6 +557,36 @@ const RecipeDetail = React.memo(function RecipeDetail({
 							不足：{formatShortfall(row.boxShortfall)}
 							（24時間では集め切れません）
 						</Typography>
+					)}
+					{row.boxTeamSkillBonus.length > 0 && (
+						<Box
+							sx={{
+								display: "flex",
+								alignItems: "center",
+								flexWrap: "wrap",
+								gap: 0.5,
+								mt: 0.25,
+							}}
+						>
+							<Typography variant="body2" color="text.secondary">
+								スキル：
+							</Typography>
+							{row.boxTeamSkillBonus.map((entry) => (
+								<Box
+									key={entry.name}
+									sx={{ display: "flex", alignItems: "center", gap: 0.25 }}
+								>
+									<IngredientIconView
+										name={entry.name}
+										size={18}
+										label={entry.label}
+									/>
+									<Typography variant="body2">
+										+{formatShortfallCount(entry.count)}個
+									</Typography>
+								</Box>
+							))}
+						</Box>
 					)}
 					<Box
 						sx={{
@@ -1097,6 +1132,7 @@ export default function PokedayApp(): React.JSX.Element {
 						shortfall: [],
 						memberShortfall: [],
 						helpBonusCount: 0,
+						teamSkillBonus: [],
 					};
 				} else {
 					const snapshotRecipe = {
@@ -1144,6 +1180,11 @@ export default function PokedayApp(): React.JSX.Element {
 						),
 					})),
 					boxShortfall: boxResult.shortfall.map((entry) => ({
+						label: ingredientLabel(entry.name),
+						count: entry.count,
+					})),
+					boxTeamSkillBonus: boxResult.teamSkillBonus.map((entry) => ({
+						name: entry.name,
 						label: ingredientLabel(entry.name),
 						count: entry.count,
 					})),
