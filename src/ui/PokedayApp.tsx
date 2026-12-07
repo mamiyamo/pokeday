@@ -231,6 +231,8 @@ type RecipeRow = {
 		mainTeamCredit: number;
 		/** 鍋要員がまかなう必要量。 */
 		crewRequirement: number;
+		/** 要員が1日に必要な発動回数（整数）。 */
+		requiredActivations: number;
 		/** 24時間以内に到達できるかどうか。 */
 		feasible: boolean;
 		/** クルー全員の必要時間（到達不能・未設定のとき null）。 */
@@ -539,16 +541,24 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 				<>
 					{pot.feasible ? (
 						<Typography variant="body2" color="text.secondary">
-							合計約{formatShortfallCount(pot.totalActivations)}回・
+							合計{pot.requiredActivations}回・
 							{pot.hours?.toFixed(1)}時間で到達します
 							{pot.totalReferenceEnergy > 0 &&
 								`（参考エナジー合計 ${formatNumber(pot.totalReferenceEnergy)}）`}
 						</Typography>
-					) : (
+					) : pot.remainingShortfall > 0 ? (
 						<Typography variant="body2" color="error.main">
 							24時間では拡張が
 							{formatShortfallCount(pot.remainingShortfall)}
 							個分足りません
+						</Typography>
+					) : (
+						<Typography variant="body2" color="error.main">
+							24時間では発動回数があと約
+							{formatShortfallCount(
+								pot.requiredActivations - pot.totalActivations,
+							)}
+							回足りません
 						</Typography>
 					)}
 					<Box
@@ -2088,6 +2098,7 @@ export default function PokedayApp(): React.JSX.Element {
 						dayRequirement: potResult.dayRequirement,
 						mainTeamCredit: potResult.mainTeamCredit,
 						crewRequirement: potResult.crewRequirement,
+						requiredActivations: potResult.requiredActivations,
 						feasible: potResult.feasible,
 						hours: potResult.hours,
 						totalActivations: potResult.totalActivations,

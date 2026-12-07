@@ -2681,14 +2681,16 @@ describe("鍋要員（calculatePotCrewResult）", () => {
 		expect(getPotExpansionAmount(makeItem("Mew"))).toBeNull();
 	});
 
-	test("1匹の必要時間は発動回数の期待値からの手計算と一致する", () => {
+	test("1匹の必要時間は必要発動回数（整数）からの手計算と一致する", () => {
 		// 容量81では1食あたり 101 − 81 = 20 個不足し、1食分なら
 		// 1日の必要量は20。ジバコイル Lv60・スキルLv1 は1回 +7 で、
+		// 必要発動回数は ceil(20 ÷ 7) = 3回（発動に小数はない）。
 		// 発動回数（期待値・おてつだい条件は既定）は
 		// 24時間 4.5799回／起きている時間帯 2.9578回（上流計算）。
-		// 起きている時間帯の拡張量 = 7 × 2.9578 = 20.70 ≥ 20 なので
-		// 起きている時間帯の中で解け、
-		// T = 20 ÷ (7 × 2.9578 ÷ 15.5) = 14.9722… → 0.01切り上げで 14.98。
+		// 起きている時間帯の 2.9578回では3回に届かないので
+		// 寝ている時間帯に入って解け、
+		// T = 15.5 + (3 − 2.9578) ÷ ((4.5799 − 2.9578) ÷ 8.5)
+		//   = 15.7211… → 0.01切り上げで 15.73。
 		const crew = makeItem("Magnezone");
 		const result = calculatePotCrewResult({
 			...baseArgs,
@@ -2699,29 +2701,38 @@ describe("鍋要員（calculatePotCrewResult）", () => {
 		expect(result.effectiveCapacity).toBe(81);
 		expect(result.shortfallPerMeal).toBe(20);
 		expect(result.dayRequirement).toBe(20);
+		expect(result.requiredActivations).toBe(3);
 		expect(result.required).toBe(true);
 		expect(result.feasible).toBe(true);
 		// 基礎値から組み立てた手計算と一致する。
 		const stats = getMemberSkillStats(crew, helpParameter, 0);
 		const awakeCount = getMemberAwakeSkillCount(crew, helpParameter, 0);
-		const { awakeHours } = getAwakeAsleepWindow(helpParameter);
+		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 		expect(stats.skillCount).toBeCloseTo(4.5799, 3);
 		expect(awakeCount).toBeCloseTo(2.9578, 3);
-		const expectedExact = 20 / ((7 * awakeCount) / awakeHours);
+		const asleepCount = stats.skillCount - awakeCount;
+		const expectedExact =
+			awakeHours + (3 - awakeCount) / (asleepCount / asleepHours);
 		const expectedHours = Math.ceil((expectedExact - 1e-9) * 100) / 100;
 		expect(result.hours).toBe(expectedHours);
-		expect(result.hours).toBeCloseTo(14.98, 2);
+		expect(result.hours).toBeCloseTo(15.73, 2);
 		expect(result.members).toHaveLength(1);
 		expect(result.members[0]?.amountPerActivation).toBe(7);
 		expect(result.members[0]?.hours).toBe(result.hours);
-		// 推定発動回数と参考エナジー（起きている時間帯ぶんの按分）。
+		// 推定発動回数は T 時点で必要回数（3回）にほぼ一致する。
 		expect(result.totalActivations).toBeCloseTo(
-			(awakeCount / awakeHours) * expectedHours,
+			awakeCount +
+				(asleepCount / asleepHours) * (expectedHours - awakeHours),
 			6,
 		);
+		expect(result.totalActivations).toBeGreaterThanOrEqual(3);
+		// 参考エナジーは起きている時間帯ぶん＋寝ている時間帯ぶんの按分。
 		const awakeEnergy = getMemberAwakeEnergy(crew, helpParameter, 0);
+		const asleepEnergy =
+			stats.berryStrength + stats.skillEnergy - awakeEnergy;
 		expect(result.members[0]?.referenceEnergy).toBeCloseTo(
-			awakeEnergy * (expectedHours / awakeHours),
+			awakeEnergy +
+				asleepEnergy * ((expectedHours - awakeHours) / asleepHours),
 			6,
 		);
 		expect(result.totalReferenceEnergy).toBeCloseTo(
@@ -2756,17 +2767,19 @@ describe("鍋要員（calculatePotCrewResult）", () => {
 			both.hours,
 			both.hours,
 		]);
-		// 手計算：2匹とも1回 +7 で、起きている時間帯の発動回数は
+		// 手計算：必要発動回数は1匹のときと同じ ceil(20 ÷ 7) = 3回。
+		// 2匹とも1回 +7 で、起きている時間帯の発動回数は
 		// ジバコイル 2.9578回・レアコイル 2.4333回。
-		// 合計の拡張量 = 7 × (2.9578 + 2.4333) = 37.74 ≥ 20 なので
-		// T = 20 ÷ (7 × 5.3912 ÷ 15.5) = 8.2135… → 8.22。
+		// 合計 5.3912回 ≥ 3回 なので起きている時間帯の中で解け、
+		// T = 3 ÷ (5.3912 ÷ 15.5) = 8.6250… → 8.63。
+		expect(both.requiredActivations).toBe(3);
 		const awakeA = getMemberAwakeSkillCount(magnezone, helpParameter, 0);
 		const awakeB = getMemberAwakeSkillCount(magneton, helpParameter, 0);
 		const { awakeHours } = getAwakeAsleepWindow(helpParameter);
-		const expectedExact = 20 / ((7 * (awakeA + awakeB)) / awakeHours);
+		const expectedExact = 3 / ((awakeA + awakeB) / awakeHours);
 		const expectedHours = Math.ceil((expectedExact - 1e-9) * 100) / 100;
 		expect(both.hours).toBe(expectedHours);
-		expect(both.hours).toBeCloseTo(8.22, 2);
+		expect(both.hours).toBeCloseTo(8.63, 2);
 	});
 
 	test("容量が足りれば拡張不要で T=0（チケットは容量×1.5）", () => {
@@ -2795,8 +2808,9 @@ describe("鍋要員（calculatePotCrewResult）", () => {
 	});
 
 	test("24時間でも足りなければ到達不能として不足を残す", () => {
-		// 3食では必要量 60。ジバコイル1匹の最大拡張量は
-		// 7 × 4.5799 = 32.06 しかない。
+		// 3食では必要量 60。必要発動回数は食ごとに
+		// ceil(20 ÷ 7) = 3回で合計9回、整数化した目標は 9 × 7 = 63。
+		// ジバコイル1匹の最大拡張量は 7 × 4.5799 = 32.06 しかない。
 		const crew = makeItem("Magnezone");
 		const result = calculatePotCrewResult({
 			...baseArgs,
@@ -2804,11 +2818,12 @@ describe("鍋要員（calculatePotCrewResult）", () => {
 			crew: [crew],
 		});
 		expect(result.dayRequirement).toBe(60);
+		expect(result.requiredActivations).toBe(9);
 		expect(result.feasible).toBe(false);
 		expect(result.hours).toBeNull();
 		const stats = getMemberSkillStats(crew, helpParameter, 0);
 		expect(result.remainingShortfall).toBeCloseTo(
-			60 - 7 * stats.skillCount,
+			63 - 7 * stats.skillCount,
 			6,
 		);
 		expect(result.remainingShortfall).toBeGreaterThan(0);
@@ -2832,6 +2847,104 @@ describe("鍋要員（calculatePotCrewResult）", () => {
 		});
 		expect(ineligible.members).toEqual([]);
 		expect(ineligible.remainingShortfall).toBe(60);
+	});
+
+	test("必要発動回数は食ごとに切り上げる（必要115・元81・拡張31の例）", () => {
+		// みつあつめチョコワッフルは1食115個。容量81では1食あたり
+		// 34個不足する。ジバコイル Lv60・スキルLv7 は1回 +31 で、
+		// 必要発動回数は食ごとに ceil(34 ÷ 31) = 2回、3食で6回。
+		// 従来の小数モデルでは 102 ÷ 31 = 約3.29回ぶんの拡張量で
+		// T = 17.25（到達可能）だったが、整数モデルでは1匹の
+		// 1日の発動回数（期待値 約4.58回）では6回に届かず到達不能。
+		const waffle = recipeByName("みつあつめチョコワッフル");
+		const magnezone7 = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Magnezone",
+				level: 60,
+				skillLevel: 7,
+				ingredient: "AAA",
+			}),
+		);
+		expect(getPotExpansionAmount(magnezone7)).toBe(31);
+		const single = calculatePotCrewResult({
+			recipe: waffle,
+			mealCount: 3,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [magnezone7],
+			helpParameter,
+		});
+		expect(single.perMealTotal).toBe(115);
+		expect(single.shortfallPerMeal).toBe(34);
+		expect(single.dayRequirement).toBe(102);
+		expect(single.requiredActivations).toBe(6);
+		expect(single.feasible).toBe(false);
+		expect(single.hours).toBeNull();
+		const stats = getMemberSkillStats(magnezone7, helpParameter, 0);
+		// 不足は整数化した目標 6 × 31 = 186 に対して測る。
+		expect(single.remainingShortfall).toBeCloseTo(
+			186 - 31 * stats.skillCount,
+			6,
+		);
+		// 2匹（レアコイルもスキルLv7で +31）なら合計の発動回数が
+		// 6回に届き、到達可能になる。T は基礎値からの手計算と一致。
+		const magneton7 = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Magneton",
+				level: 60,
+				skillLevel: 7,
+				ingredient: "AAA",
+			}),
+		);
+		const both = calculatePotCrewResult({
+			recipe: waffle,
+			mealCount: 3,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [magnezone7, magneton7],
+			helpParameter,
+		});
+		expect(both.requiredActivations).toBe(6);
+		expect(both.feasible).toBe(true);
+		const awakeA = getMemberAwakeSkillCount(magnezone7, helpParameter, 0);
+		const awakeB = getMemberAwakeSkillCount(magneton7, helpParameter, 0);
+		const totalA = getMemberSkillStats(magnezone7, helpParameter, 0)
+			.skillCount;
+		const totalB = getMemberSkillStats(magneton7, helpParameter, 0)
+			.skillCount;
+		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+		const awakeSum = awakeA + awakeB;
+		const asleepSum = totalA - awakeA + (totalB - awakeB);
+		// 起きている時間帯の合計（約5.39回）では6回に届かず、
+		// 寝ている時間帯に入って解ける。
+		expect(awakeSum).toBeLessThan(6);
+		const expectedExact =
+			awakeHours + (6 - awakeSum) / (asleepSum / asleepHours);
+		const expectedHours = Math.ceil((expectedExact - 1e-9) * 100) / 100;
+		expect(both.hours).toBe(expectedHours);
+		expect(both.totalActivations).toBeGreaterThanOrEqual(6);
+	});
+
+	test("拡張量が異なる要員では最小の拡張量で切り上げる", () => {
+		// すき焼きカレー（1食101個）・容量81・1食では不足20。
+		// ジバコイル（スキルLv7で +31）とマイナン（+5）の2匹では、
+		// 最小の拡張量5で切り上げて ceil(20 ÷ 5) = 4回が必要になる
+		// （大きい方の31で割ると1回になってしまう）。
+		const magnezone7 = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Magnezone",
+				level: 60,
+				skillLevel: 7,
+				ingredient: "AAA",
+			}),
+		);
+		const result = calculatePotCrewResult({
+			...baseArgs,
+			mealCount: 1,
+			crew: [magnezone7, makeItem("Minun")],
+		});
+		expect(result.requiredActivations).toBe(4);
+		expect(result.feasible).toBe(true);
 	});
 
 	test("鍋要員はメイン編成の計算（稼働・効率・供給・ボーナス）に影響しない", () => {
@@ -3032,8 +3145,14 @@ describe("本隊の鍋拡張クレジット", () => {
 
 		// 鍋要員に渡すと、必要量102からクレジットぶんが差し引かれる。
 		// （ワッフル3食の必要量102はクルー2匹の上限約58でも届かない
-		// ため、ここでは不足量がクレジットぶん減ることで確かめる。
-		// まかない切る場合の T = 0 はマイナンのテストで確認する。）
+		// ため、ここでは不足量の変化で確かめる。まかない切る場合の
+		// T = 0 はマイナンのテストで確認する。）
+		// 不足量は整数化した目標（必要発動回数 × 最小の拡張量7）に
+		// 対して測る：クレジットなしでは食ごとに ceil(34 ÷ 7) = 5回
+		// で目標 15 × 7 = 105、クレジット 32.06 を引くと1食あたり
+		// 約23.31 で ceil(23.31 ÷ 7) = 4回、目標 12 × 7 = 84。
+		// そのため不足量の減り幅はクレジットそのものではなく
+		// 目標の差（105 − 84 = 21）になる。
 		const crewItems = [makeItem("Magnezone"), makeItem("Magneton")];
 		const without = calculatePotCrewResult({
 			recipe: waffle,
@@ -3063,9 +3182,20 @@ describe("本隊の鍋拡張クレジット", () => {
 		);
 		expect(without.feasible).toBe(false);
 		expect(withCredit.feasible).toBe(false);
-		expect(
-			without.remainingShortfall - withCredit.remainingShortfall,
-		).toBeCloseTo(result.potExpansionCredit, 6);
+		expect(without.requiredActivations).toBe(15);
+		expect(withCredit.requiredActivations).toBe(12);
+		const crewMaxExpansion =
+			7 *
+			(getMemberSkillStats(crewItems[0]!, helpParameter, 0).skillCount +
+				getMemberSkillStats(crewItems[1]!, helpParameter, 0).skillCount);
+		expect(without.remainingShortfall).toBeCloseTo(
+			105 - crewMaxExpansion,
+			6,
+		);
+		expect(withCredit.remainingShortfall).toBeCloseTo(
+			84 - crewMaxExpansion,
+			6,
+		);
 	});
 
 	test("マイナン単独チーム：クレジットだけで必要量をまかなうとクルー時間は0", () => {
