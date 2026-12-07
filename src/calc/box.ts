@@ -2383,10 +2383,17 @@ export type PotCrewResult = {
 	mainTeamCredit: number;
 	/** 鍋要員がまかなう必要量（dayRequirement − mainTeamCredit）。 */
 	crewRequirement: number;
+	/**
+	 * 要員が1日に必要な発動回数（整数）。1食あたりの要員の
+	 * まかなう分を、要員のうち最小の1回あたり拡張量で割って
+	 * 切り上げ、食数を掛けたもの。拡張が不要なとき・本隊の
+	 * クレジットでまかなえるとき・要員がいないときは 0。
+	 */
+	requiredActivations: number;
 	/** 拡張が必要かどうか（dayRequirement > 0）。 */
 	required: boolean;
 	/**
-	 * 24時間以内に必要量へ到達できるかどうか。
+	 * 24時間以内に必要発動回数へ到達できるかどうか。
 	 * クルーがいない・レートが0のときも false。
 	 */
 	feasible: boolean;
@@ -2398,9 +2405,9 @@ export type PotCrewResult = {
 	/** T 時点でのクルー合計の推定発動回数（到達不能なときは24時間時点）。 */
 	totalActivations: number;
 	/**
-	 * 24時間働いても足りない拡張量（鍋要員がまかなう必要量
-	 * に対して）。到達可能なとき 0。クルーがいないときは
-	 * crewRequirement そのもの。
+	 * 24時間働いても足りない拡張量（整数化した目標 =
+	 * 必要発動回数 × 最小の拡張量 に対して）。到達可能な
+	 * とき 0。クルーがいないときは crewRequirement そのもの。
 	 */
 	remainingShortfall: number;
 	/** メンバーごとの結果（クルーの並び順）。 */
@@ -2420,13 +2427,21 @@ export type PotCrewResult = {
  * - 実効容量は、良いキャンプチケット使用時に基本容量 × 1.5
  *   （切り捨て）にする（ゲーム内の仕様。従来 pokeday に鍋容量の
  *   概念が無かったため、この機能で新しく導入する規則）。
- * - クルーは最大2匹。全員が0時間目から同時に働き、合計の拡張量が
- *   1日の必要量に到達した時点で全員が抜けるため、全員の必要時間は
- *   同じ T になる。
- * - 発動回数は期待値（上流の skillCount）。レートは時間帯ごとに
- *   線形（起きている時間帯ぶんは period = 起きている時間の計算、
- *   寝ている時間帯ぶんは24時間との差し引き）で、食材の時間モデル
- *   と同じ区分線形の考え方。
+ * - クルーは最大2匹。全員が0時間目から同時に働き、合計の発動回数が
+ *   1日の必要発動回数に到達した時点で全員が抜けるため、全員の
+ *   必要時間は同じ T になる。
+ * - 必要発動回数は整数で数える（スキル発動に小数はないため）。
+ *   本隊のクレジットを差し引いた後に要員がまかなう分を食ごとに
+ *   割り、要員のうち最小の1回あたり拡張量で割って切り上げる
+ *   （例：1食の不足34・1回の拡張31なら2回/食。3食で6回/日）。
+ *   最小の拡張量で切り上げるのは、どの要員が発動しても不足分を
+ *   確実にまかなえる側に倒すため。要員側の発動回数そのものは
+ *   期待値（上流の skillCount）のままで、必要回数への到達判定に
+ *   だけ整数化が効く。本隊のクレジットは期待値なので小数のまま
+ *   差し引く。
+ * - 発動レートは時間帯ごとに線形（起きている時間帯ぶんは
+ *   period = 起きている時間の計算、寝ている時間帯ぶんは24時間
+ *   との差し引き）で、食材の時間モデルと同じ区分線形の考え方。
  * - T は 0.01 時間精度で、必要量に到達する最小の値に切り上げる。
  *   24時間でも到達しない場合は到達不能とし、24時間時点の不足を残す。
  * - 参考エナジーは、メンバーごとに（きのみ＋調整済みスキル）
@@ -2502,6 +2517,7 @@ export function calculatePotCrewResult(args: {
 			dayRequirement,
 			mainTeamCredit,
 			crewRequirement,
+			requiredActivations: 0,
 			required: false,
 			feasible: true,
 			hours: 0,
@@ -2520,6 +2536,7 @@ export function calculatePotCrewResult(args: {
 			dayRequirement,
 			mainTeamCredit,
 			crewRequirement,
+			requiredActivations: 0,
 			required: true,
 			feasible: true,
 			hours: 0,
@@ -2537,6 +2554,7 @@ export function calculatePotCrewResult(args: {
 			dayRequirement,
 			mainTeamCredit,
 			crewRequirement,
+			requiredActivations: 0,
 			required: true,
 			feasible: false,
 			hours: null,
@@ -2577,23 +2595,38 @@ export function calculatePotCrewResult(args: {
 			(sum, data) => sum + data.amount * activationsAt(data, hours),
 			0,
 		);
-	const expansionAtAwakeEnd = expansionAt(awakeHours);
 	const expansionAtDayEnd = expansionAt(dayHours);
+	// 必要発動回数（整数）。要員がまかなう分を食ごとに割り、
+	// 要員のうち最小の拡張量で割って切り上げる（本隊クレジットは
+	// 期待値として小数のまま差し引き済み）。合計の発動回数が
+	// この回数に届けば、どの要員の発動でも1回あたり最小の
+	// 拡張量以上が得られるため、拡張量も必要量以上になる。
+	const minAmount = Math.min(...memberData.map((data) => data.amount));
+	const requiredActivationsPerMeal = Math.ceil(
+		crewRequirement / mealCount / minAmount - 1e-9,
+	);
+	const requiredActivations = requiredActivationsPerMeal * mealCount;
+	const targetExpansion = requiredActivations * minAmount;
+	const combinedActivationsAt = (hours: number): number =>
+		memberData.reduce((sum, data) => sum + activationsAt(data, hours), 0);
+	const activationsAtAwakeEnd = combinedActivationsAt(awakeHours);
+	const activationsAtDayEnd = combinedActivationsAt(dayHours);
 	let hours: number | null;
 	let feasible = true;
-	if (crewRequirement <= expansionAtAwakeEnd) {
+	if (requiredActivations <= activationsAtAwakeEnd) {
 		const slope =
-			awakeHours > 0 ? expansionAtAwakeEnd / awakeHours : 0;
-		const exact = slope > 0 ? crewRequirement / slope : 0;
+			awakeHours > 0 ? activationsAtAwakeEnd / awakeHours : 0;
+		const exact = slope > 0 ? requiredActivations / slope : 0;
 		hours = Math.ceil((exact - 1e-9) * 100) / 100;
-	} else if (crewRequirement <= expansionAtDayEnd) {
+	} else if (requiredActivations <= activationsAtDayEnd) {
 		const slope =
 			asleepHours > 0
-				? (expansionAtDayEnd - expansionAtAwakeEnd) / asleepHours
+				? (activationsAtDayEnd - activationsAtAwakeEnd) / asleepHours
 				: 0;
 		const exact =
 			slope > 0
-				? awakeHours + (crewRequirement - expansionAtAwakeEnd) / slope
+				? awakeHours +
+					(requiredActivations - activationsAtAwakeEnd) / slope
 				: dayHours;
 		hours = Math.ceil((exact - 1e-9) * 100) / 100;
 	} else {
@@ -2627,13 +2660,14 @@ export function calculatePotCrewResult(args: {
 		dayRequirement,
 		mainTeamCredit,
 		crewRequirement,
+		requiredActivations,
 		required: true,
 		feasible,
 		hours,
 		totalActivations,
 		remainingShortfall: feasible
 			? 0
-			: Math.max(0, crewRequirement - expansionAtDayEnd),
+			: Math.max(0, targetExpansion - expansionAtDayEnd),
 		members,
 		totalReferenceEnergy: members.reduce(
 			(sum, member) => sum + member.referenceEnergy,
