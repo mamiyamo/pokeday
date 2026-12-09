@@ -18,12 +18,15 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Clone upstream (pinned commit)
+        # リポジトリ側に submodule の gitlink を置かないため、CI では上流を
+        # ピン留めコミットで直接 clone する。ローカル開発では upstream/ は
+        # git submodule のまま。
         run: |
           git clone https://github.com/nitoyon/pokesleep-tool.git upstream
           git -C upstream checkout b3688fda26caff6e9babbed3a0478e56f70ce542
@@ -47,4 +50,17 @@ jobs:
           path: dist
       - name: Deploy to GitHub Pages
         id: deployment
+        uses: actions/deploy-pages@v4
+      # GitHub 側の一時的な不整合で、アップロード直後にアーティファクトの
+      # メタデータを取得できずデプロイが失敗することがある
+      # （"No artifacts named github-pages were found" 等）。
+      # 同じ実行の中ならアーティファクトは1件のままなので、少し待って
+      # 1回だけ自動で再試行する。なお「失敗したジョブの再実行」は
+      # アーティファクトが2件に増えて逆に失敗するため、使わないこと。
+      - name: Wait before deploy retry
+        if: failure() && steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - name: Deploy to GitHub Pages (retry)
+        id: deployment-retry
+        if: failure() && steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
