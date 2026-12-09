@@ -1,7 +1,10 @@
-// アイコン表示の薄いラッパー。描画そのものは上流の SVG コンポーネントに任せる。
-// ポケモン・食材のアイコンは上流（nitoyon/pokesleep-tool）の自作 SVG で、
+// アイコン表示の薄いラッパー。
+// ポケモンの顔アイコンは、ポケモンスリープ攻略・検証Wiki*のゲーム内アイコンを
+// public/pokemon/ に同梱した画像を使う（tools/fetch-pokemon-icons.py で取得）。
+// Wiki にアイコンがない1件だけ、上流の SVG アイコンにフォールバックする。
+// 食材のアイコンは上流（nitoyon/pokesleep-tool）の自作 SVG で、
 // submodule 経由で import するだけ（ダウンロード不要・オフライン可）。
-// 料理画像だけは public/dishes/ にバンドルした外部画像を使う。
+// 料理画像も public/dishes/ にバンドルした外部画像を使う。
 // サブスキルバッジは自作の小さい色付きチップ（メインスキルは対象外）。
 import Box from "@mui/material/Box";
 import React from "react";
@@ -9,9 +12,9 @@ import {
 	IngredientIcon,
 	Nature,
 	PokemonIcon,
-	PokemonIv,
 	type IngredientName,
 } from "../calc/upstream";
+import { POKEMON_ICON_FILES } from "../data/pokemonIcons";
 import {
 	getSubSkillBadge,
 	type SubSkillRarity,
@@ -135,23 +138,17 @@ export function dishImageUrl(image: string): string {
 	return `${base}dishes/${image}`;
 }
 
-/**
- * 上流のアイコンデータにない図鑑番号。
- * 710 バケッチャ / 711 パンプジン / 849 エレズン（=ストリンダー）の3匹だけ、
- * Serebii のポケモンスリープ顔アイコンで補う。他のポケモンでは使わない。
- */
-const SEREBII_FALLBACK_DEX = new Set([710, 711, 849]);
-
-export function serebiiIconUrl(dex: number): string {
-	return `https://www.serebii.net/pokemonsleep/pokemon/icon/${dex
-		.toString()
-		.padStart(3, "0")}.png`;
+/** ポケモン顔アイコンの URL。Vite は public/ をそのまま dist に写す。 */
+export function pokemonIconUrl(file: string): string {
+	const base = import.meta.env.BASE_URL || "/";
+	return `${base}pokemon/${file}`;
 }
 
 /**
- * ポケモンの顔アイコン。既定は上流の SVG アイコン。
- * 上流にデータがない3匹だけ Serebii の画像を使い、読み込めなければ
- * 上流の灰色プレースホルダーにフォールバックする。
+ * ポケモンの顔アイコン。原則は同梱した Wiki の顔アイコン画像。
+ * 対応表にない idForm（Wiki にアイコンがない1件と未知の値）は
+ * 上流の SVG アイコンにフォールバックする。画像の読み込みに
+ * 失敗した場合も同様にフォールバックする。
  */
 export const PokemonIconView = React.memo(function PokemonIconView({
 	idForm,
@@ -162,17 +159,19 @@ export const PokemonIconView = React.memo(function PokemonIconView({
 	size?: number;
 	label?: string;
 }): React.JSX.Element {
-	const [imgFailed, setImgFailed] = React.useState(false);
-	const dex = PokemonIv.getIdByIdForm(idForm);
-	if (SEREBII_FALLBACK_DEX.has(dex) && !imgFailed) {
+	const [failedIdForm, setFailedIdForm] = React.useState<number | null>(
+		null,
+	);
+	const file = POKEMON_ICON_FILES[idForm];
+	if (file !== undefined && failedIdForm !== idForm) {
 		return (
 			<Box
 				component="img"
-				src={serebiiIconUrl(dex)}
+				src={pokemonIconUrl(file)}
 				alt={label ?? ""}
 				width={size}
 				height={size}
-				onError={() => setImgFailed(true)}
+				onError={() => setFailedIdForm(idForm)}
 				sx={{
 					border: "1px solid #999",
 					borderRadius: "8px",

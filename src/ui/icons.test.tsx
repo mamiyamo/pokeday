@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// アイコン表示のテスト：上流 SVG・Serebii フォールバック・料理画像。
+// アイコン表示のテスト：同梱の Wiki 顔アイコン・上流 SVG フォールバック・料理画像。
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { PokemonIv, Nature } from "../calc/upstream";
@@ -11,7 +11,7 @@ import {
 	SUBSKILL_RARITY_STYLE,
 	SubSkillBadge,
 	dishImageUrl,
-	serebiiIconUrl,
+	pokemonIconUrl,
 } from "./icons";
 
 function idFormOf(pokemonName: string): number {
@@ -24,18 +24,23 @@ function idFormOf(pokemonName: string): number {
 }
 
 describe("PokemonIconView", () => {
-	test("通常のポケモンは上流の SVG アイコンを表示する", () => {
+	test("通常のポケモンは同梱の Wiki 顔アイコンを表示する", () => {
 		const { container } = render(
 			<PokemonIconView idForm={idFormOf("Venusaur")} label="フシギバナ" />,
 		);
+		const img = container.querySelector("img") as HTMLImageElement | null;
+		expect(img).not.toBeNull();
+		expect(img?.getAttribute("src")).toBe(pokemonIconUrl("003.webp"));
+		expect(img?.getAttribute("src")).toContain("pokemon/003.webp");
+		expect(container.querySelector("svg")).toBeNull();
+		// 読み込めなければ上流の SVG アイコンにフォールバックする。
+		fireEvent.error(img as HTMLImageElement);
 		expect(container.querySelector("svg")).not.toBeNull();
-		expect(container.querySelector("img")).toBeNull();
 	});
 
-	test("バケッチャ（710）は Serebii の顔アイコンを使う", () => {
+	test("バケッチャ（710）も Wiki 顔アイコンを使う", () => {
 		// 上流のポケモンデータにあるのは「Pumpkaboo (Small)」など
-		// サイズ付きの名前（素の "Pumpkaboo" は存在しない）。
-		// idForm はフォーム込みの値なので、図鑑番号は getIdByIdForm で取る。
+		// サイズ付きの名前。サイズ違いは同一の顔アイコンを使う。
 		const idForm = idFormOf("Pumpkaboo (Small)");
 		expect(PokemonIv.getIdByIdForm(idForm)).toBe(710);
 		const { container } = render(
@@ -43,30 +48,42 @@ describe("PokemonIconView", () => {
 		);
 		const img = container.querySelector("img") as HTMLImageElement | null;
 		expect(img).not.toBeNull();
-		expect(img?.getAttribute("src")).toBe(serebiiIconUrl(710));
-		expect(img?.getAttribute("src")).toContain("710.png");
-		// 読み込めなければ上流の SVG（灰色プレースホルダー）にフォールバックする。
+		expect(img?.getAttribute("src")).toContain("pokemon/710.webp");
 		fireEvent.error(img as HTMLImageElement);
 		expect(container.querySelector("svg")).not.toBeNull();
 	});
 
-	test("ストリンダー（849）も Serebii の顔アイコンを使う", () => {
-		// 849 は上流のポケモンデータ自体にまだ無いため、idForm を直接渡す。
+	test("ストリンダー（849）はフォルム別の Wiki 顔アイコンを使う", () => {
+		const { container } = render(
+			<PokemonIconView
+				idForm={idFormOf("Toxtricity (Amped)")}
+				label="ストリンダー"
+			/>,
+		);
+		const img = container.querySelector("img") as HTMLImageElement | null;
+		expect(img?.getAttribute("src")).toContain("pokemon/849-amped.webp");
+	});
+
+	test("対応表にない idForm は上流の SVG アイコンを表示する", () => {
+		// 849 はフォルムなしの素の値では実在しない（実在は Amped/Low Key）。
+		// 対応表にないため上流 SVG（プレースホルダー）になる。
 		const { container } = render(
 			<PokemonIconView idForm={849} label="ストリンダー" />,
 		);
-		const img = container.querySelector("img") as HTMLImageElement | null;
-		expect(img?.getAttribute("src")).toContain("849.png");
+		expect(container.querySelector("img")).toBeNull();
+		expect(container.querySelector("svg")).not.toBeNull();
 	});
 
-	test("ヒスイガーディはフォーム専用アイコンで表示される（Serebii は使わない）", () => {
+	test("ヒスイガーディはフォルム専用の Wiki 顔アイコンを使う", () => {
 		const idForm = idFormOf("Growlithe (Hisui)");
 		expect(idForm).not.toBe(58);
 		const { container } = render(
 			<PokemonIconView idForm={idForm} label="ガーディ (ヒスイ)" />,
 		);
-		expect(container.querySelector("svg")).not.toBeNull();
-		expect(container.querySelector("img")).toBeNull();
+		const img = container.querySelector("img") as HTMLImageElement | null;
+		expect(img).not.toBeNull();
+		expect(img?.getAttribute("src")).toContain("pokemon/058-hisui.webp");
+		expect(container.querySelector("svg")).toBeNull();
 	});
 });
 
