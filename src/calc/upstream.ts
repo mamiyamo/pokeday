@@ -29,7 +29,9 @@ export {
 	default as SubSkillList,
 	type SubSkillListProps,
 } from "../../upstream/src/util/SubSkillList";
-export { AlwaysTap, NoTap } from "../../upstream/src/util/Energy";
+export { AlwaysTap, NoTap, getFrequencyRateByEnergy } from "../../upstream/src/util/Energy";
+export { bonusEffectToInventoryBonus } from "../../upstream/src/util/InventoryBonus";
+export type { BagUsagePerHelpDetailItem } from "../../upstream/src/util/PokemonIv";
 export {
 	default as Energy,
 	type EnergyResult,
@@ -47,7 +49,9 @@ export { getEventBonus } from "../../upstream/src/data/events";
 export {
 	IngredientNames,
 	type IngredientName,
+	type PokemonData,
 } from "../../upstream/src/data/pokemons";
+export { default as pokemonsData } from "../../upstream/src/data/pokemons";
 export { PokemonBoxItem, deserializeBoxItem } from "../../upstream/src/util/Box/PokemonBox";
 export { default as upstreamEvents } from "../../upstream/src/data/events";
 export { IngredientTypes } from "../../upstream/src/util/PokemonIv";

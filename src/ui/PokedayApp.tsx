@@ -1,5 +1,6 @@
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import AppBar from "@mui/material/AppBar";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
@@ -115,6 +116,7 @@ import {
 } from "../calc/profiles";
 import BoxView from "./BoxView";
 import CalculationGuideDialog from "./CalculationGuide";
+import PracticeDialog, { type PracticeDialogProps } from "./Practice";
 import ProfileSwitcher from "./ProfileSwitcher";
 import {
 	loadHelpSettings,
@@ -223,6 +225,8 @@ type RecipeRow = {
 	boxTotalEnergy: number | null;
 	/** 1日あたりの参考エナジー。合計稼働日数が出ないとき null。 */
 	boxReferenceEnergyPerDay: number | null;
+	/** プラクティスの初期編成（計算に使った自分のチームそのもの）。 */
+	practiceTeam: PokemonBoxItem[];
 	/** チーム文脈スキルのボーナスエナジー（合計の内数）。 */
 	boxTeamSkillBonusEnergy: number;
 	/** 手動チームかどうか（false なら自動選択）。 */
@@ -1102,6 +1106,8 @@ type RecipeDetailProps = {
 		ingredientName: IngredientName,
 		enabled: boolean,
 	) => void;
+	/** プラクティスを開く（対象レシピの行を渡す）。 */
+	onPractice: (row: RecipeRow) => void;
 };
 
 /** レシピ1品分の詳細：必要食材・基準ポケモン・自分のチーム・チーム選択。
@@ -1127,6 +1133,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	onChanceTargetChange,
 	ingredientEnabled,
 	onIngredientToggle,
+	onPractice,
 }: RecipeDetailProps): React.JSX.Element {
 	return (
 		<Box>
@@ -1420,6 +1427,18 @@ const RecipeDetail = React.memo(function RecipeDetail({
 							</Box>
 						))}
 					</Box>
+				</Box>
+			)}
+			{hasCheckedBoxItems && row.practiceTeam.length > 0 && (
+				<Box sx={{ mt: 1 }}>
+					<Button
+						size="small"
+						variant="outlined"
+						startIcon={<PlayArrowIcon />}
+						onClick={() => onPractice(row)}
+					>
+						プラクティス
+					</Button>
 				</Box>
 			)}
 			{hasCheckedBoxItems && (
@@ -1781,6 +1800,13 @@ export default function PokedayApp(): React.JSX.Element {
 	const [profilesState, setProfilesState] =
 		React.useState<BoxProfilesState>(() => loadBoxProfiles());
 	const [guideOpen, setGuideOpen] = React.useState(false);
+	// プラクティスの対象（開いた時点のレシピ・必要数・初期編成を固定する）。
+	const [practiceTarget, setPracticeTarget] = React.useState<{
+		recipeName: string;
+		requirements: PracticeDialogProps["requirements"];
+		dishEnergyTotal: number;
+		initialTeam: PokemonBoxItem[];
+	} | null>(null);
 	const reloadProfileData = React.useCallback(() => {
 		setBoxEntries(loadBoxEntries());
 		setManualTeams(loadManualTeams());
@@ -1840,6 +1866,27 @@ export default function PokedayApp(): React.JSX.Element {
 			);
 		},
 		[],
+	);
+	// プラクティスを開く。必要数は「現在のレシピ（ON の食材）と食数」から
+	// 開いた時点で固定し、初期編成はそのレシピの表示チームを使う。
+	const handlePractice = React.useCallback(
+		(row: RecipeRow) => {
+			const enabledIngredients = filterEnabledIngredients(
+				row.recipe,
+				ingredientEnabled[row.recipe.name],
+			);
+			setPracticeTarget({
+				recipeName: row.recipe.title,
+				requirements: enabledIngredients.map((ingredient) => ({
+					name: ingredient.name,
+					count: ingredient.count * mealCount,
+				})),
+				dishEnergyTotal:
+					getRecipeFinalEnergy(row.recipe, parameter) * mealCount,
+				initialTeam: row.practiceTeam,
+			});
+		},
+		[ingredientEnabled, mealCount, parameter],
 	);
 
 	// ボックスから消えたポケモンを手動チーム・自動編成スナップショット
@@ -2138,6 +2185,7 @@ export default function PokedayApp(): React.JSX.Element {
 					})),
 					boxTotalEnergy: boxResult.totalEnergy,
 					boxReferenceEnergyPerDay: boxResult.referenceEnergyPerDay,
+					practiceTeam: boxResult.team,
 					boxTeamSkillBonusEnergy: boxResult.teamSkillBonusEnergy,
 					isManual,
 					// ピッカーの初期表示は現在使っているチーム（手動がなければ自動）。
@@ -2484,6 +2532,19 @@ export default function PokedayApp(): React.JSX.Element {
 				open={guideOpen}
 				onClose={() => setGuideOpen(false)}
 			/>
+			{practiceTarget !== null && (
+				<PracticeDialog
+					open
+					onClose={() => setPracticeTarget(null)}
+					recipeName={practiceTarget.recipeName}
+					requirements={practiceTarget.requirements}
+					dishEnergyTotal={practiceTarget.dishEnergyTotal}
+					initialTeam={practiceTarget.initialTeam}
+					boxItems={checkedBoxItems}
+					helpParameter={helpParameter}
+					isGoodCampTicketSet={helpSettings.isGoodCampTicketSet}
+				/>
+			)}
 			<Container maxWidth="md" sx={{ px: { xs: 1.5, sm: 3 }, py: 2 }}>
 				<Typography variant="body2" color="text.secondary" gutterBottom>
 					料理の最終エナジーと、必要な食材を集めるのにかかる稼働時間から、
@@ -2807,6 +2868,7 @@ export default function PokedayApp(): React.JSX.Element {
 											ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 										}
 										onIngredientToggle={handleIngredientToggle}
+										onPractice={handlePractice}
 									/>
 								))}
 							</Box>
@@ -2907,6 +2969,7 @@ export default function PokedayApp(): React.JSX.Element {
 													ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 												}
 												onIngredientToggle={handleIngredientToggle}
+												onPractice={handlePractice}
 											/>
 										</Box>
 									))}
