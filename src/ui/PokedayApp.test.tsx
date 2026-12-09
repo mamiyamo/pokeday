@@ -483,8 +483,13 @@ describe("PokedayApp", () => {
 			);
 		expect(teamBlock).toBeDefined();
 		expect(teamBlock!.textContent).toContain("ミュウ Lv60");
-		// チームボーナス（スキル：+○○個）の行も出る。
-		expect(teamBlock!.textContent).toContain("スキル：");
+		// チームの内訳（不足など）まで描画できていれば、例外で
+		// ホワイトアウトしていない。なお反復モデルでは、この
+		// 編成のミュウは割り当てが0時間になるため、チーム
+		// ボーナス（スキル：+○○個）の行は出ない（発生源が
+		// 稼働0ならボーナスは0）。レベルの丸め自体の検証は
+		// box.test.ts の計算レベルで行っている。
+		expect(teamBlock!.textContent).toContain("不足");
 	});
 
 	test("基準ポケモンの内訳は最初は閉じていて、開くと個数/日が出る", async () => {
