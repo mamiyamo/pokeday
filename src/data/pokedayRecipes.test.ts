@@ -1,13 +1,14 @@
 // @vitest-environment node
-// レシピの料理画像マッピングのテスト：image を持つ品は
+// レシピの料理画像マッピングのテスト：全81品が image を持ち、
 // 対応するファイルが public/dishes/ に存在すること。
-// 画像のない品（新レシピ2品）は image 未設定でよい。
+// 画像は tools/fetch-dish-images.py で Wiki から取得・同梱する。
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import {
 	getRecipesByIngredient,
+	pokedayRecipeBonusExceptions,
 	pokedayRecipeGroups,
 	recipeBonusForIngredientCount,
 } from "./pokedayRecipes";
@@ -22,9 +23,9 @@ function allRecipes() {
 }
 
 describe("料理画像", () => {
-	test("レシピは全22品で、image を持つ品はファイルが public/dishes/ に存在する", () => {
+	test("レシピは全81品で、各 image のファイルが public/dishes/ に存在する", () => {
 		const recipes = allRecipes();
-		expect(recipes).toHaveLength(22);
+		expect(recipes).toHaveLength(81);
 		for (const recipe of recipes) {
 			if (recipe.image === undefined) {
 				continue;
@@ -38,15 +39,10 @@ describe("料理画像", () => {
 		}
 	});
 
-	test("新レシピ2品は画像なし（image 未設定）", () => {
+	test("全81品に画像がある", () => {
 		const recipes = allRecipes();
-		for (const title of ["ワカクサカレーパン", "タネばくだんナンカレー"]) {
-			const recipe = recipes.find((r) => r.title === title);
-			expect(recipe).toBeDefined();
-			expect(recipe?.image).toBeUndefined();
-		}
-		// 画像があるのは従来の20品だけ。
-		expect(recipes.filter((r) => r.image !== undefined)).toHaveLength(20);
+		expect(recipes.filter((r) => r.image !== undefined)).toHaveLength(81);
+		expect(recipes.filter((r) => r.image === undefined)).toHaveLength(0);
 	});
 
 	test("image の重複がない", () => {
@@ -56,7 +52,7 @@ describe("料理画像", () => {
 		expect(new Set(images).size).toBe(images.length);
 	});
 
-	test("public/dishes/ に余分なファイルがなく、合計サイズが1MB未満", () => {
+	test("public/dishes/ に余分なファイルがなく、合計サイズが2MB未満", () => {
 		const files = readdirSync(dishesDir);
 		const images = new Set(
 			allRecipes()
@@ -68,7 +64,7 @@ describe("料理画像", () => {
 			(sum, file) => sum + statSync(join(dishesDir, file)).size,
 			0,
 		);
-		expect(total).toBeLessThan(1024 * 1024);
+		expect(total).toBeLessThan(2 * 1024 * 1024);
 	});
 });
 
@@ -90,15 +86,16 @@ describe("レシピボーナス", () => {
 				relError,
 				`${recipe.name}: bonus=${recipe.recipeBonus}% expected≈${expected.toFixed(1)} base=${recipe.baseEnergy}`,
 			).toBeLessThan(0.001);
-			// 目安テーブルとも一致する（39個→25% など境界を含む）。
+			// 区分テーブルとも一致する（例外8品は1ランク上の固定値）。
 			const totalCount = recipe.ingredients.reduce(
 				(sum, ing) => sum + ing.count,
 				0,
 			);
+			const exception = pokedayRecipeBonusExceptions[recipe.name];
 			expect(
-				recipeBonusForIngredientCount(totalCount),
+				recipe.recipeBonus,
 				`${recipe.name}: ${totalCount}個`,
-			).toBe(recipe.recipeBonus);
+			).toBe(exception ?? recipeBonusForIngredientCount(totalCount));
 		}
 	});
 });
@@ -109,20 +106,25 @@ describe("食材→レシピ逆引き", () => {
 		const byIngredient = new Map(
 			entries.map((entry) => [entry.ingredient, entry.recipes]),
 		);
-		// ハチミツを使うのは5品。先頭は Lv1 が最大のみつあつめチョコワッフル。
+		// ハチミツを使うのは16品。先頭は Lv1 が最大のみつあつめチョコワッフル。
 		const honey = byIngredient.get("honey");
-		expect(honey).toHaveLength(5);
+		expect(honey).toHaveLength(16);
 		expect(honey?.[0]?.title).toBe("みつあつめチョコワッフル");
+		expect(honey?.at(-1)?.title).toBe("ベイビィハニーカレー");
 		const energies = (honey ?? []).map((r) => r.baseEnergy);
 		expect(energies).toEqual([...energies].sort((a, b) => b - a));
-		// ナッツを使うのは3品（新レシピのタネばくだんナンカレーを含む）。
+		// ナッツを使うのは3品（タネばくだんナンカレーを含む）。
 		expect(byIngredient.get("nuts")?.map((r) => r.title)).toEqual([
 			"くさむすびサラダラップ",
 			"おいしいシッポロールケーキ",
 			"タネばくだんナンカレー",
 		]);
-		// シッポを使うのはロールケーキだけ。
-		expect(byIngredient.get("tail")).toHaveLength(1);
+		// シッポを使うのは3品。
+		expect(byIngredient.get("tail")?.map((r) => r.title)).toEqual([
+			"おいしいシッポロールケーキ",
+			"ヤドンテールのペッパーサラダ",
+			"あぶりテールカレー",
+		]);
 		// 逆引きの合計は全レシピの食材数の合計と一致する。
 		const total = entries.reduce((sum, e) => sum + e.recipes.length, 0);
 		const expected = allRecipes().reduce(

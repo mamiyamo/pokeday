@@ -19,6 +19,7 @@ import {
 	type BoxEntry,
 } from "../calc/box";
 import { createPokedayHelpParameterWith } from "../calc/Pokeday";
+import { loadCheckedRecipes } from "../calc/recipeChecks";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 
 /** useMediaQuery 用に window.matchMedia を差し替える。 */
@@ -595,10 +596,10 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 			serializeBoxEntries(entries),
 		);
 		render(<PokedayApp />);
-		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルが20品分出る。
+		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルが81品分出る。
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
 		expect(screen.queryByText("合計稼働日数（自分）")).toBeNull();
-		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(22);
+		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(81);
 		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
 		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
 		// みつあつめチョコワッフルのカードには、表と同じ自分の値が出る。
@@ -1042,5 +1043,80 @@ describe("PokedayApp のボックスプロファイル", () => {
 		]);
 		// アプリ全体の描画が重い環境では既定の5秒を超えるため、
 		// このテストだけ制限を緩める（既知のスモークテストと同じ事情）。
+	}, 30000);
+
+	test("レシピをカテゴリと食材で絞り込める", async () => {
+		render(<PokedayApp />);
+		expect(await screen.findByText("81品を表示中")).toBeTruthy();
+
+		const groupAccordion = (title: string) =>
+			[...document.querySelectorAll(".MuiAccordion-root")].find((el) =>
+				el
+					.querySelector(".MuiAccordionSummary-root")
+					?.textContent?.includes(title),
+			);
+		const pickOption = (label: string) => {
+			const option = screen
+				.getAllByRole("option")
+				.find((el) => (el.textContent ?? "").includes(label));
+			expect(option, `option: ${label}`).toBeDefined();
+			fireEvent.click(option as HTMLElement);
+		};
+
+		// カテゴリでサラダだけに絞る（27品）。
+		fireEvent.mouseDown(screen.getByLabelText("カテゴリ"));
+		pickOption("サラダ");
+		expect(await screen.findByText("27品を表示中")).toBeTruthy();
+		expect(groupAccordion("カレー・シチュー")).toBeUndefined();
+		const salad = groupAccordion("サラダ");
+		expect(salad).toBeDefined();
+		expect(
+			within(salad as HTMLElement).getByText("あんみんトマトサラダ"),
+		).toBeTruthy();
+
+		// 食材（あまいミツ）でさらに絞る。サラダでミツを使うのは1品だけ。
+		fireEvent.mouseDown(screen.getByLabelText("食材"));
+		pickOption("あまいミツ");
+		expect(await screen.findByText("1品を表示中")).toBeTruthy();
+		expect(
+			within(salad as HTMLElement).getByText("めいそうスイートサラダ"),
+		).toBeTruthy();
+		// アプリ全体の描画が重い環境では既定の5秒を超えるため制限を緩める。
+	}, 30000);
+
+	test("レシピをチェックして、チェックしたものだけに絞り込める", async () => {
+		render(<PokedayApp />);
+		expect(await screen.findByText("81品を表示中")).toBeTruthy();
+
+		const checkedOnlySwitch = screen.getByLabelText("チェックしたものだけ");
+
+		// チェックが0件のまま絞り込むと、空であることが分かる表示になる。
+		fireEvent.click(checkedOnlySwitch);
+		expect(await screen.findByText("0品を表示中")).toBeTruthy();
+		expect(screen.getByText(/チェックした料理がありません/)).toBeTruthy();
+		fireEvent.click(checkedOnlySwitch);
+		expect(await screen.findByText("81品を表示中")).toBeTruthy();
+
+		// 星でチェックすると保存され、絞り込みでその1品だけになる。
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: "とびはねるカレーうどん をチェックする",
+			}),
+		);
+		expect(loadCheckedRecipes()).toEqual(new Set(["とびはねるカレーうどん"]));
+		fireEvent.click(checkedOnlySwitch);
+		expect(await screen.findByText("1品を表示中")).toBeTruthy();
+		expect(screen.getByText("とびはねるカレーうどん")).toBeTruthy();
+		expect(screen.queryByText("ニンジャカレー")).toBeNull();
+
+		// チェックを外すと絞り込み結果は空に戻る。
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: "とびはねるカレーうどん のチェックを外す",
+			}),
+		);
+		expect(loadCheckedRecipes()).toEqual(new Set());
+		expect(await screen.findByText("0品を表示中")).toBeTruthy();
+		// アプリ全体の描画が重い環境では既定の5秒を超えるため制限を緩める。
 	}, 30000);
 });

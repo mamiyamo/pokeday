@@ -25,7 +25,10 @@
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "prebuild": "node scripts/write-version.mjs",
     "dev": "vite",
+    "predev": "node scripts/write-version.mjs",
+    "pretest": "node scripts/write-version.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // ボックスUIのテスト：貼り付け取り込み・候補チェック・削除・手入力追加。
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Nature, PokemonBoxItem, PokemonIv, SubSkill, SubSkillList } from "../calc/upstream";
 import BoxView from "./BoxView";
@@ -243,6 +243,35 @@ describe("BoxView", () => {
 		expect(importSummary.getAttribute("aria-expanded")).toBe("true");
 		fireEvent.click(importSummary);
 		expect(importSummary.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	test("一覧を折りたたむと中身がDOMから外れる（即時開閉＋アンマウント）", async () => {
+		const entries: BoxEntry[] = [
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Venusaur",
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+		];
+		render(<BoxView entries={entries} onChange={() => {}} />);
+		expect(screen.queryByText("1日供給")).not.toBeNull();
+		const listSummary = screen.getByRole("button", { name: /一覧（/ });
+		fireEvent.click(listSummary);
+		// アニメーションなし（timeout 0）で閉じ、中身はアンマウントされる。
+		await waitFor(() => {
+			expect(screen.queryByText("1日供給")).toBeNull();
+		});
+		// 再度開くと中身が戻る。
+		fireEvent.click(listSummary);
+		await waitFor(() => {
+			expect(screen.queryByText("1日供給")).not.toBeNull();
+		});
 	});
 });
 

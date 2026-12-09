@@ -1,7 +1,10 @@
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
-import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import StarBorderIcon from "@mui/icons-material/StarBorder";
+import StarIcon from "@mui/icons-material/Star";
 import AppBar from "@mui/material/AppBar";
+import Badge from "@mui/material/Badge";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
@@ -17,6 +20,7 @@ import InputLabel from "@mui/material/InputLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
 import Select from "@mui/material/Select";
+import Snackbar from "@mui/material/Snackbar";
 import Switch from "@mui/material/Switch";
 import Table from "@mui/material/Table";
 import TableBody from "@mui/material/TableBody";
@@ -106,6 +110,11 @@ import {
 	type VigorTeams,
 } from "../calc/box";
 import {
+	loadCheckedRecipes,
+	saveCheckedRecipes,
+	toggleCheckedRecipe,
+} from "../calc/recipeChecks";
+import {
 	addBoxProfile,
 	deleteBoxProfile,
 	duplicateBoxProfile,
@@ -116,8 +125,8 @@ import {
 } from "../calc/profiles";
 import BoxView from "./BoxView";
 import CalculationGuideDialog from "./CalculationGuide";
-import PracticeDialog, { type PracticeDialogProps } from "./Practice";
 import ProfileSwitcher from "./ProfileSwitcher";
+import { buildReloadUrl, useUpdateCheck } from "./updateCheck";
 import {
 	loadHelpSettings,
 	saveHelpSettings,
@@ -136,6 +145,7 @@ import {
 	getRecipesByIngredient,
 	pokedayRecipeGroups,
 	type PokedayRecipe,
+	type PokedayRecipeCategory,
 } from "../data/pokedayRecipes";
 import { eventLabel, ingredientLabel, pokemonLabel } from "../data/names";
 import {
@@ -225,8 +235,6 @@ type RecipeRow = {
 	boxTotalEnergy: number | null;
 	/** 1日あたりの参考エナジー。合計稼働日数が出ないとき null。 */
 	boxReferenceEnergyPerDay: number | null;
-	/** プラクティスの初期編成（計算に使った自分のチームそのもの）。 */
-	practiceTeam: PokemonBoxItem[];
 	/** チーム文脈スキルのボーナスエナジー（合計の内数）。 */
 	boxTeamSkillBonusEnergy: number;
 	/** 手動チームかどうか（false なら自動選択）。 */
@@ -1106,8 +1114,6 @@ type RecipeDetailProps = {
 		ingredientName: IngredientName,
 		enabled: boolean,
 	) => void;
-	/** プラクティスを開く（対象レシピの行を渡す）。 */
-	onPractice: (row: RecipeRow) => void;
 };
 
 /** レシピ1品分の詳細：必要食材・基準ポケモン・自分のチーム・チーム選択。
@@ -1133,7 +1139,6 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	onChanceTargetChange,
 	ingredientEnabled,
 	onIngredientToggle,
-	onPractice,
 }: RecipeDetailProps): React.JSX.Element {
 	return (
 		<Box>
@@ -1429,18 +1434,6 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					</Box>
 				</Box>
 			)}
-			{hasCheckedBoxItems && row.practiceTeam.length > 0 && (
-				<Box sx={{ mt: 1 }}>
-					<Button
-						size="small"
-						variant="outlined"
-						startIcon={<PlayArrowIcon />}
-						onClick={() => onPractice(row)}
-					>
-						プラクティス
-					</Button>
-				</Box>
-			)}
 			{hasCheckedBoxItems && (
 				<RecipeTeamPicker
 					row={row}
@@ -1476,8 +1469,47 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	);
 });
 
+/** レシピのチェック（お気に入り）を付け外しする星ボタン。
+ * カードの見出し（アコーディオンのサマリー）の中にも置くため、
+ * クリックで開閉が起きないよう伝播を止める。 */
+function RecipeCheckButton({
+	recipeTitle,
+	checked,
+	onToggle,
+}: {
+	recipeTitle: string;
+	checked: boolean;
+	onToggle: () => void;
+}): React.JSX.Element {
+	return (
+		<IconButton
+			aria-label={
+				checked
+					? `${recipeTitle} のチェックを外す`
+					: `${recipeTitle} をチェックする`
+			}
+			aria-pressed={checked}
+			onClick={(event) => {
+				event.stopPropagation();
+				onToggle();
+			}}
+			onFocus={(event) => event.stopPropagation()}
+			sx={{ minWidth: 44, minHeight: 44, flexShrink: 0 }}
+		>
+			{checked ? (
+				<StarIcon sx={{ color: "#f6b73c" }} />
+			) : (
+				<StarBorderIcon color="action" />
+			)}
+		</IconButton>
+	);
+}
+
 type RecipeCardProps = RecipeDetailProps & {
 	mealCount: 1 | 3;
+	/** このレシピにチェック（お気に入り）が付いているか。 */
+	isRecipeChecked: boolean;
+	onToggleRecipeCheck: (recipeName: string) => void;
 };
 
 /** 狭い画面（iPhone 13 mini など 375px）用のレシピカード。
@@ -1485,7 +1517,7 @@ type RecipeCardProps = RecipeDetailProps & {
 const RecipeCard = React.memo(function RecipeCard(
 	props: RecipeCardProps,
 ): React.JSX.Element {
-	const { row, mealCount } = props;
+	const { row, mealCount, isRecipeChecked, onToggleRecipeCheck } = props;
 	const diffText =
 		row.boxDiffPercent === null
 			? "—"
@@ -1493,7 +1525,7 @@ const RecipeCard = React.memo(function RecipeCard(
 	return (
 		<Accordion
 			disableGutters
-			slotProps={{ transition: { unmountOnExit: true } }}
+			slotProps={{ transition: { timeout: 0, unmountOnExit: true } }}
 			sx={{
 				mb: 1,
 				border: 1,
@@ -1518,6 +1550,11 @@ const RecipeCard = React.memo(function RecipeCard(
 						{row.isManual && (
 							<Chip label="手動" size="small" color="primary" />
 						)}
+						<RecipeCheckButton
+							recipeTitle={row.recipe.title}
+							checked={isRecipeChecked}
+							onToggle={() => onToggleRecipeCheck(row.recipe.name)}
+						/>
 					</Box>
 					<Box
 						sx={{
@@ -1800,13 +1837,21 @@ export default function PokedayApp(): React.JSX.Element {
 	const [profilesState, setProfilesState] =
 		React.useState<BoxProfilesState>(() => loadBoxProfiles());
 	const [guideOpen, setGuideOpen] = React.useState(false);
-	// プラクティスの対象（開いた時点のレシピ・必要数・初期編成を固定する）。
-	const [practiceTarget, setPracticeTarget] = React.useState<{
-		recipeName: string;
-		requirements: PracticeDialogProps["requirements"];
-		dishEnergyTotal: number;
-		initialTeam: PokemonBoxItem[];
-	} | null>(null);
+	// 新しいデプロイの検出と再読み込み（Safari のキャッシュで古い版に
+	// 留まる問題への対策）。詳細は updateCheck.ts。
+	const { updateAvailable, checkManually } = useUpdateCheck();
+	const [latestSnackOpen, setLatestSnackOpen] = React.useState(false);
+	const handleReloadClick = React.useCallback(async () => {
+		const result = await checkManually();
+		if (result === "latest") {
+			setLatestSnackOpen(true);
+			return;
+		}
+		// 新版がある（または取得できなかった）場合は、URL にクエリを
+		// 付けてキャッシュを回避しつつ読み込み直す。ボックスデータは
+		// localStorage なので消えない。
+		window.location.replace(buildReloadUrl(window.location.href, Date.now()));
+	}, [checkManually]);
 	const reloadProfileData = React.useCallback(() => {
 		setBoxEntries(loadBoxEntries());
 		setManualTeams(loadManualTeams());
@@ -1867,28 +1912,6 @@ export default function PokedayApp(): React.JSX.Element {
 		},
 		[],
 	);
-	// プラクティスを開く。必要数は「現在のレシピ（ON の食材）と食数」から
-	// 開いた時点で固定し、初期編成はそのレシピの表示チームを使う。
-	const handlePractice = React.useCallback(
-		(row: RecipeRow) => {
-			const enabledIngredients = filterEnabledIngredients(
-				row.recipe,
-				ingredientEnabled[row.recipe.name],
-			);
-			setPracticeTarget({
-				recipeName: row.recipe.title,
-				requirements: enabledIngredients.map((ingredient) => ({
-					name: ingredient.name,
-					count: ingredient.count * mealCount,
-				})),
-				dishEnergyTotal:
-					getRecipeFinalEnergy(row.recipe, parameter) * mealCount,
-				initialTeam: row.practiceTeam,
-			});
-		},
-		[ingredientEnabled, mealCount, parameter],
-	);
-
 	// ボックスから消えたポケモンを手動チーム・自動編成スナップショット
 	// から落とす。チェックOFFだけでは落とさない（再チェックで復活する）。
 	React.useEffect(() => {
@@ -2185,7 +2208,6 @@ export default function PokedayApp(): React.JSX.Element {
 					})),
 					boxTotalEnergy: boxResult.totalEnergy,
 					boxReferenceEnergyPerDay: boxResult.referenceEnergyPerDay,
-					practiceTeam: boxResult.team,
 					boxTeamSkillBonusEnergy: boxResult.teamSkillBonusEnergy,
 					isManual,
 					// ピッカーの初期表示は現在使っているチーム（手動がなければ自動）。
@@ -2294,6 +2316,55 @@ export default function PokedayApp(): React.JSX.Element {
 		potCapacity,
 		helpSettings.isGoodCampTicketSet,
 	]);
+
+	// レシピの絞り込み（カテゴリ／食材／チェック）。表示だけの絞り込みで、
+	// rowsByGroup の計算結果は変えない（フィルター条件は保存しない）。
+	const [recipeCategoryFilter, setRecipeCategoryFilter] =
+		React.useState<PokedayRecipeCategory | "all">("all");
+	const [recipeIngredientFilter, setRecipeIngredientFilter] =
+		React.useState<IngredientName | "all">("all");
+	// レシピのチェック（お気に入り）。プロファイルとは独立した全体設定で、
+	// localStorage に保存する（フィルター条件と違い、再訪しても残る）。
+	const [checkedRecipes, setCheckedRecipes] =
+		React.useState<ReadonlySet<string>>(() => loadCheckedRecipes());
+	const handleToggleRecipeCheck = React.useCallback((recipeName: string) => {
+		setCheckedRecipes((prev) => {
+			const next = toggleCheckedRecipe(prev, recipeName);
+			saveCheckedRecipes(next);
+			return next;
+		});
+	}, []);
+	const [recipeCheckedOnly, setRecipeCheckedOnly] = React.useState(false);
+	const visibleRowsByGroup = React.useMemo(() => {
+		return rowsByGroup
+			.filter(
+				({ group }) =>
+					recipeCategoryFilter === "all" ||
+					group.category === recipeCategoryFilter,
+			)
+			.map(({ group, rows }) => ({
+				group,
+				rows: rows.filter(
+					(row) =>
+						(recipeIngredientFilter === "all" ||
+							row.recipe.ingredients.some(
+								(ingredient) => ingredient.name === recipeIngredientFilter,
+							)) &&
+						(!recipeCheckedOnly || checkedRecipes.has(row.recipe.name)),
+				),
+			}))
+			.filter(({ rows }) => rows.length > 0);
+	}, [
+		rowsByGroup,
+		recipeCategoryFilter,
+		recipeIngredientFilter,
+		recipeCheckedOnly,
+		checkedRecipes,
+	]);
+	const visibleRecipeCount = visibleRowsByGroup.reduce(
+		(sum, { rows }) => sum + rows.length,
+		0,
+	);
 
 	// 基準ポケモンのアイコン用 idForm（食材名→idForm）。
 	// 基準の顔ぶれは固定なので一度だけ計算する。
@@ -2517,6 +2588,21 @@ export default function PokedayApp(): React.JSX.Element {
 						食材シミュ (Pokeday)
 					</Typography>
 					<Box sx={{ flexGrow: 1 }} />
+					<Tooltip title="再読み込み">
+						<IconButton
+							aria-label="再読み込み"
+							color="inherit"
+							onClick={() => void handleReloadClick()}
+						>
+							<Badge
+								color="error"
+								variant="dot"
+								invisible={!updateAvailable}
+							>
+								<RefreshIcon />
+							</Badge>
+						</IconButton>
+					</Tooltip>
 					<Tooltip title="計算方法">
 						<IconButton
 							aria-label="計算方法"
@@ -2532,19 +2618,13 @@ export default function PokedayApp(): React.JSX.Element {
 				open={guideOpen}
 				onClose={() => setGuideOpen(false)}
 			/>
-			{practiceTarget !== null && (
-				<PracticeDialog
-					open
-					onClose={() => setPracticeTarget(null)}
-					recipeName={practiceTarget.recipeName}
-					requirements={practiceTarget.requirements}
-					dishEnergyTotal={practiceTarget.dishEnergyTotal}
-					initialTeam={practiceTarget.initialTeam}
-					boxItems={checkedBoxItems}
-					helpParameter={helpParameter}
-					isGoodCampTicketSet={helpSettings.isGoodCampTicketSet}
-				/>
-			)}
+			<Snackbar
+				open={latestSnackOpen}
+				autoHideDuration={3000}
+				onClose={() => setLatestSnackOpen(false)}
+				message="最新版です"
+				anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+			/>
 			<Container maxWidth="md" sx={{ px: { xs: 1.5, sm: 3 }, py: 2 }}>
 				<Typography variant="body2" color="text.secondary" gutterBottom>
 					料理の最終エナジーと、必要な食材を集めるのにかかる稼働時間から、
@@ -2837,8 +2917,90 @@ export default function PokedayApp(): React.JSX.Element {
 				</Typography>
 			</Box>
 
-			{rowsByGroup.map(({ group, rows }) => (
-				<Accordion key={group.category} defaultExpanded>
+			<Box
+				sx={{
+					display: "flex",
+					alignItems: "center",
+					gap: 1,
+					flexWrap: "wrap",
+					mb: 1,
+				}}
+			>
+				<FormControl size="small" sx={{ minWidth: 150 }}>
+					<InputLabel id="recipe-category-filter-label">カテゴリ</InputLabel>
+					<Select
+						labelId="recipe-category-filter-label"
+						label="カテゴリ"
+						value={recipeCategoryFilter}
+						onChange={(event) =>
+							setRecipeCategoryFilter(
+								event.target.value as PokedayRecipeCategory | "all",
+							)
+						}
+					>
+						<MenuItem value="all">すべて</MenuItem>
+						{pokedayRecipeGroups.map((group) => (
+							<MenuItem key={group.category} value={group.category}>
+								{group.title}
+							</MenuItem>
+						))}
+					</Select>
+				</FormControl>
+				<FormControl size="small" sx={{ minWidth: 150 }}>
+					<InputLabel id="recipe-ingredient-filter-label">食材</InputLabel>
+					<Select
+						labelId="recipe-ingredient-filter-label"
+						label="食材"
+						value={recipeIngredientFilter}
+						onChange={(event) =>
+							setRecipeIngredientFilter(
+								event.target.value as IngredientName | "all",
+							)
+						}
+					>
+						<MenuItem value="all">すべて</MenuItem>
+						{RECIPES_BY_INGREDIENT.map(({ ingredient }) => (
+							<MenuItem key={ingredient} value={ingredient}>
+								<Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+									<IngredientIconView name={ingredient} />
+									{ingredientLabel(ingredient)}
+								</Box>
+							</MenuItem>
+						))}
+					</Select>
+				</FormControl>
+				<FormControlLabel
+					control={
+						<Switch
+							checked={recipeCheckedOnly}
+							onChange={(event) =>
+								setRecipeCheckedOnly(event.target.checked)
+							}
+						/>
+					}
+					label="チェックしたものだけ"
+				/>
+				<Typography variant="body2" color="text.secondary">
+					{visibleRecipeCount}品を表示中
+				</Typography>
+			</Box>
+			{visibleRowsByGroup.length === 0 && (
+				<Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+					{recipeCheckedOnly && checkedRecipes.size === 0
+						? "チェックした料理がありません。料理名の横の星でチェックできます。"
+						: "条件に合う料理がありません。"}
+				</Typography>
+			)}
+
+			{/* レシピグループは全レシピ分の表＋詳細で重いため、高さ
+				アニメーションを切って即座に開閉し、閉じたら中身を
+				アンマウントする（ボックス一覧と同じ対策）。 */}
+			{visibleRowsByGroup.map(({ group, rows }) => (
+				<Accordion
+					key={group.category}
+					defaultExpanded
+					slotProps={{ transition: { timeout: 0, unmountOnExit: true } }}
+				>
 					<AccordionSummary expandIcon={<ExpandMoreIcon />}>
 						<Typography variant="subtitle1">{group.title}</Typography>
 					</AccordionSummary>
@@ -2850,6 +3012,8 @@ export default function PokedayApp(): React.JSX.Element {
 										key={row.recipe.name}
 										row={row}
 										mealCount={mealCount}
+										isRecipeChecked={checkedRecipes.has(row.recipe.name)}
+										onToggleRecipeCheck={handleToggleRecipeCheck}
 										baselineDetailMaps={baselineDetailMaps}
 										baselineIdFormByIngredient={baselineIdFormByIngredient}
 										hasCheckedBoxItems={checkedBoxItems.length > 0}
@@ -2868,7 +3032,6 @@ export default function PokedayApp(): React.JSX.Element {
 											ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 										}
 										onIngredientToggle={handleIngredientToggle}
-										onPractice={handlePractice}
 									/>
 								))}
 							</Box>
@@ -2905,6 +3068,13 @@ export default function PokedayApp(): React.JSX.Element {
 																size={40}
 															/>
 															{row.recipe.title}
+															<RecipeCheckButton
+																recipeTitle={row.recipe.title}
+																checked={checkedRecipes.has(row.recipe.name)}
+																onToggle={() =>
+																	handleToggleRecipeCheck(row.recipe.name)
+																}
+															/>
 														</Box>
 													</TableCell>
 													<TableCell align="right">
@@ -2969,8 +3139,7 @@ export default function PokedayApp(): React.JSX.Element {
 													ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 												}
 												onIngredientToggle={handleIngredientToggle}
-												onPractice={handlePractice}
-											/>
+													/>
 										</Box>
 									))}
 								</Box>
@@ -2980,10 +3149,11 @@ export default function PokedayApp(): React.JSX.Element {
 				</Accordion>
 			))}
 			{/* 食材→レシピの逆引き。レシピ定義だけから作る。
-				閉じている間は中身を描画しない（20食材分の行があるため）。 */}
+				閉じている間は中身を描画しない（20食材分の行があるため）。
+				全レシピ化で行数が増えたため、開閉も即時にする。 */}
 			<Accordion
 				sx={{ mt: 2 }}
-				slotProps={{ transition: { unmountOnExit: true } }}
+				slotProps={{ transition: { timeout: 0, unmountOnExit: true } }}
 			>
 				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
 					<Typography variant="subtitle1">

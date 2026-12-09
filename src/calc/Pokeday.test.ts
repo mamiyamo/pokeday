@@ -214,7 +214,7 @@ describe('Pokeday', () => {
         const allRecipes = pokedayRecipeGroups.flatMap(
             (group) => group.recipes,
         );
-        expect(allRecipes).toHaveLength(22);
+        expect(allRecipes).toHaveLength(81);
 
         const expectedRecipes: Record<
             string,
@@ -307,7 +307,7 @@ describe('Pokeday', () => {
             baselineDetailMaps['tail']?.['tail']?.total ?? 0,
         ).toBeGreaterThan(0);
 
-        // 新3品の基準稼働効率を固定し、全22品が有限の正の値になること
+        // 新3品の基準稼働効率を固定し、全81品が有限の正の値になること
         // （既存17品の計算が壊れていないことの確認も兼ねる）。
         const expectedEnergyPerDay: Record<string, number> = {
             'とびはねるカレーうどん': 30466.466767668662,

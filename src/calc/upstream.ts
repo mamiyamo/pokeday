@@ -29,9 +29,7 @@ export {
 	default as SubSkillList,
 	type SubSkillListProps,
 } from "../../upstream/src/util/SubSkillList";
-export { AlwaysTap, NoTap, getFrequencyRateByEnergy } from "../../upstream/src/util/Energy";
-export { bonusEffectToInventoryBonus } from "../../upstream/src/util/InventoryBonus";
-export type { BagUsagePerHelpDetailItem } from "../../upstream/src/util/PokemonIv";
+export { AlwaysTap, NoTap } from "../../upstream/src/util/Energy";
 export {
 	default as Energy,
 	type EnergyResult,
