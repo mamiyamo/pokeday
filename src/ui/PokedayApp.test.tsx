@@ -19,7 +19,7 @@ import {
 	type BoxEntry,
 } from "../calc/box";
 import { createPokedayHelpParameterWith } from "../calc/Pokeday";
-import { loadCheckedRecipes } from "../calc/recipeChecks";
+import { loadCheckedRecipes, saveCheckedRecipes } from "../calc/recipeChecks";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 
 /** useMediaQuery 用に window.matchMedia を差し替える。 */
@@ -47,8 +47,10 @@ describe("PokedayApp", () => {
 	test("レシピ表が表示される", async () => {
 		render(<PokedayApp />);
 		expect(await screen.findByText(/食材シミュ/)).toBeTruthy();
+		// 初期表示は「チェックしたものだけ」が ON で、初期チェック
+		// （カテゴリごとの上位3品）だけが出る。
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
-		expect(await screen.findByText("めざめるパワーシチュー")).toBeTruthy();
+		expect(await screen.findByText("くさむすびサラダラップ")).toBeTruthy();
 		expect(screen.getAllByText(/基準ポケモン/).length).toBeGreaterThan(0);
 	});
 
@@ -146,6 +148,11 @@ describe("PokedayApp", () => {
 			JSON.stringify({
 				いあいぎりすき焼きカレー: [magnezone.serialize(), null],
 			}),
+		);
+		// 初期表示はチェックしたものだけなので、対象の2品を
+		// チェック済みにしておく。
+		saveCheckedRecipes(
+			new Set(["いあいぎりすき焼きカレー", "なりきりバケッチャシチュー"]),
 		);
 		render(<PokedayApp />);
 		// すき焼きカレーは1食101個で容量81を超える。既定の3食では
@@ -263,6 +270,12 @@ describe("PokedayApp", () => {
 			JSON.stringify({
 				みつあつめチョコワッフル: [gardevoir.serialize(), null],
 			}),
+		);
+		// 初期表示はチェックしたものだけなので、対象の2品を
+		// チェック済みにしておく（チョコワッフルは初期チェックにも
+		// 含まれるが、明示しておく）。
+		saveCheckedRecipes(
+			new Set(["みつあつめチョコワッフル", "なりきりバケッチャシチュー"]),
 		);
 		render(<PokedayApp />);
 		const block = await screen.findByTestId(
@@ -596,10 +609,11 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 			serializeBoxEntries(entries),
 		);
 		render(<PokedayApp />);
-		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルが81品分出る。
+		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルは
+		// 初期表示分（チェックしたものだけ＝初期チェック9品）だけ出る。
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
 		expect(screen.queryByText("合計稼働日数（自分）")).toBeNull();
-		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(81);
+		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(9);
 		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
 		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
 		// みつあつめチョコワッフルのカードには、表と同じ自分の値が出る。
@@ -1047,6 +1061,10 @@ describe("PokedayApp のボックスプロファイル", () => {
 
 	test("レシピをカテゴリと食材で絞り込める", async () => {
 		render(<PokedayApp />);
+		// 初期表示は「チェックしたものだけ」が ON で9品。
+		// OFF にすると全81品になる。
+		expect(await screen.findByText("9品を表示中")).toBeTruthy();
+		fireEvent.click(screen.getByLabelText("チェックしたものだけ"));
 		expect(await screen.findByText("81品を表示中")).toBeTruthy();
 
 		const groupAccordion = (title: string) =>
@@ -1085,13 +1103,15 @@ describe("PokedayApp のボックスプロファイル", () => {
 	}, 30000);
 
 	test("レシピをチェックして、チェックしたものだけに絞り込める", async () => {
+		// 空の集合を保存済みにしておく（保存値がある場合は初期チェック
+		// より保存値が優先される）。
+		saveCheckedRecipes(new Set());
 		render(<PokedayApp />);
-		expect(await screen.findByText("81品を表示中")).toBeTruthy();
 
 		const checkedOnlySwitch = screen.getByLabelText("チェックしたものだけ");
 
-		// チェックが0件のまま絞り込むと、空であることが分かる表示になる。
-		fireEvent.click(checkedOnlySwitch);
+		// 「チェックしたものだけ」は初期 ON。チェックが0件だと、
+		// 空であることが分かる表示になる。
 		expect(await screen.findByText("0品を表示中")).toBeTruthy();
 		expect(screen.getByText(/チェックした料理がありません/)).toBeTruthy();
 		fireEvent.click(checkedOnlySwitch);
@@ -1117,6 +1137,51 @@ describe("PokedayApp のボックスプロファイル", () => {
 		);
 		expect(loadCheckedRecipes()).toEqual(new Set());
 		expect(await screen.findByText("0品を表示中")).toBeTruthy();
+		// アプリ全体の描画が重い環境では既定の5秒を超えるため制限を緩める。
+	}, 30000);
+
+	test("初期表示は9品だけが計算され、絞り込みを外しても表示中の値は変わらない", async () => {
+		render(<PokedayApp />);
+		// 初期チェック9品（カテゴリごと上位3品）だけが表示される。
+		expect(await screen.findByText("9品を表示中")).toBeTruthy();
+		for (const name of [
+			"とびはねるカレーうどん",
+			"しんりょくアボカドグラタン",
+			"いあいぎりすき焼きカレー",
+			"くさむすびサラダラップ",
+			"ごろごろねっとうサラダ",
+			"じならしワカモレチップス",
+			"みつあつめチョコワッフル",
+			"ドキドキこわいかおパンケーキ",
+			"ドオーのエクレア",
+		]) {
+			expect(screen.getByText(name)).toBeTruthy();
+		}
+		// 初期チェック外のレシピは表示されない（計算もされない）。
+		expect(screen.queryByText("めざめるパワーシチュー")).toBeNull();
+
+		// 表示中のレシピの計算結果（最終エナジー・基準の稼働日数と
+		// 効率）を控える。セル順は他のテストと同じ。
+		const waffleRow = () =>
+			screen
+				.getByText("みつあつめチョコワッフル")
+				.closest("tr") as HTMLElement;
+		const cellsBefore = within(waffleRow()).getAllByRole("cell");
+		const finalEnergyBefore = cellsBefore[1]?.textContent;
+		const baselineDaysBefore = cellsBefore[3]?.textContent;
+		const baselineEfficiencyBefore = cellsBefore[4]?.textContent;
+		expect(baselineDaysBefore).not.toBe("—");
+		expect(baselineDaysBefore).toBeTruthy();
+
+		// 絞り込みを外すと全81品が出る。その時点で新たに対象になった
+		// レシピが計算され、表示中だったレシピの値は従来と一致する。
+		fireEvent.click(screen.getByLabelText("チェックしたものだけ"));
+		expect(await screen.findByText("81品を表示中")).toBeTruthy();
+		expect(screen.getByText("めざめるパワーシチュー")).toBeTruthy();
+		const cellsAfter = within(waffleRow()).getAllByRole("cell");
+		expect(cellsAfter[1]?.textContent).toBe(finalEnergyBefore);
+		expect(cellsAfter[3]?.textContent).toBe(baselineDaysBefore);
+		expect(cellsAfter[4]?.textContent).toBe(baselineEfficiencyBefore);
 		// アプリ全体の描画が重い環境では既定の5秒を超えるため制限を緩める。
 	}, 30000);
 });

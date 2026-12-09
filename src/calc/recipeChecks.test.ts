@@ -13,8 +13,24 @@ describe("checked recipes", () => {
 		localStorage.removeItem(CHECKED_RECIPES_STORAGE_KEY);
 	});
 
-	test("保存が無ければ空", () => {
-		expect(loadCheckedRecipes()).toEqual(new Set());
+	test("保存が無ければカテゴリごとの上位3品が初期チェックになる", () => {
+		// baseEnergy 降順の上位3品（カレー・シチュー／サラダ／
+		// デザート・ドリンク）。初期チェックは保存されない
+		// （読み込むだけでは localStorage に書かない）。
+		expect(loadCheckedRecipes()).toEqual(
+			new Set([
+				"とびはねるカレーうどん",
+				"しんりょくアボカドグラタン",
+				"いあいぎりすき焼きカレー",
+				"くさむすびサラダラップ",
+				"ごろごろねっとうサラダ",
+				"じならしワカモレチップス",
+				"みつあつめチョコワッフル",
+				"ドキドキこわいかおパンケーキ",
+				"ドオーのエクレア",
+			]),
+		);
+		expect(localStorage.getItem(CHECKED_RECIPES_STORAGE_KEY)).toBeNull();
 	});
 
 	test("保存して読み込むと元に戻る", () => {
