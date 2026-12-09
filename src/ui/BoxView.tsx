@@ -1001,7 +1001,14 @@ const BoxView = React.memo(function BoxView({
 				</AccordionDetails>
 			</Accordion>
 
-			<Accordion defaultExpanded sx={{ mt: 1 }}>
+			{/* 一覧は約100匹分の行（1万超のDOM要素）を含むため、
+				高さアニメーションを切って即座に開閉し、閉じたら中身を
+				アンマウントしてページ自体も軽く保つ。 */}
+			<Accordion
+				defaultExpanded
+				sx={{ mt: 1 }}
+				slotProps={{ transition: { timeout: 0, unmountOnExit: true } }}
+			>
 				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
 					<Typography variant="subtitle2">
 						一覧（{entries.length}匹・候補{enabledCount}匹）
