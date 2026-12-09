@@ -2015,9 +2015,51 @@ export default function PokedayApp(): React.JSX.Element {
 		mealCount,
 	]);
 
+	// レシピの絞り込み（カテゴリ／食材／チェック）。フィルター条件は
+	// 保存しない（セッション内だけ）。rowsByGroup の計算対象を決める
+	// ため、rowsByGroup より前に置く。
+	const [recipeCategoryFilter, setRecipeCategoryFilter] =
+		React.useState<PokedayRecipeCategory | "all">("all");
+	const [recipeIngredientFilter, setRecipeIngredientFilter] =
+		React.useState<IngredientName | "all">("all");
+	// レシピのチェック（お気に入り）。プロファイルとは独立した全体設定で、
+	// localStorage に保存する（フィルター条件と違い、再訪しても残る）。
+	// 保存が無ければカテゴリごとの上位3品が初期チェックになる
+	// （recipeChecks.ts 参照）。
+	const [checkedRecipes, setCheckedRecipes] =
+		React.useState<ReadonlySet<string>>(() => loadCheckedRecipes());
+	const handleToggleRecipeCheck = React.useCallback((recipeName: string) => {
+		setCheckedRecipes((prev) => {
+			const next = toggleCheckedRecipe(prev, recipeName);
+			saveCheckedRecipes(next);
+			return next;
+		});
+	}, []);
+	// ふだん作るのはチェックした数品だけなので、初期表示は
+	// 「チェックしたものだけ」を ON にする。
+	const [recipeCheckedOnly, setRecipeCheckedOnly] = React.useState(true);
+
 	const rowsByGroup = React.useMemo(() => {
 		return pokedayRecipeGroups.map((group) => {
-			const rows: RecipeRow[] = group.recipes.map((recipe) => {
+			// 表示対象のレシピだけを計算する（フィルターで隠れるレシピの
+			// 重いチーム計算は行わない）。絞り込み条件は
+			// visibleRowsByGroup と揃えること。
+			if (
+				recipeCategoryFilter !== "all" &&
+				group.category !== recipeCategoryFilter
+			) {
+				return { group, rows: [] as RecipeRow[] };
+			}
+			const rows: RecipeRow[] = group.recipes
+				.filter(
+					(recipe) =>
+						(recipeIngredientFilter === "all" ||
+							recipe.ingredients.some(
+								(ingredient) => ingredient.name === recipeIngredientFilter,
+							)) &&
+						(!recipeCheckedOnly || checkedRecipes.has(recipe.name)),
+				)
+				.map((recipe) => {
 				const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
 				const greatSuccessExpectedEnergy =
 					finalEnergy * mealCount * (1 + greatSuccessRatePercent / 100);
@@ -2315,26 +2357,15 @@ export default function PokedayApp(): React.JSX.Element {
 		vigorTeams,
 		potCapacity,
 		helpSettings.isGoodCampTicketSet,
+		recipeCategoryFilter,
+		recipeIngredientFilter,
+		recipeCheckedOnly,
+		checkedRecipes,
 	]);
 
-	// レシピの絞り込み（カテゴリ／食材／チェック）。表示だけの絞り込みで、
-	// rowsByGroup の計算結果は変えない（フィルター条件は保存しない）。
-	const [recipeCategoryFilter, setRecipeCategoryFilter] =
-		React.useState<PokedayRecipeCategory | "all">("all");
-	const [recipeIngredientFilter, setRecipeIngredientFilter] =
-		React.useState<IngredientName | "all">("all");
-	// レシピのチェック（お気に入り）。プロファイルとは独立した全体設定で、
-	// localStorage に保存する（フィルター条件と違い、再訪しても残る）。
-	const [checkedRecipes, setCheckedRecipes] =
-		React.useState<ReadonlySet<string>>(() => loadCheckedRecipes());
-	const handleToggleRecipeCheck = React.useCallback((recipeName: string) => {
-		setCheckedRecipes((prev) => {
-			const next = toggleCheckedRecipe(prev, recipeName);
-			saveCheckedRecipes(next);
-			return next;
-		});
-	}, []);
-	const [recipeCheckedOnly, setRecipeCheckedOnly] = React.useState(false);
+	// 表示用の絞り込み。rowsByGroup の時点で計算対象が同じ条件で
+	// 絞られているため、ここでは実質そのまま通る（条件の二重管理を
+	// 避けるため、条件を変えるときは両方を揃えること）。
 	const visibleRowsByGroup = React.useMemo(() => {
 		return rowsByGroup
 			.filter(
