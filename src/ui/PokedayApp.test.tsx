@@ -13,6 +13,7 @@ import {
 	POKEDAY_VIGOR_TEAMS_STORAGE_KEY,
 	boxEntryToFormValues,
 	calculateBoxRecipeResult,
+	loadBoxEntries,
 	serializeBoxEntries,
 	updateBoxEntry,
 	type BoxEntry,
@@ -964,4 +965,77 @@ describe("PokedayApp の自動編成ボタン", () => {
 		) as Record<string, { members: string[] }>;
 		expect(saved[WAFFLE]?.members).toHaveLength(3);
 	});
+});
+
+describe("PokedayApp のボックスプロファイル", () => {
+	beforeEach(() => {
+		globalThis.localStorage.clear();
+	});
+
+	test("計算方法ボタンで解説ダイアログが開く", async () => {
+		render(<PokedayApp />);
+		fireEvent.click(screen.getByRole("button", { name: "計算方法" }));
+		expect(
+			await screen.findByRole("heading", { name: "計算方法" }),
+		).not.toBeNull();
+		expect(
+			screen.getByRole("heading", { name: "3. pokeday 側の当てはめ" }),
+		).not.toBeNull();
+	}, 30000);
+
+	test("複製して切り替えてもボックスがプロファイルごとに保持される", async () => {		const entries: BoxEntry[] = [
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Venusaur",
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+		];
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(entries),
+		);
+		render(<PokedayApp />);
+		await screen.findByText(/食材シミュ/);
+		const boxSelect = screen
+			.getAllByRole("combobox")
+			.find((el) => el.textContent?.includes("ボックス"))!;
+		expect(boxSelect).toBeDefined();
+		expect(boxSelect.textContent).toContain("ボックス1");
+
+		// 複製すると「ボックス1 のコピー」がアクティブになり、
+		// 中身（フシギバナ）も引き継がれる。
+		fireEvent.click(screen.getByRole("button", { name: "ボックスを複製" }));
+		expect(boxSelect.textContent).toContain("ボックス1 のコピー");
+		expect(loadBoxEntries().map((e) => e.item.iv.pokemonName)).toEqual([
+			"Venusaur",
+		]);
+		const profiles = JSON.parse(
+			globalThis.localStorage.getItem("PokedayProfiles") ?? "{}",
+		) as { profiles: { id: string; name: string }[]; activeId: string };
+		expect(profiles.profiles.map((p) => p.name)).toEqual([
+			"ボックス1",
+			"ボックス1 のコピー",
+		]);
+
+		// 追加すると空のボックスに切り替わる。
+		fireEvent.click(screen.getByRole("button", { name: "ボックスを追加" }));
+		expect(boxSelect.textContent).toContain("ボックス2");
+		expect(loadBoxEntries()).toEqual([]);
+
+		// 最初のボックスに戻るとフシギバナが戻る。
+		fireEvent.mouseDown(boxSelect);
+		fireEvent.click(screen.getByRole("option", { name: "ボックス1" }));
+		expect(boxSelect.textContent).toContain("ボックス1");
+		expect(loadBoxEntries().map((e) => e.item.iv.pokemonName)).toEqual([
+			"Venusaur",
+		]);
+		// アプリ全体の描画が重い環境では既定の5秒を超えるため、
+		// このテストだけ制限を緩める（既知のスモークテストと同じ事情）。
+	}, 30000);
 });

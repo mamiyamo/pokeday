@@ -1,4 +1,5 @@
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import MenuBookIcon from "@mui/icons-material/MenuBook";
 import AppBar from "@mui/material/AppBar";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
@@ -10,6 +11,7 @@ import Chip from "@mui/material/Chip";
 import Container from "@mui/material/Container";
 import FormControl from "@mui/material/FormControl";
 import FormControlLabel from "@mui/material/FormControlLabel";
+import IconButton from "@mui/material/IconButton";
 import InputLabel from "@mui/material/InputLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
@@ -24,6 +26,7 @@ import TableRow from "@mui/material/TableRow";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Toolbar from "@mui/material/Toolbar";
+import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useMediaQuery, useTheme } from "@mui/material";
 import React from "react";
@@ -101,7 +104,18 @@ import {
 	type RecipeIngredientEnabled,
 	type VigorTeams,
 } from "../calc/box";
+import {
+	addBoxProfile,
+	deleteBoxProfile,
+	duplicateBoxProfile,
+	loadBoxProfiles,
+	renameBoxProfile,
+	switchBoxProfile,
+	type BoxProfilesState,
+} from "../calc/profiles";
 import BoxView from "./BoxView";
+import CalculationGuideDialog from "./CalculationGuide";
+import ProfileSwitcher from "./ProfileSwitcher";
 import {
 	loadHelpSettings,
 	saveHelpSettings,
@@ -1759,6 +1773,51 @@ export default function PokedayApp(): React.JSX.Element {
 		saveVigorTeams(vigorTeams);
 	}, [vigorTeams]);
 
+	// ボックスのプロファイル（複数ボックス）。アクティブな
+	// プロファイルのデータは従来のフラットキーにあり、切り替え時は
+	// profiles.ts がフラットキーと退避データを入れ替える。
+	// ここでは入れ替え後に6つの状態を読み直すだけ（保存用 effect が
+	// 読み直した内容をそのままフラットキーへ書き戻すが無害）。
+	const [profilesState, setProfilesState] =
+		React.useState<BoxProfilesState>(() => loadBoxProfiles());
+	const [guideOpen, setGuideOpen] = React.useState(false);
+	const reloadProfileData = React.useCallback(() => {
+		setBoxEntries(loadBoxEntries());
+		setManualTeams(loadManualTeams());
+		setAutoTeams(loadAutoTeams());
+		setPotTeams(loadPotTeams());
+		setChanceTeams(loadChanceTeams());
+		setVigorTeams(loadVigorTeams());
+	}, []);
+	const handleSwitchProfile = (id: string) => {
+		const next = switchBoxProfile(profilesState, id);
+		if (next !== profilesState) {
+			setProfilesState(next);
+			reloadProfileData();
+		}
+	};
+	const handleAddProfile = () => {
+		setProfilesState(addBoxProfile(profilesState));
+		reloadProfileData();
+	};
+	const handleDuplicateProfile = (id: string) => {
+		const next = duplicateBoxProfile(profilesState, id);
+		if (next !== profilesState) {
+			setProfilesState(next);
+			reloadProfileData();
+		}
+	};
+	const handleRenameProfile = (id: string, name: string) => {
+		setProfilesState((prev) => renameBoxProfile(prev, id, name));
+	};
+	const handleDeleteProfile = (id: string) => {
+		const next = deleteBoxProfile(profilesState, id);
+		if (next !== profilesState) {
+			setProfilesState(next);
+			reloadProfileData();
+		}
+	};
+
 	// 元気維持のシナリオ計算のキャッシュ（メンバー×シナリオ）。
 	// おてつだい条件が変わったら破棄する（useCachedDetailMaps と
 	// 同じ考え方）。レシピをまたいでチームメンバーを使い回す。
@@ -2409,8 +2468,22 @@ export default function PokedayApp(): React.JSX.Element {
 					<Typography variant="h6" component="div" sx={{ fontWeight: 700 }}>
 						食材シミュ (Pokeday)
 					</Typography>
+					<Box sx={{ flexGrow: 1 }} />
+					<Tooltip title="計算方法">
+						<IconButton
+							aria-label="計算方法"
+							color="inherit"
+							onClick={() => setGuideOpen(true)}
+						>
+							<MenuBookIcon />
+						</IconButton>
+					</Tooltip>
 				</Toolbar>
 			</AppBar>
+			<CalculationGuideDialog
+				open={guideOpen}
+				onClose={() => setGuideOpen(false)}
+			/>
 			<Container maxWidth="md" sx={{ px: { xs: 1.5, sm: 3 }, py: 2 }}>
 				<Typography variant="body2" color="text.secondary" gutterBottom>
 					料理の最終エナジーと、必要な食材を集めるのにかかる稼働時間から、
@@ -2649,6 +2722,16 @@ export default function PokedayApp(): React.JSX.Element {
 					/>
 				</Box>
 			</Paper>
+
+			<ProfileSwitcher
+				profiles={profilesState.profiles}
+				activeId={profilesState.activeId}
+				onSwitch={handleSwitchProfile}
+				onAdd={handleAddProfile}
+				onDuplicate={handleDuplicateProfile}
+				onRename={handleRenameProfile}
+				onDelete={handleDeleteProfile}
+			/>
 
 			<BoxView
 				entries={boxEntries}
