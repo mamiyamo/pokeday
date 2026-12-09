@@ -1459,10 +1459,19 @@ const nonCopyableSkillNames: ReadonlySet<string> = new Set([
  * ingredientNames と同じ並びの食材ボーナス量（個）と、
  * ボーナスエナジー（参考エナジー用）の組。
  *
- * モデル（一方向・決定的・反復なし）:
+ * モデル（決定的・反復なし。この関数自体は1回ぶんの計算）:
  * - 入力は各メンバーの24時間供給量（detailMaps）と
- *   おてつだい回数・スキル発動回数（getMemberSkillStats）だけ。
- *   ここで計算したボーナスや稼働時間は入力に戻さない。
+ *   おてつだい回数・スキル発動回数（getMemberSkillStats）、
+ *   それに任意の稼働率（activityWeights、メンバーと同じ並びの
+ *   0〜1。省略時は全員1＝フル稼働）。
+ * - 稼働率は呼び出し側（calculateBoxRecipeResult）が反復で
+ *   与えるもので、前回の解の稼働時間 ÷ 24時間。発生源の
+ *   発動回数は稼働率で按分し（フル稼働なら24時間ぶん、
+ *   稼働0なら0）、受け手側は稼働率で重み付けする（稼働0の
+ *   メンバーは受け手の平均・合計・対象プールから外れる）。
+ *   「1回あたり」の単価（おてつだい1回あたりの食材・きのみ、
+ *   スキル発動1回あたりの食材・エナジー、発動率）は時間に
+ *   よらない比率なので稼働率では変えない。
  * - 「通常おてつだい1回あたりの素の食材期待値」は
  *   base ÷ 通常おてつだい回数。上流のチームシミュレーションでも
  *   追加おてつだいは通常おてつだい1回の結果分布（extraBagUsage）を
@@ -1472,7 +1481,12 @@ const nonCopyableSkillNames: ReadonlySet<string> = new Set([
  * - おてつだいサポートS：対象はチーム全員（自分を含む）から
  *   一様ランダムなので、期待値は「発動回数 × 1回あたりの付与数
  *   （上流 getSkillValue）× 全員の1回あたり期待値の平均」。
+ *   稼働率が与えられたときは、平均は稼働率で重み付けした平均
+ *   （重み合計で割る）になり、稼働0のメンバーは分母からも
+ *   外れる。
  * - おてつだいブースト：全員に付与されるので合計を使う。
+ *   稼働率が与えられたときは、各メンバーの寄与を稼働率で
+ *   重み付けした合計（稼働0のメンバーは寄与しない）。
  *   付与数は所持者と同じタイプの「異なる idForm の数」で増える
  *   （上流 Team の calculateSpecies と同じ数え方。単体計算の
  *   既定値 helperBoostSpecies は使わない）。
@@ -1480,13 +1494,17 @@ const nonCopyableSkillNames: ReadonlySet<string> = new Set([
  *   一様ランダム（コピー不可スキル所持者を除く、上流
  *   SkillCopy.ts と同じ）。期待値は「自分の発動回数 ×
  *   コピー先全員の『発動1回あたりのスキル食材ベクトル』の
- *   平均」。発動するのは自分なので、発動1回あたりの単価は
+ *   平均」。稼働率が与えられたときは、平均はコピー先の
+ *   稼働率で重み付けした平均になる。発動するのは自分なので、
+ *   発動1回あたりの単価は
  *   コピー先のスキルを「自分のスキルレベル」で評価し直した
  *   値を使う（レベル参照はコピー側。コピー先自身のレベルで
  *   評価した detailMaps の skill 成分は使わない）。食材スキル
  *   でないメンバーは0ベクトルとして平均の分母に入る
  *   （コピー先がスキルコピー自身の場合も、上流では
- *   エナジーチャージSになるため0）。
+ *   エナジーチャージSになるため0）。稼働率が与えられた
+ *   ときは、0ベクトルのメンバーもその稼働率ぶんだけ分母に
+ *   入る。
  *   簡略化：おてつだいサポートS／ブーストをコピーしても0
  *   （その2つの価値はこのボーナス計算でしか出ず、detailMaps の
  *   skill 成分は0。再帰はしない）。
@@ -1504,12 +1522,15 @@ const nonCopyableSkillNames: ReadonlySet<string> = new Set([
  *   単価は対象の発動1回あたり（detailMaps の skill 成分 ÷
  *   対象の発動回数、エナジーは調整済みスキルエナジー ÷
  *   対象の発動回数）を使う。期待値は「自分の発動回数 ×
- *   全員の (p × 単価) の平均」。げんき回復そのものは数えない
- *   （ユーザーの判断）。対象がサポートS／ブースト／コピーの
- *   場合は単価が0なので自然に0になる（再帰しない）。
+ *   全員の (p × 単価) の平均」。稼働率が与えられたときは、
+ *   平均は対象の稼働率で重み付けした平均になる。げんき回復
+ *   そのものは数えない（ユーザーの判断）。対象がサポートS／
+ *   ブースト／コピーの場合は単価が0なので自然に0になる
+ *   （再帰しない）。
  *
- * ボーナスエナジーも同じ枠組み（毎日の発動回数ベースの1日分、
- * 稼働時間にはよらない）で数える：
+ * ボーナスエナジーも同じ枠組み（発動回数ベース。発生源の
+ * 発動回数は食材側と同じく稼働率で按分し、受け手の単価は
+ * 稼働率で重み付けする）で数える：
  * - 付与おてつだいのきのみ分：「通常おてつだい1回あたりの
  *   きのみエナジー」= 1日のきのみエナジー ÷ 通常おてつだい回数
  *   を、サポートSは全員の平均、ブーストは全員の合計で使う
@@ -1539,11 +1560,24 @@ export function calculateTeamSkillBonus(args: {
 	 * 既に計算している場合は渡す（再計算を避ける）。
 	 */
 	memberStats?: PokedayMemberSkillStats[];
+	/**
+	 * メンバー全員の稼働率（team と同じ並び、0〜1）。発生源の
+	 * 発動回数を按分し、受け手側を重み付けする。省略時は全員1
+	 * （＝従来の一方向計算と同じ）。
+	 */
+	activityWeights?: number[];
 }): { ingredientBonus: number[]; energyBonus: number } {
 	const { team, detailMaps, helpParameter, helpBonusCount, ingredientNames } =
 		args;
 	const bonus = new Array<number>(ingredientNames.length).fill(0);
 	let energyBonus = 0;
+	// 稼働率（範囲外は 0〜1 に丸める。省略・不正な値は 1）。
+	const weightOf = (index: number): number => {
+		const weight = args.activityWeights?.[index] ?? 1;
+		return Number.isFinite(weight) ? Math.min(1, Math.max(0, weight)) : 1;
+	};
+	// 受け手全体の重み合計（重み付き平均の分母）。
+	const totalWeight = team.reduce((sum, _item, index) => sum + weightOf(index), 0);
 	const holders = team.filter((item) => {
 		const skillName = resolveMainSkillName(item);
 		return skillName === "Extra Helpful S" || skillName === "Helper Boost";
@@ -1633,16 +1667,29 @@ export function calculateTeamSkillBonus(args: {
 				return helpCount > 0 ? base / helpCount : 0;
 			});
 		});
-		const sumYields = ingredientNames.map((_, j) =>
-			perHelpYields.reduce((sum, row) => sum + (row[j] ?? 0), 0),
+		// 受け手の寄与は稼働率で重み付けする：サポートSは
+		// 重み付き平均、ブーストは重み付き合計。稼働0のメンバーは
+		// どちらの分母・合計からも外れる。
+		const weightedSumYields = ingredientNames.map((_, j) =>
+			perHelpYields.reduce(
+				(sum, row, index) => sum + weightOf(index) * (row[j] ?? 0),
+				0,
+			),
 		);
-		const meanYields = sumYields.map((value) => value / team.length);
+		const weightedMeanYields =
+			totalWeight > 0
+				? weightedSumYields.map((value) => value / totalWeight)
+				: weightedSumYields.map(() => 0);
 		// メンバーごとの「通常おてつだい1回あたり」のきのみエナジー。
 		const perHelpBerry = statsList.map((stats) =>
 			stats.helpCount > 0 ? stats.berryStrength / stats.helpCount : 0,
 		);
-		const sumBerry = perHelpBerry.reduce((sum, value) => sum + value, 0);
-		const meanBerry = sumBerry / team.length;
+		const weightedSumBerry = perHelpBerry.reduce(
+			(sum, value, index) => sum + weightOf(index) * value,
+			0,
+		);
+		const weightedMeanBerry =
+			totalWeight > 0 ? weightedSumBerry / totalWeight : 0;
 		for (const holder of holders) {
 			const holderIndex = team.indexOf(holder);
 			const stats = statsList[holderIndex];
@@ -1662,11 +1709,14 @@ export function calculateTeamSkillBonus(args: {
 						getMaxSkillLevel("Extra Helpful S"),
 					),
 				);
-				const totalGrants = stats.skillCount * grantsPerActivation;
+				// 発動回数は所持者の稼働率で按分する。
+				const totalGrants =
+					stats.skillCount * weightOf(holderIndex) * grantsPerActivation;
 				ingredientNames.forEach((_, j) => {
-					bonus[j] = (bonus[j] ?? 0) + totalGrants * (meanYields[j] ?? 0);
+					bonus[j] =
+						(bonus[j] ?? 0) + totalGrants * (weightedMeanYields[j] ?? 0);
 				});
-				energyBonus += totalGrants * meanBerry;
+				energyBonus += totalGrants * weightedMeanBerry;
 			} else {
 				// おてつだいブースト：所持者と同じタイプの異なる
 				// idForm の数（上流 calculateSpecies と同じ）。
@@ -1689,11 +1739,14 @@ export function calculateTeamSkillBonus(args: {
 					),
 					species,
 				);
-				const totalGrants = stats.skillCount * grantsPerActivation;
+				// 発動回数は所持者の稼働率で按分する。
+				const totalGrants =
+					stats.skillCount * weightOf(holderIndex) * grantsPerActivation;
 				ingredientNames.forEach((_, j) => {
-					bonus[j] = (bonus[j] ?? 0) + totalGrants * (sumYields[j] ?? 0);
+					bonus[j] =
+						(bonus[j] ?? 0) + totalGrants * (weightedSumYields[j] ?? 0);
 				});
-				energyBonus += totalGrants * sumBerry;
+				energyBonus += totalGrants * weightedSumBerry;
 			}
 		}
 	}
@@ -1715,16 +1768,23 @@ export function calculateTeamSkillBonus(args: {
 		if (targetIndexes.length === 0) {
 			continue;
 		}
-		// コピー先の「発動1回あたりのスキル食材ベクトル」の合計。
-		// 単価はコピーする側（自分）のスキルレベルで評価する
+		// コピー先の「発動1回あたりのスキル食材ベクトル」の
+		// 稼働率で重み付けした合計と、重みの合計（重み付き平均の
+		// 分母）。単価はコピーする側（自分）のスキルレベルで評価する
 		// （発動するのは自分だから）。発動回数が0のメンバーは
 		// 0ベクトルとして分母に入る。スキルコピー自身・
-		// サポートS／ブーストは単価が 0 なので、自然に 0 として
-		// 分母に入る（コピー先がスキルコピー自身の場合は、上流
-		// ではエナジーチャージSとして発動するため食材は0）。
-		const sumVectors = new Array<number>(ingredientNames.length).fill(0);
-		let sumPerActivationEnergy = 0;
+		// サポートS／ブーストは単価が 0 なので、分子には入らず
+		// その稼働率ぶんだけ分母に入る（コピー先がスキルコピー
+		// 自身の場合は、上流ではエナジーチャージSとして発動する
+		// ため食材は0）。
+		const weightedSumVectors = new Array<number>(
+			ingredientNames.length,
+		).fill(0);
+		let weightedSumPerActivationEnergy = 0;
+		let targetWeightSum = 0;
 		for (const targetIndex of targetIndexes) {
+			const targetWeight = weightOf(targetIndex);
+			targetWeightSum += targetWeight;
 			if (isSkillCopySkill(resolveMainSkillName(team[targetIndex]!))) {
 				continue;
 			}
@@ -1733,19 +1793,26 @@ export function calculateTeamSkillBonus(args: {
 				copier.iv.skillLevel,
 			);
 			ingredientNames.forEach((_, j) => {
-				sumVectors[j] = (sumVectors[j] ?? 0) + (yields.ingredients[j] ?? 0);
+				weightedSumVectors[j] =
+					(weightedSumVectors[j] ?? 0) +
+					targetWeight * (yields.ingredients[j] ?? 0);
 			});
-			sumPerActivationEnergy += yields.energy;
+			weightedSumPerActivationEnergy += targetWeight * yields.energy;
 		}
+		if (targetWeightSum <= 0) {
+			continue;
+		}
+		// 自分の発動回数は自分の稼働率で按分する。
+		const copierActivations = copierStats.skillCount * weightOf(copierIndex);
 		ingredientNames.forEach((_, j) => {
 			bonus[j] =
 				(bonus[j] ?? 0) +
-				(copierStats.skillCount * (sumVectors[j] ?? 0)) /
-					targetIndexes.length;
+				(copierActivations * (weightedSumVectors[j] ?? 0)) /
+					targetWeightSum;
 		});
 		energyBonus +=
-			(copierStats.skillCount * sumPerActivationEnergy) /
-			targetIndexes.length;
+			(copierActivations * weightedSumPerActivationEnergy) /
+			targetWeightSum;
 	}
 	for (const nuzzler of nuzzlers) {
 		const nuzzlerIndex = team.indexOf(nuzzler);
@@ -1763,8 +1830,10 @@ export function calculateTeamSkillBonus(args: {
 		// エナジー）。対象がサポートS／ブースト／コピーの場合は
 		// 単価が0なので自然に0になる（再帰しない）。
 		const exponent = nuzzler.iv.skillLevel + 1;
-		const sumVectors = new Array<number>(ingredientNames.length).fill(0);
-		let sumEnergy = 0;
+		const weightedSumVectors = new Array<number>(
+			ingredientNames.length,
+		).fill(0);
+		let weightedSumEnergy = 0;
 		for (let targetIndex = 0; targetIndex < team.length; targetIndex++) {
 			const targetStats = statsList[targetIndex];
 			if (targetStats === undefined) {
@@ -1778,22 +1847,31 @@ export function calculateTeamSkillBonus(args: {
 			if (probability <= 0 || targetStats.skillCount <= 0) {
 				continue;
 			}
+			// 対象の寄与は対象の稼働率で重み付けする。
+			const targetWeight = weightOf(targetIndex);
 			const detailMap = detailMaps.get(team[targetIndex]!.id);
 			ingredientNames.forEach((name, j) => {
-				sumVectors[j] =
-					(sumVectors[j] ?? 0) +
-					(probability * (detailMap?.[name]?.skill ?? 0)) /
+				weightedSumVectors[j] =
+					(weightedSumVectors[j] ?? 0) +
+					(targetWeight * probability * (detailMap?.[name]?.skill ?? 0)) /
 						targetStats.skillCount;
 			});
-			sumEnergy +=
-				(probability * targetStats.skillEnergy) / targetStats.skillCount;
+			weightedSumEnergy +=
+				(targetWeight * probability * targetStats.skillEnergy) /
+				targetStats.skillCount;
 		}
+		if (totalWeight <= 0) {
+			continue;
+		}
+		// 自分の発動回数は自分の稼働率で按分する。
+		const nuzzlerActivations =
+			nuzzlerStats.skillCount * weightOf(nuzzlerIndex);
 		ingredientNames.forEach((_, j) => {
 			bonus[j] =
 				(bonus[j] ?? 0) +
-				(nuzzlerStats.skillCount * (sumVectors[j] ?? 0)) / team.length;
+				(nuzzlerActivations * (weightedSumVectors[j] ?? 0)) / totalWeight;
 		});
-		energyBonus += (nuzzlerStats.skillCount * sumEnergy) / team.length;
+		energyBonus += (nuzzlerActivations * weightedSumEnergy) / totalWeight;
 	}
 	return { ingredientBonus: bonus, energyBonus };
 }
@@ -2079,6 +2157,15 @@ export type BoxDetailMaps = Map<
 	Partial<Record<string, PokedayIngredientDailyDetail>>
 >;
 
+/** チーム文脈ボーナスの反復計算の上限回数。 */
+const TEAM_BONUS_MAX_ITERATIONS = 5;
+/**
+ * チーム文脈ボーナスの反復の収束判定：反復間で合計稼働時間
+ * （＝合計稼働日数 × 24）と適用ボーナス量の両方の相対変化が
+ * この値未満になったら打ち切る。
+ */
+const TEAM_BONUS_CONVERGENCE_THRESHOLD = 0.001;
+
 export function calculateBoxRecipeResult(args: {
 	items: PokemonBoxItem[];
 	recipe: PokedayRecipe;
@@ -2175,30 +2262,6 @@ export function calculateBoxRecipeResult(args: {
 	const memberStats = team.map((item) =>
 		getMemberSkillStats(item, helpParameter, helpBonusCount),
 	);
-	// チーム文脈スキル（おてつだいサポートS・おてつだいブースト・
-	// スキルコピー・ほっぺすりすり）の
-	// ボーナスを、LP 割り当て・時間変換の前に必要数から差し引く。
-	// ボーナスは24時間供給量だけから一方向に計算する（稼働時間を
-	// 入力に戻さないので、再計算が繰り返しになることはない）。
-	const teamSkillBonusResult = calculateTeamSkillBonus({
-		team,
-		detailMaps: effectiveDetailMaps,
-		helpParameter,
-		helpBonusCount,
-		ingredientNames: recipe.ingredients.map(
-			(ingredient) => ingredient.name,
-		),
-		memberStats,
-	});
-	const teamSkillBonusVector = teamSkillBonusResult.ingredientBonus;
-	const teamSkillBonusEnergy = teamSkillBonusResult.energyBonus;
-	const adjustedRequirements = requirements.map((requirement, j) =>
-		Math.max(0, requirement - (teamSkillBonusVector[j] ?? 0)),
-	);
-	// 記録・表示用は「実際に差し引いた量」（必要数で頭打ち）。
-	const appliedTeamSkillBonus = teamSkillBonusVector.map((amount, j) =>
-		Math.min(amount, requirements[j] ?? 0),
-	);
 	// 時間モデル：起きている時間帯の供給量と、寝ている時間帯の
 	// 供給量（24時間 − 起きている時間帯）に分けて渡す。
 	const awakeRates = team.map((item) =>
@@ -2217,17 +2280,141 @@ export function calculateBoxRecipeResult(args: {
 				),
 		),
 	);
-	const hoursResult = calculateTeamWorkHours(
-		adjustedRequirements,
-		awakeRates,
-		asleepRates,
-		awakeHours,
-		asleepHours,
+	const dayHours = awakeHours + asleepHours;
+	// チーム文脈スキル（おてつだいサポートS・おてつだいブースト・
+	// スキルコピー・ほっぺすりすり）のボーナスと稼働時間の反復計算。
+	//
+	// モデル（最大5回反復＋緩和、決定的）:
+	// - 1回目は全員フル稼働（稼働率1）でボーナスを計算し、
+	//   必要数から差し引いて稼働時間を解く（従来の一方向計算と
+	//   同じ出発点）。
+	// - 2回目以降は、前回の解の稼働時間から稼働率
+	//   （稼働時間 ÷ 24時間）を求めてボーナスを組み直し、
+	//   差し引いて解き直す。発生源の発動回数は本人の稼働率で
+	//   按分され、受け手は稼働率で重み付けされる（稼働0の
+	//   メンバーは受け手から外れる）ため、少ししか働かない
+	//   メンバーのボーナスが24時間ぶん計上される歪みが解消
+	//   方向に向かう。
+	// - 緩和：2回目以降に適用するボーナスは「今回の稼働率で
+	//   計算したボーナス」と「前回のボーナス」の平均にする。
+	//   スキル由来の食材が通常供給を大きく上回る編成では、
+	//   ボーナス→稼働→ボーナスの負のフィードバックが振動
+	//   しうるため、連続する2回の平均で振れを抑える（発生源が
+	//   稼働0に固定される場合は、平均を繰り返すうちに 0 へ
+	//   到達する）。
+	// - 早期終了：反復間で合計稼働時間（合計稼働日数 × 24）と
+	//   適用ボーナス量の両方の相対変化が 0.1% 未満になったら
+	//   打ち切る（ボーナスが稼働時間にほとんど影響しない編成
+	//   でも、ボーナス自体が落ち着くまで反復するため）。
+	// - ボーナスが全く無いチーム（対象スキルなし、または
+	//   ボーナス量がすべて0）では反復せず1回だけ解く。
+	// 最終的なボーナス（表示・参考エナジー用）と稼働時間は、
+	// 最後に解いた組でそろえる。
+	const ingredientNames = recipe.ingredients.map(
+		(ingredient) => ingredient.name,
 	);
+	const solveHours = (bonusVector: number[]) =>
+		calculateTeamWorkHours(
+			requirements.map((requirement, j) =>
+				Math.max(0, requirement - (bonusVector[j] ?? 0)),
+			),
+			awakeRates,
+			asleepRates,
+			awakeHours,
+			asleepHours,
+		);
+	let teamSkillBonusResult = calculateTeamSkillBonus({
+		team,
+		detailMaps: effectiveDetailMaps,
+		helpParameter,
+		helpBonusCount,
+		ingredientNames,
+		memberStats,
+	});
+	let hoursResult = solveHours(teamSkillBonusResult.ingredientBonus);
 	if (hoursResult === null) {
 		return emptyBoxRecipeResult(team, helpBonusCount);
 	}
-	const dayHours = awakeHours + asleepHours;
+	const hasTeamSkillBonus =
+		teamSkillBonusResult.ingredientBonus.some((amount) => amount > 0) ||
+		teamSkillBonusResult.energyBonus > 0;
+	if (hasTeamSkillBonus) {
+		// 前回の反復で計算したボーナス（緩和の平均の片側）と、
+		// 前回適用したボーナス（収束判定用）。
+		let previousRawBonus = teamSkillBonusResult;
+		let previousAppliedBonus = teamSkillBonusResult;
+		let previousTotalHours = hoursResult.hoursByPokemon.reduce(
+			(sum, hours) => sum + hours,
+			0,
+		);
+		const bonusTotal = (bonus: { ingredientBonus: number[] }) =>
+			bonus.ingredientBonus.reduce((sum, amount) => sum + amount, 0);
+		let previousBonusTotal = bonusTotal(previousAppliedBonus);
+		for (
+			let iteration = 1;
+			iteration < TEAM_BONUS_MAX_ITERATIONS;
+			iteration++
+		) {
+			const activityWeights = hoursResult.hoursByPokemon.map((hours) =>
+				Math.min(1, Math.max(0, hours / dayHours)),
+			);
+			const rawBonus = calculateTeamSkillBonus({
+				team,
+				detailMaps: effectiveDetailMaps,
+				helpParameter,
+				helpBonusCount,
+				ingredientNames,
+				memberStats,
+				activityWeights,
+			});
+			// 緩和：今回と前回のボーナスの平均を今回の適用値にする。
+			const relaxedBonus = {
+				ingredientBonus: rawBonus.ingredientBonus.map(
+					(amount, j) =>
+						(amount + (previousRawBonus.ingredientBonus[j] ?? 0)) / 2,
+				),
+				energyBonus:
+					(rawBonus.energyBonus + previousRawBonus.energyBonus) / 2,
+			};
+			const solved = solveHours(relaxedBonus.ingredientBonus);
+			if (solved === null) {
+				break;
+			}
+			teamSkillBonusResult = relaxedBonus;
+			hoursResult = solved;
+			previousRawBonus = rawBonus;
+			previousAppliedBonus = relaxedBonus;
+			const totalHours = solved.hoursByPokemon.reduce(
+				(sum, hours) => sum + hours,
+				0,
+			);
+			const hoursChange =
+				previousTotalHours > 0
+					? Math.abs(totalHours - previousTotalHours) /
+						previousTotalHours
+					: Math.abs(totalHours - previousTotalHours);
+			previousTotalHours = totalHours;
+			const appliedTotal = bonusTotal(previousAppliedBonus);
+			const bonusChange =
+				previousBonusTotal > 0
+					? Math.abs(appliedTotal - previousBonusTotal) /
+						previousBonusTotal
+					: Math.abs(appliedTotal - previousBonusTotal);
+			previousBonusTotal = appliedTotal;
+			if (
+				hoursChange < TEAM_BONUS_CONVERGENCE_THRESHOLD &&
+				bonusChange < TEAM_BONUS_CONVERGENCE_THRESHOLD
+			) {
+				break;
+			}
+		}
+	}
+	const teamSkillBonusVector = teamSkillBonusResult.ingredientBonus;
+	const teamSkillBonusEnergy = teamSkillBonusResult.energyBonus;
+	// 記録・表示用は「実際に差し引いた量」（必要数で頭打ち）。
+	const appliedTeamSkillBonus = teamSkillBonusVector.map((amount, j) =>
+		Math.min(amount, requirements[j] ?? 0),
+	);
 	const totalDays =
 		hoursResult.totalDays !== null && hoursResult.totalDays > 0
 			? hoursResult.totalDays
