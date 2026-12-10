@@ -148,6 +148,90 @@ describe("BoxView", () => {
 		expect(onChange.mock.calls[1]?.[0]).toHaveLength(0);
 	});
 
+	test("狭い画面のカードでは名前が1文字幅に潰れず、編集・削除は別の行に分かれる", () => {
+		// スクリーンショットの再現：長い名前＋ニックネーム付き。
+		const entry = createBoxEntry(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+			"サブナ60",
+		);
+		const onChange = vi.fn();
+		stubMatchMedia(true);
+		render(<BoxView entries={[entry]} onChange={onChange} />);
+		const nameEl = screen.getByText(/サーナイト（サブナ60）/);
+		// 1段目：名前と同じ行に★ボタンがあり、編集・削除は無い。
+		const nameRow = nameEl.parentElement as HTMLElement;
+		expect(
+			within(nameRow).getByRole("button", {
+				name: "サーナイトのお気に入り",
+			}),
+		).toBeTruthy();
+		expect(
+			within(nameRow).queryByRole("button", { name: "編集" }),
+		).toBeNull();
+		expect(
+			within(nameRow).queryByRole("button", { name: "削除" }),
+		).toBeNull();
+		// 2段目：編集・削除は名前を含まない別の行に並ぶ。
+		const actionRow = screen.getByRole("button", { name: "編集" })
+			.parentElement as HTMLElement;
+		expect(actionRow.contains(nameEl)).toBe(false);
+		expect(
+			within(actionRow).getByRole("button", { name: "削除" }),
+		).toBeTruthy();
+		// 潰れ対策として、名前の生成 CSS に flex:1 と min-width:0 が入る
+		// （無いと日本語の名前が min-content の1文字幅まで縮む）。
+		const styleText = Array.from(document.querySelectorAll("style"))
+			.map((s) => s.textContent ?? "")
+			.join("\n");
+		const nameCss = Array.from(nameEl.classList)
+			.map(
+				(cls) =>
+					styleText.match(new RegExp(`\\.${cls}\\{([^}]*)\\}`))?.[1] ??
+					"",
+			)
+			.join(";");
+		expect(nameCss).toMatch(/flex:\s*1(?![0-9])/);
+		expect(nameCss).toMatch(/min-width:\s*0/);
+		// ★・編集・削除が従来どおり動く。
+		fireEvent.click(
+			screen.getByRole("button", { name: "サーナイトのお気に入り" }),
+		);
+		expect(onChange).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		expect(screen.getByTestId("box-edit-form")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "削除" }));
+		expect(onChange.mock.calls.at(-1)?.[0]).toHaveLength(0);
+	});
+
+	test("未解放の食材スロットは title で解放レベルが分かる", () => {
+		// Lv29 のフシギバナ（AAA＝あまいミツ×3）：1枠目だけ解放済みで、
+		// 2枠目（Lv30）・3枠目（Lv60）は未解放。
+		const entries: BoxEntry[] = [
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Venusaur",
+						level: 29,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			},
+		];
+		render(<BoxView entries={entries} onChange={vi.fn()} />);
+		const icons = screen.getAllByRole("img", { name: "あまいミツ" });
+		expect(icons).toHaveLength(3);
+		expect(icons[0]?.getAttribute("title")).toBe("あまいミツ");
+		expect(icons[1]?.getAttribute("title")).toContain("Lv30で解放");
+		expect(icons[2]?.getAttribute("title")).toContain("Lv60で解放");
+	});
+
 	test("サブスキルは長い名前ではなく金・青・白のバッジで表示される", () => {
 		const entry = createBoxEntry(
 			new PokemonIv({

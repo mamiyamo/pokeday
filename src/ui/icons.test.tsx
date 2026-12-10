@@ -2,10 +2,12 @@
 // アイコン表示のテスト：同梱の Wiki 顔アイコン・上流 SVG フォールバック・料理画像。
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
-import { PokemonIv, Nature } from "../calc/upstream";
+import { PokemonIv, Nature, type IngredientName } from "../calc/upstream";
 import {
 	DishImage,
+	INGREDIENT_SLOT_UNLOCK_LEVELS,
 	IngredientIconView,
+	IngredientSlotsView,
 	NatureEffectView,
 	PokemonIconView,
 	SUBSKILL_RARITY_STYLE,
@@ -97,6 +99,53 @@ describe("IngredientIconView", () => {
 			unmount();
 		}
 	});
+});
+
+describe("IngredientSlotsView", () => {
+	/** 要素に適用された生成 CSS（emotion）の宣言部分を取り出す。 */
+	function cssRuleFor(el: HTMLElement): string {
+		const styleText = Array.from(document.querySelectorAll("style"))
+			.map((s) => s.textContent ?? "")
+			.join("\n");
+		return Array.from(el.classList)
+			.map(
+				(cls) =>
+					styleText.match(new RegExp(`\\.${cls}\\{([^}]*)\\}`))?.[1] ??
+					"",
+			)
+			.join(";");
+	}
+
+	const names: IngredientName[] = ["honey", "honey", "honey"];
+	// 解放境界：2枠目は Lv30、3枠目は Lv60 で解放される。
+	const cases: { level: number; locked: number[] }[] = [
+		{ level: 29, locked: [1, 2] },
+		{ level: 30, locked: [2] },
+		{ level: 59, locked: [2] },
+		{ level: 60, locked: [] },
+	];
+	for (const { level, locked } of cases) {
+		test(`Lv${level} では未解放のスロットだけが薄くなる`, () => {
+			render(
+				<IngredientSlotsView names={names} level={level} size={18} />,
+			);
+			const icons = screen.getAllByRole("img", { name: "あまいミツ" });
+			expect(icons).toHaveLength(3);
+			icons.forEach((icon, index) => {
+				const el = icon as HTMLElement;
+				if (locked.includes(index)) {
+					// 薄く（opacity 0.35）なり、title で解放レベルが分かる。
+					expect(el.getAttribute("title")).toContain(
+						`Lv${INGREDIENT_SLOT_UNLOCK_LEVELS[index]}で解放`,
+					);
+					expect(cssRuleFor(el)).toMatch(/opacity:\s*0\.35/);
+				} else {
+					expect(el.getAttribute("title")).toBe("あまいミツ");
+					expect(cssRuleFor(el)).not.toMatch(/opacity/);
+				}
+			});
+		});
+	}
 });
 
 describe("DishImage", () => {

@@ -75,6 +75,7 @@ import {
 } from "../data/names";
 import {
 	IngredientIconView,
+	IngredientSlotsView,
 	NatureEffectView,
 	PokemonIconView,
 	SubSkillBadge,
@@ -195,7 +196,8 @@ const DailySupply = React.memo(function DailySupply({
 /**
  * 食材スロット順のアイコン列。食材タイプ「AAC」なら
  * [A食材][A食材][C食材] の順にアイコンだけを並べる（文字は出さない）。
- * スロット解決は src/calc/box.ts の getIngredientSlotNames が担う。
+ * スロット解決は src/calc/box.ts の getIngredientSlotNames が担い、
+ * 未解放スロットを薄くする表示は icons.tsx の IngredientSlotsView が担う。
  */
 const IngredientSlots = React.memo(function IngredientSlots({
 	iv,
@@ -204,18 +206,12 @@ const IngredientSlots = React.memo(function IngredientSlots({
 	iv: PokemonIv;
 	size: number;
 }): React.JSX.Element {
-	const slots = getIngredientSlotNames(iv);
 	return (
-		<Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}>
-			{slots.map((name, slotIndex) => (
-				<IngredientIconView
-					key={`${name}:${slotIndex}`}
-					name={name}
-					size={size}
-					label={ingredientLabel(name)}
-				/>
-			))}
-		</Box>
+		<IngredientSlotsView
+			names={getIngredientSlotNames(iv)}
+			level={iv.level}
+			size={size}
+		/>
 	);
 });
 
@@ -661,6 +657,11 @@ const BoxCardView = React.memo(function BoxCardView({
 	const favorite = isFavoriteEntry(entry);
 	return (
 		<Paper variant="outlined" sx={{ p: 1.5 }}>
+			{/* ヘッダーは2段組。1段目にチェック・アイコン・名前・★を置き、
+				名前には flex: 1 + minWidth: 0 を与えて残り幅いっぱいを使わせる
+				（横一列に固定幅の要素を並べると、日本語の名前が min-content の
+				1文字幅まで潰れて縦書きのようになるため）。
+				編集・削除は2段目の右寄せの行に分ける。 */}
 			<Box
 				sx={{
 					display: "flex",
@@ -678,11 +679,13 @@ const BoxCardView = React.memo(function BoxCardView({
 					}}
 				/>
 				<PokemonIconView idForm={iv.idForm} size={32} label={label} />
-				<Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+				<Typography
+					variant="subtitle2"
+					sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}
+				>
 					{label}
 					{entry.item.nickname !== "" && `（${entry.item.nickname}）`}
 				</Typography>
-				<Box sx={{ flexGrow: 1 }} />
 				<IconButton
 					size="small"
 					sx={{ minWidth: 44, minHeight: 44 }}
@@ -696,6 +699,14 @@ const BoxCardView = React.memo(function BoxCardView({
 						<StarBorderIcon />
 					)}
 				</IconButton>
+			</Box>
+			<Box
+				sx={{
+					display: "flex",
+					justifyContent: "flex-end",
+					gap: 0.5,
+				}}
+			>
 				<Button
 					size="small"
 					sx={{ minHeight: 44 }}
