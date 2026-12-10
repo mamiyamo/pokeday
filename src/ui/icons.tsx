@@ -218,6 +218,50 @@ export const IngredientIconView = React.memo(function IngredientIconView({
 	);
 });
 
+/**
+ * ランダム食材アイコン。スキルで全食材からランダムに得られる分を
+ * まとめて表示するための、グレーの丸に「？」のアイコン。
+ * 食材アイコンと同じ大きさ・並びで使う。
+ */
+export const RandomIngredientIconView = React.memo(
+	function RandomIngredientIconView({
+		size = 24,
+		label = "ランダムな食材",
+		title,
+	}: {
+		size?: number;
+		label?: string;
+		/** ツールチップ。未指定なら label を使う。 */
+		title?: string;
+	}): React.JSX.Element {
+		return (
+			<Box
+				component="span"
+				role="img"
+				aria-label={label}
+				title={title ?? label}
+				sx={{
+					display: "inline-flex",
+					alignItems: "center",
+					justifyContent: "center",
+					flexShrink: 0,
+					width: size,
+					height: size,
+					borderRadius: "50%",
+					backgroundColor: "#9e9e9e",
+					color: "#fff",
+					fontSize: size * 0.68,
+					fontWeight: 700,
+					lineHeight: 1,
+					userSelect: "none",
+				}}
+			>
+				？
+			</Box>
+		);
+	},
+);
+
 /** 食材スロットの解放レベル（1枠目=Lv1、2枠目=Lv30、3枠目=Lv60）。 */
 export const INGREDIENT_SLOT_UNLOCK_LEVELS = [1, 30, 60];
 
