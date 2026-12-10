@@ -22,8 +22,16 @@ export {
 export {
 	createStrengthParameter,
 	noFavoriteFieldIndex,
+	type ExpertEffects,
 	type StrengthParameter,
 } from "../../upstream/src/util/StrengthParameter";
+export {
+	default as fieldsData,
+	getFavoriteBerries,
+	isExpertField,
+	type FieldData,
+} from "../../upstream/src/data/fields";
+export { PokemonTypes, type PokemonType } from "../../upstream/src/data/pokemons";
 export { default as SubSkill } from "../../upstream/src/util/SubSkill";
 export {
 	default as SubSkillList,

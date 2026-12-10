@@ -1,6 +1,8 @@
 // 表示名の日本語マップ。上流の i18n JSON を直接読む（ハードコードしない）。
-// 必要なのは食材名・ポケモン名・イベント名・メインスキル名だけ。
+// 必要なのは食材名・ポケモン名・イベント名・メインスキル名・
+// フィールド名・タイプ名。
 import ingredientDataJa from "../../upstream/src/i18n/ja/data.json";
+import commonJa from "../../upstream/src/i18n/ja/common.json";
 import eventNamesJa from "../../upstream/src/i18n/ja/events.json";
 import pokemonNamesJa from "../../upstream/src/i18n/ja/pokemons.json";
 import skillNamesJa from "../../upstream/src/i18n/ja/skills.json";
@@ -61,12 +63,46 @@ export const mainSkillNameJa: StringMap = (() => {
 	return ret;
 })();
 
+// フィールド名（上流 i18n の area 配列。フィールド index と同じ並び）。
+export const fieldNameJa: string[] = (() => {
+	const area = (commonJa as { area?: unknown }).area;
+	if (!Array.isArray(area)) {
+		return [];
+	}
+	return area.filter((x): x is string => typeof x === "string");
+})();
+
+export const pokemonTypeNameJa: StringMap = asStringMap(
+	(ingredientDataJa as { types?: unknown }).types,
+);
+
+export function fieldLabel(index: number): string {
+	return fieldNameJa[index] ?? `フィールド${index + 1}`;
+}
+
+export function pokemonTypeLabel(name: string): string {
+	return pokemonTypeNameJa[name] ?? name;
+}
+
 export function ingredientLabel(name: string): string {
 	return ingredientNameJa[name] ?? name;
 }
 
 export function pokemonLabel(name: string): string {
 	return pokemonNameJa[name] ?? name;
+}
+
+/**
+ * ボックス項目の表示名。ニックネームが付いているポケモンは
+ * 種族名よりニックネームを優先する。
+ */
+export function boxItemLabel(item: {
+	nickname: string;
+	iv: { pokemonName: string };
+}): string {
+	return item.nickname !== ""
+		? item.nickname
+		: pokemonLabel(item.iv.pokemonName);
 }
 
 export function eventLabel(name: string): string {

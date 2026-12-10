@@ -42,6 +42,7 @@ import {
 	calculateCombinedTables,
 	calculateFillerCrewResult,
 	calculatePotCrewResult,
+	calculatePotVigorPair,
 	calculateTeamSkillBonus,
 	calculateVigorMaintenanceResult,
 	clampChanceTargetActivations,
@@ -4747,6 +4748,129 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 		expect(off.memberRecoveryOutput).toBeCloseTo(
 			on.memberRecoveryOutput,
 			9,
+		);
+	});
+});
+
+describe("鍋⇔回復の相互クレジット（calculatePotVigorPair）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const waffle = recipeByName("みつあつめチョコワッフル");
+	const finalEnergy = getRecipeFinalEnergy(waffle, parameter);
+	// すき焼きカレーは1食101個で、容量81では拡張が必要になる。
+	const sukiyaki = recipeByName("いあいぎりすき焼きカレー");
+	const team = makeBox();
+	const gardevoir = new PokemonBoxItem(
+		new PokemonIv({
+			pokemonName: "Gardevoir",
+			level: 60,
+			skillLevel: 6,
+			ingredient: "AAA",
+		}),
+	);
+	const vigorArgs = {
+		team,
+		recipe: waffle,
+		mealCount: 3 as const,
+		finalEnergy,
+		helpParameter,
+	};
+
+	test("鍋隊のマイナスの回復分が元気維持の残りを減らし、95維持が到達可能になる", () => {
+		const minun = makeItem("Minun");
+		const { potResult, vigorResult } = calculatePotVigorPair({
+			pot: {
+				recipe: sukiyaki,
+				mealCount: 1,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew: [minun],
+				helpParameter,
+			},
+			vigor: { ...vigorArgs, crew: [gardevoir] },
+		});
+		const base = calculateVigorMaintenanceResult({
+			...vigorArgs,
+			crew: [gardevoir],
+		});
+		// 鍋隊のマイナンは T=20.6時間働き、その間の発動
+		// 約4.0回 × 回復8/回 ≒ 32.0 ポイントがクレジットになる。
+		expect(potResult.hours).toBeCloseTo(20.6, 1);
+		expect(vigorResult.potCrewRecoveryCredit).toBeCloseTo(32.0, 0);
+		expect(vigorResult.potCrewRecoveryMembers).toHaveLength(1);
+		expect(vigorResult.potCrewRecoveryMembers[0]?.item).toBe(minun);
+		// 残りはクレジットの分だけ減り、61維持の要員時間が縮む。
+		expect(
+			base.maintain61.remainder - vigorResult.maintain61.remainder,
+		).toBeCloseTo(vigorResult.potCrewRecoveryCredit, 9);
+		expect(vigorResult.maintain61.crewHours).toBeLessThan(
+			base.maintain61.crewHours ?? 0,
+		);
+		// 95維持はクレジットなしでは到達不能（16.1ポイント不足）
+		// だったのが、クレジットで到達可能になる。
+		expect(base.maintain95.crewFeasible).toBe(false);
+		expect(vigorResult.maintain95.crewFeasible).toBe(true);
+	});
+
+	test("回復隊のマイナスの鍋拡張分が鍋枠のクレジットになる", () => {
+		const minun = makeItem("Minun");
+		const magnezone = makeItem("Magnezone");
+		const potArgs = {
+			recipe: sukiyaki,
+			mealCount: 1 as const,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [magnezone],
+			helpParameter,
+		};
+		const { potResult } = calculatePotVigorPair({
+			pot: potArgs,
+			vigor: { ...vigorArgs, crew: [minun] },
+		});
+		const base = calculatePotCrewResult(potArgs);
+		// 回復隊のマイナンは95維持が到達不能で24時間働く。
+		// 拡張 5/回 × 24時間の発動約4.66回 ≒ 23.3 が元量で、
+		// 必要量20の範囲で 20 が充当される。
+		expect(potResult.vigorCrewCreditMembers).toHaveLength(1);
+		expect(potResult.vigorCrewCreditMembers[0]?.amount).toBeCloseTo(
+			23.3,
+			0,
+		);
+		expect(potResult.vigorCrewCredit).toBe(20);
+		expect(base.crewRequirement).toBe(20);
+		expect(potResult.crewRequirement).toBe(0);
+		expect(potResult.hours).toBe(0);
+	});
+
+	test("該当スキル持ちがどちらの隊にもいなければ従来の単独計算と一致する", () => {
+		const potArgs = {
+			recipe: sukiyaki,
+			mealCount: 3 as const,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [makeItem("Magnezone")],
+			helpParameter,
+		};
+		const vigorFullArgs = { ...vigorArgs, crew: [gardevoir] };
+		const { potResult, vigorResult } = calculatePotVigorPair({
+			pot: potArgs,
+			vigor: vigorFullArgs,
+		});
+		expect(potResult.vigorCrewCredit).toBe(0);
+		expect(vigorResult.potCrewRecoveryCredit).toBe(0);
+		expect(potResult).toEqual(calculatePotCrewResult(potArgs));
+		expect(vigorResult).toEqual(
+			calculateVigorMaintenanceResult(vigorFullArgs),
 		);
 	});
 });

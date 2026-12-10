@@ -616,9 +616,9 @@ const BoxTableRowView = React.memo(function BoxTableRowView({
 							size={32}
 							label={label}
 						/>
-						{label}
-						{entry.item.nickname !== "" &&
-							`（${entry.item.nickname}）`}
+						{entry.item.nickname !== ""
+							? `${entry.item.nickname}（${label}）`
+							: label}
 					</Box>
 				</TableCell>
 				<TableCell align="right">{iv.level}</TableCell>
@@ -715,8 +715,9 @@ const BoxCardView = React.memo(function BoxCardView({
 					variant="subtitle2"
 					sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}
 				>
-					{label}
-					{entry.item.nickname !== "" && `（${entry.item.nickname}）`}
+					{entry.item.nickname !== ""
+						? `${entry.item.nickname}（${label}）`
+						: label}
 				</Typography>
 				<IconButton
 					size="small"
@@ -803,11 +804,16 @@ const BoxView = React.memo(function BoxView({
 	entries,
 	onChange,
 	dailySupplyMaps,
+	sortConfig: controlledSortConfig,
+	onSortConfigChange,
 }: {
 	entries: BoxEntry[];
 	onChange: (entries: BoxEntry[]) => void;
 	/** 1日供給量（item.id → 食材ごとの供給量）。一覧の「1日供給」表示用。 */
 	dailySupplyMaps?: BoxDetailMaps;
+	/** 並べ替え設定（親が持つ場合）。渡されない場合は内部で保持する。 */
+	sortConfig?: BoxSortConfig;
+	onSortConfigChange?: (config: BoxSortConfig) => void;
 }): React.JSX.Element {
 	const [importText, setImportText] = React.useState("");
 	const [importMessage, setImportMessage] = React.useState("");
@@ -896,8 +902,30 @@ const BoxView = React.memo(function BoxView({
 	const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
 
 	// 並べ替え（上流の BoxSortConfig と同じ考え方）。保存して次回も使う。
-	const [sortConfig, setSortConfig] = React.useState<BoxSortConfig>(() =>
-		loadBoxSort(),
+	// 親（PokedayApp）が設定を持っている場合はそちらを使い、
+	// 編成ピッカーの並び順とボックスの並び順を一致させる。
+	const [ownSortConfig, setOwnSortConfig] =
+		React.useState<BoxSortConfig>(() => loadBoxSort());
+	const sortConfig = controlledSortConfig ?? ownSortConfig;
+	const setSortConfig = React.useCallback(
+		(
+			updater:
+				| BoxSortConfig
+				| ((prev: BoxSortConfig) => BoxSortConfig),
+		) => {
+			const next =
+				typeof updater === "function"
+					? (updater as (prev: BoxSortConfig) => BoxSortConfig)(
+							sortConfig,
+						)
+					: updater;
+			if (onSortConfigChange !== undefined) {
+				onSortConfigChange(next);
+			} else {
+				setOwnSortConfig(next);
+			}
+		},
+		[sortConfig, onSortConfigChange],
 	);
 	React.useEffect(() => {
 		saveBoxSort(sortConfig);

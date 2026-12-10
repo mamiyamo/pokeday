@@ -163,7 +163,7 @@ describe("BoxView", () => {
 		const onChange = vi.fn();
 		stubMatchMedia(true);
 		render(<BoxView entries={[entry]} onChange={onChange} />);
-		const nameEl = screen.getByText(/サーナイト（サブナ60）/);
+		const nameEl = screen.getByText(/サブナ60（サーナイト）/);
 		// 1段目：名前と同じ行に★ボタンがあり、編集・削除は無い。
 		const nameRow = nameEl.parentElement as HTMLElement;
 		expect(

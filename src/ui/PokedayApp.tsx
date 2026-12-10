@@ -54,8 +54,7 @@ import {
 	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
-	calculatePotCrewResult,
-	calculateVigorMaintenanceResult,
+	calculatePotVigorPair,
 	type CombinedScenario,
 	type CombinedScenarioTable,
 	type CombinedTableRow,
@@ -70,6 +69,7 @@ import {
 	isVigorCrewCandidate,
 	loadAutoTeams,
 	loadBoxEntries,
+	loadBoxSort,
 	loadChanceTeams,
 	loadFillerTeams,
 	loadIngredientEnabled,
@@ -104,6 +104,7 @@ import {
 	saveVigorTeams,
 	selectRecipeTeam,
 	setIngredientEnabled,
+	sortBoxEntries,
 	CHANCE_TEAM_SIZE,
 	DEFAULT_CHANCE_TARGET_ACTIVATIONS,
 	DEFAULT_FILLER_MODE,
@@ -115,6 +116,7 @@ import {
 	type BoxDetailMaps,
 	type BoxEntry,
 	type BoxRecipeResult,
+	type BoxSortConfig,
 	type ChanceTeams,
 	type FillerCrewMode,
 	type FillerTeams,
@@ -142,17 +144,27 @@ import CalculationGuideDialog from "./CalculationGuide";
 import ProfileSwitcher from "./ProfileSwitcher";
 import { buildReloadUrl, useUpdateCheck } from "./updateCheck";
 import {
+	fieldBonusOf,
+	loadFieldSettings,
 	loadHelpSettings,
+	saveFieldSettings,
 	saveHelpSettings,
+	type PokedayFieldSettings,
 	type PokedayHelpSettings,
 } from "../calc/settings";
 import {
 	createStrengthParameter,
+	fieldsData,
+	getFavoriteBerries,
+	isExpertField,
+	noFavoriteFieldIndex,
 	pokemonIdFormByName,
+	PokemonTypes,
 	upstreamEvents,
 	NoTap,
 	type IngredientName,
 	type PokemonBoxItem,
+	type PokemonType,
 	type StrengthParameter,
 } from "../calc/upstream";
 import {
@@ -161,7 +173,14 @@ import {
 	type PokedayRecipe,
 	type PokedayRecipeCategory,
 } from "../data/pokedayRecipes";
-import { eventLabel, ingredientLabel, pokemonLabel } from "../data/names";
+import {
+	boxItemLabel,
+	eventLabel,
+	fieldLabel,
+	ingredientLabel,
+	pokemonLabel,
+	pokemonTypeLabel,
+} from "../data/names";
 import {
 	DishImage,
 	IngredientIconView,
@@ -270,6 +289,17 @@ type RecipeRow = {
 		dayRequirement: number;
 		/** 本隊の鍋拡張クレジットの充当量。 */
 		mainTeamCredit: number;
+		/** 回復隊の鍋拡張クレジットの充当量（相互クレジット）。 */
+		vigorCrewCredit: number;
+		/** 回復隊クレジットの出どころ（メンバーごとの内訳）。 */
+		vigorCrewCreditMembers: {
+			name: string;
+			idForm: number;
+			level: number;
+			amountPerActivation: number;
+			activations: number;
+			amount: number;
+		}[];
 		/** 鍋要員がまかなう必要量。 */
 		crewRequirement: number;
 		/** 要員が1日に必要な発動回数（整数）。 */
@@ -304,6 +334,24 @@ type RecipeRow = {
 		hasTeam: boolean;
 		/** 本隊メンバーの回復量（元気ポイント/日）。 */
 		memberRecoveryOutput: number;
+		/** 回復を出している本隊メンバーごとの内訳（回復量>0のみ）。 */
+		memberRecoveryMembers: {
+			name: string;
+			idForm: number;
+			level: number;
+			recoveryOutput: number;
+		}[];
+		/** 鍋隊からの回復クレジット（相互クレジット。元気ポイント/日）。 */
+		potCrewRecoveryCredit: number;
+		/** 鍋隊クレジットの出どころ（鍋隊メンバーごとの内訳）。 */
+		potCrewRecoveryMembers: {
+			name: string;
+			idForm: number;
+			level: number;
+			pointsPerActivation: number;
+			activations: number;
+			points: number;
+		}[];
 		/** 下限ごとの結果（95・61の並び）。 */
 		floors: {
 			/** 維持する下限。 */
@@ -540,10 +588,10 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 												<PokemonIconView
 													idForm={item.iv.idForm}
 													size={28}
-													label={pokemonLabel(item.iv.pokemonName)}
+													label={boxItemLabel(item)}
 												/>
 												<Typography variant="body2">
-													{pokemonLabel(item.iv.pokemonName)}{" "}
+													{boxItemLabel(item)}{" "}
 													Lv{item.iv.level}
 												</Typography>
 												<IngredientSlotsView
@@ -601,14 +649,51 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 					`・1日 ${pot.dayRequirement}個分の拡張が必要です`}
 				{pot.mainTeamCredit > 0 &&
 					`（本隊分 −${formatShortfallCount(pot.mainTeamCredit)}）`}
+				{pot.vigorCrewCredit > 0 &&
+					`（回復隊分 −${formatShortfallCount(pot.vigorCrewCredit)}）`}
 			</Typography>
+			{pot.vigorCrewCreditMembers.length > 0 && (
+				<Box
+					sx={{
+						display: "flex",
+						flexWrap: "wrap",
+						gap: 1,
+						alignItems: "center",
+						mt: 0.25,
+					}}
+				>
+					{pot.vigorCrewCreditMembers.map((member) => (
+						<Box
+							key={member.idForm + member.name + member.level}
+							sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+						>
+							<PokemonIconView
+								idForm={member.idForm}
+								size={28}
+								label={member.name}
+							/>
+							<Typography variant="body2">
+								{member.name} Lv{member.level}（回復隊）
+							</Typography>
+							<Typography variant="body2">
+								+{formatShortfallCount(member.amountPerActivation)}
+								個/回 × 約
+								{formatShortfallCount(member.activations)}回
+							</Typography>
+						</Box>
+					))}
+				</Box>
+			)}
 			{!pot.required ? (
 				<Typography variant="body2" color="text.secondary">
 					鍋拡張は不要です。
 				</Typography>
 			) : pot.crewRequirement <= 0 ? (
 				<Typography variant="body2" color="text.secondary">
-					本隊の鍋拡張でまかなえます。
+					{pot.vigorCrewCredit > 0 &&
+					pot.mainTeamCredit < pot.dayRequirement
+						? "本隊と回復隊の鍋拡張でまかなえます。"
+						: "本隊の鍋拡張でまかなえます。"}
 				</Typography>
 			) : pot.members.length === 0 ? (
 				<Typography variant="body2" color="error.main">
@@ -734,10 +819,10 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 												<PokemonIconView
 													idForm={item.iv.idForm}
 													size={28}
-													label={pokemonLabel(item.iv.pokemonName)}
+													label={boxItemLabel(item)}
 												/>
 												<Typography variant="body2">
-													{pokemonLabel(item.iv.pokemonName)}{" "}
+													{boxItemLabel(item)}{" "}
 													Lv{item.iv.level}
 												</Typography>
 												<Typography variant="body2">
@@ -855,12 +940,16 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 							{chance.hours.toFixed(1)}時間
 							{chance.carryoverBonus > 0 &&
 								`（持ち越し +${formatShortfallCount(chance.carryoverBonus)}%）`}
+							（のべ{(chance.totalCrewHours / 24).toFixed(2)}
+							人日・合計{chance.totalCrewHours.toFixed(1)}時間）
 						</Typography>
 					) : (
 						<Typography variant="body2" color="error.main" sx={{ mt: 0.5 }}>
 							24時間でも約
 							{formatShortfallCount(chance.totalActivations)}
 							回までで、目標{row.chanceTarget}回に届きません
+							（のべ{(chance.totalCrewHours / 24).toFixed(2)}
+							人日・合計{chance.totalCrewHours.toFixed(1)}時間）
 						</Typography>
 					)}
 					<Typography variant="body2" color="text.secondary">
@@ -964,10 +1053,10 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 												<PokemonIconView
 													idForm={item.iv.idForm}
 													size={28}
-													label={pokemonLabel(item.iv.pokemonName)}
+													label={boxItemLabel(item)}
 												/>
 												<Typography variant="body2">
-													{pokemonLabel(item.iv.pokemonName)}{" "}
+													{boxItemLabel(item)}{" "}
 													Lv{item.iv.level}
 												</Typography>
 												<Typography variant="body2">
@@ -1036,17 +1125,112 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 						{formatDays2(vigor.scenarioDays.maintain61)}日 / 回復隊なし{" "}
 						{formatDays2(vigor.scenarioDays.noRecovery)}日
 					</Typography>
+					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+						本隊の回復出力：合計{" "}
+						{formatShortfallCount(vigor.memberRecoveryOutput)}
+						ポイント/日
+					</Typography>
+					{vigor.memberRecoveryMembers.length > 0 && (
+						<Box
+							sx={{
+								display: "flex",
+								flexWrap: "wrap",
+								gap: 1,
+								alignItems: "center",
+								mt: 0.25,
+							}}
+						>
+							{vigor.memberRecoveryMembers.map((member) => (
+								<Box
+									key={member.idForm + member.name + member.level}
+									sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+								>
+									<PokemonIconView
+										idForm={member.idForm}
+										size={28}
+										label={member.name}
+									/>
+									<Typography variant="body2">
+										{member.name} Lv{member.level}
+									</Typography>
+									<Typography variant="body2">
+										回復
+										{formatShortfallCount(member.recoveryOutput)}
+										/日
+									</Typography>
+								</Box>
+							))}
+						</Box>
+					)}
+					{vigor.potCrewRecoveryCredit > 0 && (
+						<>
+							<Typography
+								variant="body2"
+								color="text.secondary"
+								sx={{ mt: 0.5 }}
+							>
+								鍋隊のマイナス分：合計{" "}
+								{formatShortfallCount(vigor.potCrewRecoveryCredit)}
+								ポイント/日
+							</Typography>
+							<Box
+								sx={{
+									display: "flex",
+									flexWrap: "wrap",
+									gap: 1,
+									alignItems: "center",
+									mt: 0.25,
+								}}
+							>
+								{vigor.potCrewRecoveryMembers.map((member) => (
+									<Box
+										key={member.idForm + member.name + member.level}
+										sx={{
+											display: "flex",
+											alignItems: "center",
+											gap: 0.5,
+										}}
+									>
+										<PokemonIconView
+											idForm={member.idForm}
+											size={28}
+											label={member.name}
+										/>
+										<Typography variant="body2">
+											{member.name} Lv{member.level}（鍋隊）
+										</Typography>
+										<Typography variant="body2">
+											回復
+											{formatShortfallCount(
+												member.pointsPerActivation,
+											)}
+											/回 × 約
+											{formatShortfallCount(member.activations)}
+											回
+										</Typography>
+									</Box>
+								))}
+							</Box>
+						</>
+					)}
 					{vigor.floors.map((floorResult) => (
 						<Box key={floorResult.floor} sx={{ mt: 0.5 }}>
 							<Typography variant="body2" color="text.secondary">
 								{floorResult.floor}維持：必要回復量{" "}
 								{formatShortfallCount(floorResult.requiredRecovery)}
 								（本隊の回復 −
-								{formatShortfallCount(vigor.memberRecoveryOutput)}）
+								{formatShortfallCount(vigor.memberRecoveryOutput)}
+								{vigor.potCrewRecoveryCredit > 0 &&
+									`・鍋隊のマイナス分 −${formatShortfallCount(vigor.potCrewRecoveryCredit)}`}
+								）
 							</Typography>
 							{floorResult.remainder <= 0 ? (
 								<Typography variant="body2" color="text.secondary">
-									本隊の回復でまかなえます。
+									{vigor.potCrewRecoveryCredit > 0 &&
+									vigor.memberRecoveryOutput <
+										floorResult.requiredRecovery
+										? "本隊と鍋隊の回復でまかなえます。"
+										: "本隊の回復でまかなえます。"}
 								</Typography>
 							) : floorResult.members.length === 0 ? (
 								<Typography variant="body2" color="error.main">
@@ -1058,7 +1242,7 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 								<Typography variant="body2" color="text.secondary">
 									回復要員：約{floorResult.crewHours?.toFixed(1)}時間
 									{floorResult.crewDays !== null &&
-										`（${floorResult.crewDays.toFixed(2)}日）`}
+										`（のべ${floorResult.crewDays.toFixed(2)}人日・合計${(floorResult.crewDays * 24).toFixed(1)}時間）`}
 									{floorResult.totalReferenceEnergy > 0 &&
 										`・参考エナジー合計 ${formatNumber(floorResult.totalReferenceEnergy)}`}
 								</Typography>
@@ -1167,10 +1351,10 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 												<PokemonIconView
 													idForm={item.iv.idForm}
 													size={28}
-													label={pokemonLabel(item.iv.pokemonName)}
+													label={boxItemLabel(item)}
 												/>
 												<Typography variant="body2">
-													{pokemonLabel(item.iv.pokemonName)}{" "}
+													{boxItemLabel(item)}{" "}
 													Lv{item.iv.level}
 												</Typography>
 												<Typography variant="body2">
@@ -1217,6 +1401,7 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 	onFillerModeChange,
 }: FillerCrewSectionProps): React.JSX.Element {
 	const filler = row.filler;
+	const isSneakyMode = row.fillerMode === "sneaky";
 	const isDrawMode = row.fillerMode === "draw";
 	return (
 		<Box sx={{ mt: 1.5 }} data-testid={`filler-crew-${row.recipe.name}`}>
@@ -1227,11 +1412,11 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 					control={
 						<Switch
 							size="small"
-							checked={isDrawMode}
+							checked={isSneakyMode}
 							onChange={(event) =>
 								onFillerModeChange(
 									row.recipe.name,
-									event.target.checked ? "draw" : "sneaky",
+									event.target.checked ? "sneaky" : "draw",
 									row.fillerSlots,
 								)
 							}
@@ -1243,9 +1428,9 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 						/>
 					}
 					label={
-						isDrawMode
-							? "抽選する（全部あり）"
-							: "いつのまに育成（きのみだけ）"
+						isSneakyMode
+							? "いつのまに育成（きのみだけ）"
+							: "抽選する（全部あり）"
 					}
 				/>
 			</Box>
@@ -1380,10 +1565,10 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 												<PokemonIconView
 													idForm={item.iv.idForm}
 													size={28}
-													label={pokemonLabel(item.iv.pokemonName)}
+													label={boxItemLabel(item)}
 												/>
 												<Typography variant="body2">
-													{pokemonLabel(item.iv.pokemonName)}{" "}
+													{boxItemLabel(item)}{" "}
 													Lv{item.iv.level}
 												</Typography>
 											</Box>
@@ -1424,6 +1609,11 @@ function CombinedScenarioTableView({
 }): React.JSX.Element {
 	const cell = (value: number): string =>
 		value === 0 ? "—" : formatNumber(value);
+	// 日数列は時間も併記する（例：0.43日（10.3時間））。
+	const daysCell = (days: number | null): string =>
+		days === null
+			? "—"
+			: `${days.toFixed(2)}日（${(days * 24).toFixed(1)}時間）`;
 	const sums = table.rows.reduce(
 		(acc, row) => ({
 			berry: acc.berry + row.berryEnergy,
@@ -1476,16 +1666,12 @@ function CombinedScenarioTableView({
 											<PokemonIconView
 												idForm={tableRow.item.iv.idForm}
 												size={28}
-												label={pokemonLabel(
-													tableRow.item.iv.pokemonName,
-												)}
+												label={boxItemLabel(tableRow.item)}
 											/>
 											<Box>
 												<Typography variant="body2">
-													{pokemonLabel(
-														tableRow.item.iv.pokemonName,
-													)}{" "}
-													Lv{tableRow.item.iv.level}
+													{boxItemLabel(tableRow.item)} Lv
+													{tableRow.item.iv.level}
 												</Typography>
 												<Typography
 													variant="caption"
@@ -1516,9 +1702,7 @@ function CombinedScenarioTableView({
 									{formatNumber(tableRow.total)}
 								</TableCell>
 								<TableCell align="right">
-									{tableRow.days === null
-										? "—"
-										: tableRow.days.toFixed(2)}
+									{daysCell(tableRow.days)}
 								</TableCell>
 								<TableCell align="right">
 									{tableRow.efficiency === null
@@ -1544,9 +1728,7 @@ function CombinedScenarioTableView({
 								{formatNumber(table.totalEnergy)}
 							</TableCell>
 							<TableCell align="right">
-								{table.totalDays === null
-									? "—"
-									: table.totalDays.toFixed(2)}
+								{daysCell(table.totalDays)}
 							</TableCell>
 							<TableCell align="right">
 								{table.combinedEfficiency === null
@@ -2243,10 +2425,22 @@ const EMPTY_INGREDIENT_ENABLED: Partial<Record<string, boolean>> = {};
 
 export default function PokedayApp(): React.JSX.Element {
 	// 既定値は現在のゲーム内最大（レシピレベル70・フィールドボーナス95）。
-	// この2つは localStorage に保存していないため、既定値の変更が
+	// レシピレベルは localStorage に保存していないため、既定値の変更が
 	// そのまま全員に効く（保存済みの値に上書きされることはない）。
 	const [recipeLevel, setRecipeLevel] = React.useState(70);
-	const [fieldBonus, setFieldBonus] = React.useState(95);
+	// フィールド（島）の設定と、島ごとのフィールドボーナス。
+	// localStorage（キー PokedayFieldSettings）に保存する全体設定。
+	// 既定は「指定なし」で、従来の前提（好きなきのみなし・
+	// フィールドボーナス95）と一致する。
+	const [fieldSettings, setFieldSettings] =
+		React.useState<PokedayFieldSettings>(() => loadFieldSettings());
+	React.useEffect(() => {
+		saveFieldSettings(fieldSettings);
+	}, [fieldSettings]);
+	const updateFieldSettings = (patch: Partial<PokedayFieldSettings>) => {
+		setFieldSettings((prev) => ({ ...prev, ...patch }));
+	};
+	const fieldBonus = fieldBonusOf(fieldSettings);
 	// 鍋の基本容量（ゲーム内の現在の最大値。既定81）。
 	// レシピレベル等と同じく localStorage には保存しない。
 	const [potCapacity, setPotCapacity] = React.useState(81);
@@ -2296,14 +2490,38 @@ export default function PokedayApp(): React.JSX.Element {
 				helpBonusCount: 0,
 				baseParameter: {
 					event,
+					fieldIndex: fieldSettings.fieldIndex,
+					favoriteType: fieldSettings.favoriteTypes,
+					expertEffect: fieldSettings.expertEffect,
 					tapFrequencyAwake: helpSettings.tapFrequencyAwake,
 					tapFrequencyAsleep: helpSettings.tapFrequencyAsleep,
 					isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
 					isEnergyAlwaysFull: helpSettings.isEnergyAlwaysFull,
 				},
 			}),
-		[event, helpSettings],
+		[event, helpSettings, fieldSettings],
 	);
+
+	// フィールドの好きなきのみの扱い（上流の仕様どおり）。
+	// 固定の島（シアンの砂浜など）ではフィールド側の好きなきのみが
+	// 使われる。ワカクサ本島と EX フィールドでは設定したタイプが
+	// 使われ、EX では [0] がメインきのみになる。シアンの砂浜 EX は
+	// 上流の UI と同じく、選べる候補がフィールドの3タイプに限られる。
+	const isExpertFieldSelected =
+		fieldSettings.fieldIndex >= 0 &&
+		isExpertField(fieldSettings.fieldIndex);
+	const fieldFavoriteBerries =
+		fieldSettings.fieldIndex >= 0
+			? getFavoriteBerries(fieldSettings.fieldIndex)
+			: [];
+	const fixedFavoriteBerries =
+		!isExpertFieldSelected && fieldFavoriteBerries.length === 3
+			? fieldFavoriteBerries
+			: null;
+	const favoriteTypeCandidates: readonly PokemonType[] =
+		isExpertFieldSelected && fieldFavoriteBerries.length === 3
+			? fieldFavoriteBerries
+			: PokemonTypes;
 
 	const ingredientNames = React.useMemo(() => {
 		const names = new Set<string>();
@@ -2326,6 +2544,12 @@ export default function PokedayApp(): React.JSX.Element {
 	React.useEffect(() => {
 		saveBoxEntries(boxEntries);
 	}, [boxEntries]);
+
+	// ボックスの並べ替え設定。BoxView と共有し、編成ピッカーの
+	// 並び順もボックスの表示順と一致させる。保存は BoxView 側の
+	// 効果（saveBoxSort）が担う。
+	const [boxSortConfig, setBoxSortConfig] =
+		React.useState<BoxSortConfig>(() => loadBoxSort());
 
 	// ボックスの変更（編集を含む）を反映する。編集で項目の
 	// シリアライズ文字列が変わると手動チームの参照が切れるため、
@@ -2748,22 +2972,13 @@ export default function PokedayApp(): React.JSX.Element {
 						: ((boxResult.energyPerDay - energyPerDay) / energyPerDay) * 100;
 				// 鍋要員（参考値）：鍋容量はレシピ本来の食材合計で判定する
 				// （持ち越しの食材も鍋には入るため、ON/OFF は見ない）。
-				// 効率・稼働日数には一切入れない。
+				// 効率・稼働日数には一切入れない。計算自体は元気維持と
+				// セットで、下の calculatePotVigorPair で行う（鍋隊⇔
+				// 回復隊の相互クレジットがあるため）。
 				const potCrewItems = resolvePotTeam(
 					potTeams[recipe.name],
 					checkedBoxItems,
 				);
-				const potResult = calculatePotCrewResult({
-					recipe,
-					mealCount,
-					baseCapacity: potCapacity,
-					isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
-					crew: potCrewItems,
-					helpParameter,
-					// 本隊の鍋拡張クレジット：本隊が稼働中に発動する
-					// 鍋拡張ぶんを必要量から先に差し引く。
-					mainTeamCredit: boxResult.potExpansionCredit,
-				});
 				// 料理チャンス要員（参考値）：常に3食の枠組みで計算する。
 				const chanceTeam = resolveChanceTeam(
 					chanceTeams[recipe.name],
@@ -2795,14 +3010,34 @@ export default function PokedayApp(): React.JSX.Element {
 					vigorTeams[recipe.name],
 					checkedBoxItems,
 				);
-				const vigorResult = calculateVigorMaintenanceResult({
-					team: boxResult.team,
-					recipe: teamRecipe,
-					mealCount,
-					finalEnergy,
-					helpParameter,
-					crew: vigorCrewItems,
-					dataCache: vigorDataCacheRef.current.cache,
+				// 鍋枠と元気維持枠はセットで計算する：鍋隊にいる
+				// マイナス等の元気回復の副成分は元気維持枠の回復
+				// ソースに、回復隊にいるマイナス等の鍋拡張分は
+				// 鍋枠のクレジットになる（相互クレジット。
+				// 解き方は一方向方式：クレジットなしの T で量を
+				// 確定し、1回だけ解き直す）。
+				const { potResult, vigorResult } = calculatePotVigorPair({
+					pot: {
+						recipe,
+						mealCount,
+						baseCapacity: potCapacity,
+						isGoodCampTicketSet:
+							helpSettings.isGoodCampTicketSet,
+						crew: potCrewItems,
+						helpParameter,
+						// 本隊の鍋拡張クレジット：本隊が稼働中に発動する
+						// 鍋拡張ぶんを必要量から先に差し引く。
+						mainTeamCredit: boxResult.potExpansionCredit,
+					},
+					vigor: {
+						team: boxResult.team,
+						recipe: teamRecipe,
+						mealCount,
+						finalEnergy,
+						helpParameter,
+						crew: vigorCrewItems,
+						dataCache: vigorDataCacheRef.current.cache,
+					},
 				});
 				// 余り枠（参考値）：シナリオごとに「使った日数の
 				// 合計」を出し、5人日から引いた残りを余り時間と
@@ -2886,7 +3121,7 @@ export default function PokedayApp(): React.JSX.Element {
 					boxHelpBonusCount: boxResult.helpBonusCount,
 					boxDiffPercent,
 					boxTeam: boxResult.team.map((item, index) => ({
-						name: pokemonLabel(item.iv.pokemonName),
+						name: boxItemLabel(item),
 						idForm: item.iv.idForm,
 						level: item.iv.level,
 						ingredientNames: getIngredientSlotNames(item.iv),
@@ -2928,6 +3163,16 @@ export default function PokedayApp(): React.JSX.Element {
 						effectiveCapacity: potResult.effectiveCapacity,
 						dayRequirement: potResult.dayRequirement,
 						mainTeamCredit: potResult.mainTeamCredit,
+						vigorCrewCredit: potResult.vigorCrewCredit,
+						vigorCrewCreditMembers:
+							potResult.vigorCrewCreditMembers.map((member) => ({
+								name: boxItemLabel(member.item),
+								idForm: member.item.iv.idForm,
+								level: member.item.iv.level,
+								amountPerActivation: member.amountPerActivation,
+								activations: member.activations,
+								amount: member.amount,
+							})),
 						crewRequirement: potResult.crewRequirement,
 						requiredActivations: potResult.requiredActivations,
 						feasible: potResult.feasible,
@@ -2937,7 +3182,7 @@ export default function PokedayApp(): React.JSX.Element {
 						remainingShortfall: potResult.remainingShortfall,
 						totalReferenceEnergy: potResult.totalReferenceEnergy,
 						members: potResult.members.map((member) => ({
-							name: pokemonLabel(member.item.iv.pokemonName),
+							name: boxItemLabel(member.item),
 							idForm: member.item.iv.idForm,
 							level: member.item.iv.level,
 							amountPerActivation: member.amountPerActivation,
@@ -2952,6 +3197,24 @@ export default function PokedayApp(): React.JSX.Element {
 					vigor: {
 						hasTeam: vigorResult.hasTeam,
 						memberRecoveryOutput: vigorResult.memberRecoveryOutput,
+						memberRecoveryMembers: vigorResult.members
+							.filter((member) => member.recoveryOutput > 0)
+							.map((member) => ({
+								name: boxItemLabel(member.item),
+								idForm: member.item.iv.idForm,
+								level: member.item.iv.level,
+								recoveryOutput: member.recoveryOutput,
+							})),
+						potCrewRecoveryCredit: vigorResult.potCrewRecoveryCredit,
+						potCrewRecoveryMembers:
+							vigorResult.potCrewRecoveryMembers.map((member) => ({
+								name: boxItemLabel(member.item),
+								idForm: member.item.iv.idForm,
+								level: member.item.iv.level,
+								pointsPerActivation: member.pointsPerActivation,
+								activations: member.activations,
+								points: member.points,
+							})),
 						floors: [vigorResult.maintain95, vigorResult.maintain61].map(
 							(floorResult) => ({
 								floor: floorResult.floor,
@@ -2964,7 +3227,7 @@ export default function PokedayApp(): React.JSX.Element {
 								totalReferenceEnergy:
 									floorResult.crewTotalReferenceEnergy,
 								members: floorResult.crew.map((member) => ({
-									name: pokemonLabel(member.item.iv.pokemonName),
+									name: boxItemLabel(member.item),
 									idForm: member.item.iv.idForm,
 									level: member.item.iv.level,
 									pointsPerActivation: member.pointsPerActivation,
@@ -2994,7 +3257,7 @@ export default function PokedayApp(): React.JSX.Element {
 						gainPerWorkDay: chanceResult.gainPerWorkDay,
 						totalReferenceEnergy: chanceResult.totalReferenceEnergy,
 						members: chanceResult.members.map((member) => ({
-							name: pokemonLabel(member.item.iv.pokemonName),
+							name: boxItemLabel(member.item),
 							idForm: member.item.iv.idForm,
 							level: member.item.iv.level,
 							chancePerActivation: member.chancePerActivation,
@@ -3007,7 +3270,7 @@ export default function PokedayApp(): React.JSX.Element {
 						mainTeamAccrualAtMeals: chanceResult.mainTeamAccrualAtMeals,
 						mainTeamMembers: chanceResult.mainTeamMembers.map(
 							(member) => ({
-								name: pokemonLabel(member.item.iv.pokemonName),
+								name: boxItemLabel(member.item),
 								idForm: member.item.iv.idForm,
 								level: member.item.iv.level,
 								chancePerActivation: member.chancePerActivation,
@@ -3030,7 +3293,7 @@ export default function PokedayApp(): React.JSX.Element {
 						totalReferenceEnergy: fillerResult.totalReferenceEnergy,
 						totalIngredientEnergy: fillerResult.totalIngredientEnergy,
 						members: fillerResult.members.map((member) => ({
-							name: pokemonLabel(member.item.iv.pokemonName),
+							name: boxItemLabel(member.item),
 							idForm: member.item.iv.idForm,
 							level: member.item.iv.level,
 							hours: member.hours,
@@ -3117,10 +3380,18 @@ export default function PokedayApp(): React.JSX.Element {
 
 	// チームピッカーの選択肢。同じ内容のボックス項目が複数あると
 	// シリアライズ文字列が重複するため、重複は1つにまとめる。
+	// 並び順はボックスの現在の並べ替え設定と一致させる。
 	const pickerBoxItems = React.useMemo(
-		() =>
-			[...new Map(checkedBoxItems.map((item) => [item.serialize(), item])).values()],
-		[checkedBoxItems],
+		() => [
+			...new Map(
+				sortBoxEntries(
+					boxEntries.filter((entry) => entry.enabled),
+					boxSortConfig,
+					pokemonLabel,
+				).map((entry) => [entry.item.serialize(), entry.item]),
+			).values(),
+		],
+		[boxEntries, boxSortConfig],
 	);
 
 	// 鍋要員の選択肢。鍋拡張スキル持ちだけに絞る（重複は1つにまとめる）。
@@ -3454,11 +3725,38 @@ export default function PokedayApp(): React.JSX.Element {
 						max={70}
 						onChange={(v) => setRecipeLevel(v)}
 					/>
+					<FormControl size="small" sx={{ minWidth: 200 }}>
+						<InputLabel id="field-select-label">フィールド</InputLabel>
+						<Select
+							labelId="field-select-label"
+							label="フィールド"
+							value={fieldSettings.fieldIndex}
+							onChange={(e) =>
+								updateFieldSettings({
+									fieldIndex: Number(e.target.value),
+								})
+							}
+						>
+							<MenuItem value={noFavoriteFieldIndex}>指定なし</MenuItem>
+							{fieldsData.map((field) => (
+								<MenuItem key={field.index} value={field.index}>
+									{fieldLabel(field.index)}
+								</MenuItem>
+							))}
+						</Select>
+					</FormControl>
 					<NumericTextField
 						label="フィールドボーナス (%)"
 						value={fieldBonus}
 						min={0}
-						onChange={(v) => setFieldBonus(v)}
+						onChange={(v) =>
+							updateFieldSettings({
+								fieldBonusByField: {
+									...fieldSettings.fieldBonusByField,
+									[String(fieldSettings.fieldIndex)]: v,
+								},
+							})
+						}
 					/>
 					<FormControl size="small" sx={{ minWidth: 200 }}>
 						<InputLabel>イベント</InputLabel>
@@ -3503,6 +3801,98 @@ export default function PokedayApp(): React.JSX.Element {
 						onChange={(v) => setPotCapacity(v)}
 					/>
 				</Box>
+				{fieldSettings.fieldIndex >= 0 && (
+					<Box
+						sx={{
+							display: "flex",
+							flexDirection: { xs: "column", sm: "row" },
+							flexWrap: "wrap",
+							gap: 2,
+							alignItems: { sm: "center" },
+							mt: 2,
+						}}
+					>
+						{fixedFavoriteBerries !== null ? (
+							<Typography variant="body2" color="text.secondary">
+								好きなきのみ：
+								{fixedFavoriteBerries
+									.map((type) => pokemonTypeLabel(type))
+									.join("・")}
+								（フィールドで固定）
+							</Typography>
+						) : (
+							fieldSettings.favoriteTypes.map((type, i) => {
+								const label = isExpertFieldSelected
+									? `好きなきのみ（${["メイン", "サブ1", "サブ2"][i]}）`
+									: `好きなきのみ${i + 1}`;
+								const labelId = `favorite-berry-select-label-${i}`;
+								return (
+									<FormControl
+										key={label}
+										size="small"
+										sx={{ minWidth: 170 }}
+									>
+										<InputLabel id={labelId}>{label}</InputLabel>
+										<Select
+											labelId={labelId}
+											label={label}
+											value={type}
+											onChange={(e) => {
+												const next = [
+													...fieldSettings.favoriteTypes,
+												] as [
+													PokemonType,
+													PokemonType,
+													PokemonType,
+												];
+												next[i] = e.target
+													.value as PokemonType;
+												updateFieldSettings({
+													favoriteTypes: next,
+												});
+											}}
+										>
+											{favoriteTypeCandidates.map(
+												(candidate) => (
+													<MenuItem
+														key={candidate}
+														value={candidate}
+													>
+														{pokemonTypeLabel(candidate)}
+													</MenuItem>
+												),
+											)}
+										</Select>
+									</FormControl>
+								);
+							})
+						)}
+						{isExpertFieldSelected && (
+							<FormControl size="small" sx={{ minWidth: 200 }}>
+								<InputLabel id="expert-effect-select-label">
+									EXフィールドの効果
+								</InputLabel>
+								<Select
+									labelId="expert-effect-select-label"
+									label="EXフィールドの効果"
+									value={fieldSettings.expertEffect}
+									onChange={(e) =>
+										updateFieldSettings({
+											expertEffect: e.target
+												.value as PokedayFieldSettings["expertEffect"],
+										})
+									}
+								>
+									<MenuItem value="berry">
+										きのみエナジー2.4倍
+									</MenuItem>
+									<MenuItem value="ing">食材+1</MenuItem>
+									<MenuItem value="skill">スキル1.25倍</MenuItem>
+								</Select>
+							</FormControl>
+						)}
+					</Box>
+				)}
 				<Typography variant="subtitle2" sx={{ mt: 2 }}>
 					おてつだいの条件
 				</Typography>
@@ -3675,6 +4065,8 @@ export default function PokedayApp(): React.JSX.Element {
 				entries={boxEntries}
 				onChange={handleBoxChange}
 				dailySupplyMaps={boxDetailMaps}
+				sortConfig={boxSortConfig}
+				onSortConfigChange={setBoxSortConfig}
 			/>
 
 			<Box
