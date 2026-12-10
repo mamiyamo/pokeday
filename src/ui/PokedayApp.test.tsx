@@ -7,6 +7,7 @@ import { PokemonBoxItem, PokemonIv, createStrengthParameter } from "../calc/upst
 import {
 	POKEDAY_AUTO_TEAMS_STORAGE_KEY,
 	POKEDAY_BOX_STORAGE_KEY,
+	POKEDAY_FILLER_TEAMS_STORAGE_KEY,
 	POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
 	POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
 	POKEDAY_POT_TEAMS_STORAGE_KEY,
@@ -215,6 +216,49 @@ describe("PokedayApp", () => {
 		expect(stewBlock.textContent).toContain("鍋拡張は不要です");
 	});
 
+	test("鍋要員が到達可能なとき合計稼働時間（人時）が出る", async () => {
+		const magnezone = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Magnezone",
+				level: 60,
+				skillLevel: 7,
+				ingredient: "AAA",
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries([{ item: magnezone, enabled: true }]),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_POT_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				いあいぎりすき焼きカレー: [magnezone.serialize(), null],
+			}),
+		);
+		saveCheckedRecipes(new Set(["いあいぎりすき焼きカレー"]));
+		render(<PokedayApp />);
+		openRecipeCard("いあいぎりすき焼きカレー");
+		const block = await screen.findByTestId(
+			"pot-crew-いあいぎりすき焼きカレー",
+		);
+		// スキルLv7は1回 +31。3食の必要発動回数は
+		// ceil(20 ÷ 31) × 3 = 3回で、24時間以内に到達できる。
+		expect(block.textContent).toContain("合計3回");
+		expect(block.textContent).toContain("到達します");
+		// T の後ろに人時（合計時間・人数）が出る。
+		expect(block.textContent).toMatch(/（合計\d+\.\d時間・1人分）/);
+		// 合計表にも鍋要員の行が出る（本隊が集め切れないため、
+		// 合計日数・総合効率は出ない）。
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-いあいぎりすき焼きカレー",
+		);
+		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
+		expect(summaryBlock.textContent).toContain("ジバコイル");
+		expect(summaryBlock.textContent).toContain(
+			"本隊が集め切れないため、合計日数・総合効率は出せません",
+		);
+	});
+
 	test("料理チャンス要員と本隊の鍋拡張クレジットが表示される", async () => {
 		const make = (pokemonName: string, skillLevel = 1) =>
 			new PokemonBoxItem(
@@ -280,7 +324,80 @@ describe("PokedayApp", () => {
 		expect(potBlock.textContent).toContain("本隊分 −32.1");
 	});
 
-	test("元気維持ブロックに維持なし/維持ありと回復要員が出る", async () => {
+	test("本隊のチャンス持ちがいると、本隊の積み上げと参考エナジーの内訳が出る", async () => {
+		const make = (pokemonName: string, skillLevel = 1) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel,
+					ingredient: "AAA",
+				}),
+			);
+		// ジジーロン（料理チャンスS Lv6）を本隊に置く。
+		// アボカドグラタンは初期チェック（カレー上位3品）に入って
+		// いて、ジジーロンは第2枠のアボカド（パターン ABA）を
+		// 供給できる。
+		const drampa = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Drampa",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "ABA",
+			}),
+		);
+		const boxItems = [
+			"Venusaur",
+			"Bewear",
+			"Toxicroak",
+			"Absol",
+		].map((name) => make(name));
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(
+				[...boxItems, drampa].map((item) => ({ item, enabled: true })),
+			),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				しんりょくアボカドグラタン: [
+					drampa.serialize(),
+					null,
+					null,
+					null,
+					null,
+				],
+			}),
+		);
+		render(<PokedayApp />);
+		openRecipeCard("しんりょくアボカドグラタン");
+		// チャンス枠：要員がいなくても本隊の積み上げが出る。
+		const block = await screen.findByTestId(
+			"chance-crew-しんりょくアボカドグラタン",
+		);
+		expect(block.textContent).toContain("本隊のチャンス");
+		expect(block.textContent).toContain("回発動");
+		expect(block.textContent).toContain("積み上げ");
+		expect(block.textContent).toContain("ジジーロン");
+		expect(block.textContent).toContain("（本隊）");
+		expect(block.textContent).toContain("+10%/回");
+		expect(block.textContent).not.toContain("料理チャンス要員が未設定です");
+		// 本隊分の増加期待値は参考エナジー側の内訳に出る。
+		const card = recipeCard("しんりょくアボカドグラタン");
+		expect(card.textContent).toContain("参考エナジー：合計");
+		expect(card.textContent).toContain("うち料理チャンス +");
+		// 合計表にもチャンスの帰属が出る（本隊分は本隊の行、
+		// 要員分は要員の行）。
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-しんりょくアボカドグラタン",
+		);
+		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
+		expect(summaryBlock.textContent).toContain("95維持：総エナジー");
+		expect(summaryBlock.textContent).toContain("チャンス");
+	});
+
+	test("元気維持ブロックに3シナリオの日数と下限ごとの回復要員が出る", async () => {
 		const make = (pokemonName: string, skillLevel = 1) =>
 			new PokemonBoxItem(
 				new PokemonIv({
@@ -331,18 +448,25 @@ describe("PokedayApp", () => {
 			"vigor-maintenance-みつあつめチョコワッフル",
 		);
 		expect(block.textContent).toContain("元気維持");
-		// 上限なしLP：維持なし 6.14日 / 維持あり 4.41日（既知の回帰値）。
+		// 上限なしLP：95維持 4.41日 / 61維持 5.12日 / 回復隊なし
+		// 6.14日（既知の回帰値）。
 		expect(block.textContent).toContain(
-			"維持なし 6.14日 / 維持あり 4.41日 / 差 +1.73日",
+			"95維持 4.41日 / 61維持 5.12日 / 回復隊なし 6.14日",
 		);
-		// 必要回復量は 64 × 4匹 = 256、本隊の回復は 0。
-		expect(block.textContent).toContain("必要回復量 256（本隊の回復 −0）");
-		// 回復要員サーナイトLv6：全体回復 18 × 本隊4匹 = 72/回、約20.8時間。
+		// 必要回復量は下限95で 78 × 4匹 = 312、下限61で
+		// 44 × 4匹 = 176。本隊の回復は 0。
+		expect(block.textContent).toContain("95維持：必要回復量 312（本隊の回復 −0）");
+		expect(block.textContent).toContain("61維持：必要回復量 176（本隊の回復 −0）");
+		// 回復要員サーナイトLv6：全体回復 18 × 本隊4匹 = 72/回。
+		// 61維持は約14.3時間で到達できるが、95維持は24時間でも
+		// 足りない（正直に不足が出る）。
 		expect(block.textContent).toContain("サーナイト");
 		expect(block.textContent).toContain("回復72/回");
-		expect(block.textContent).toContain("約20.8時間");
-		expect(block.textContent).toContain("差し引き +0.87日");
-		expect(block.textContent).toMatch(/エナジー貢献 \+/);
+		expect(block.textContent).toMatch(/回復要員：約14\.3時間/);
+		expect(block.textContent).toMatch(/24時間でも[\d.]+ポイント足りません/);
+		// 差し引き・貢献の表示は廃止（回復の差額は合計に加算しない）。
+		expect(block.textContent).not.toContain("差し引き");
+		expect(block.textContent).not.toContain("エナジー貢献");
 		// チームが未設定のレシピでは注記になる。
 		const noTeamBlock = await screen.findByTestId(
 			"vigor-maintenance-なりきりバケッチャシチュー",
@@ -350,6 +474,103 @@ describe("PokedayApp", () => {
 		expect(noTeamBlock.textContent).toContain(
 			"チームが未設定のため、元気維持の目安は出せません",
 		);
+		// 合計表：3シナリオの総エナジー比較と95維持の表が出る。
+		// 本隊の日数は上限なしLPの物差しなので、見出しで集め
+		// 切れない3食でも表の合計は出る。
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
+		expect(summaryBlock.textContent).toContain("95維持：総エナジー");
+		expect(summaryBlock.textContent).toContain("61維持：総エナジー");
+		expect(summaryBlock.textContent).toContain("回復隊なし：総エナジー");
+		// 95維持の表には回復要員の行があり、到達不能の注記が出る。
+		expect(summaryBlock.textContent).toContain("サーナイト");
+		expect(summaryBlock.textContent).toContain(
+			"回復要員だけではこの下限を維持できません",
+		);
+		// チームも要員も無いレシピではサマリー自体が出ない。
+		expect(
+			screen.queryByTestId("combined-summary-なりきりバケッチャシチュー"),
+		).toBeNull();
+	});
+
+	test("余り枠を設定すると余り枠ブロックとサマリーの行が出る", async () => {
+		const make = (pokemonName: string, skillLevel = 1) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel,
+					ingredient: "AAA",
+				}),
+			);
+		const boxItems = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(name) => make(name),
+		);
+		const gardevoir = make("Gardevoir", 6);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(
+				[...boxItems, gardevoir].map((item) => ({ item, enabled: true })),
+			),
+		);
+		// 本隊は既知の4匹（手動チーム）。見出し（24時間上限）
+		// では3食を集め切れないが、余り時間は合計表と同じ
+		// 上限なしLP（95維持シナリオ）の日数から出すため、
+		// 5 − 4.41 = 0.59日が余る。
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					...boxItems.map((item) => item.serialize()),
+					null,
+				],
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [gardevoir.serialize(), null],
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const block = await screen.findByTestId(
+			"filler-crew-みつあつめチョコワッフル",
+		);
+		expect(block.textContent).toContain("余り枠");
+		expect(block.textContent).toContain("余り時間 0.59日");
+		// 選択中の要員がピッカーに出る。
+		expect(block.textContent).toContain("サーナイト");
+		// モードスイッチは既定で「いつのまに育成（きのみだけ）」。
+		// 切り替えると「抽選する（全部あり）」になり、枠を保った
+		// ままモードが保存される。
+		expect(block.textContent).toContain("いつのまに育成（きのみだけ）");
+		fireEvent.click(
+			screen.getByLabelText("余り枠のモード切替（みつあつめチョコワッフル）"),
+		);
+		expect(block.textContent).toContain("抽選する（全部あり）");
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(
+					POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+				) ?? "{}",
+			),
+		).toEqual({
+			みつあつめチョコワッフル: {
+				slots: [gardevoir.serialize(), null],
+				mode: "draw",
+			},
+		});
+		// 合計表（95維持）の余り枠の行にも要員が出る。
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
+		expect(summaryBlock.textContent).toContain("余り");
+		expect(summaryBlock.textContent).toContain("サーナイト");
 	});
 
 	test("食材を「持ち越し」にすると基準の稼働日数が減り、設定が保存される", async () => {
