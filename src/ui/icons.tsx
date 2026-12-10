@@ -19,7 +19,7 @@ import {
 	getSubSkillBadge,
 	type SubSkillRarity,
 } from "../data/subSkillBadges";
-import { natureLabel, subSkillLabel } from "../data/names";
+import { ingredientLabel, natureLabel, subSkillLabel } from "../data/names";
 
 /**
  * サブスキルのレアリティ色。上流の SubSkillControl.tsx と同じ配色
@@ -189,24 +189,75 @@ export const IngredientIconView = React.memo(function IngredientIconView({
 	name,
 	size = 24,
 	label,
+	title,
+	dimmed = false,
 }: {
 	name: IngredientName;
 	size?: number;
 	label?: string;
+	/** ツールチップ。未指定なら label（無ければ名前）を使う。 */
+	title?: string;
+	/** 未解放の食材スロットなど、薄く表示する。 */
+	dimmed?: boolean;
 }): React.JSX.Element {
 	return (
 		<Box
 			component="span"
 			role="img"
 			aria-label={label ?? name}
-			title={label ?? name}
+			title={title ?? label ?? name}
 			sx={{
 				display: "inline-flex",
 				flexShrink: 0,
+				opacity: dimmed ? 0.35 : undefined,
 				"& svg": { width: size, height: size },
 			}}
 		>
 			<IngredientIcon name={name} />
+		</Box>
+	);
+});
+
+/** 食材スロットの解放レベル（1枠目=Lv1、2枠目=Lv30、3枠目=Lv60）。 */
+export const INGREDIENT_SLOT_UNLOCK_LEVELS = [1, 30, 60];
+
+/**
+ * 特定のポケモンの食材スロットのアイコン列。スロット順にアイコンを
+ * 並べ、ポケモンのレベルが解放レベルに届いていないスロットは薄く
+ * 表示する（title に「Lv○○で解放」と出す）。レシピの必要食材など、
+ * ポケモンの解放状態と無関係な表示には使わないこと。
+ */
+export const IngredientSlotsView = React.memo(function IngredientSlotsView({
+	names,
+	level,
+	size,
+}: {
+	names: IngredientName[];
+	level: number;
+	size: number;
+}): React.JSX.Element {
+	return (
+		<Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}>
+			{names.map((name, slotIndex) => {
+				const unlockLevel =
+					INGREDIENT_SLOT_UNLOCK_LEVELS[slotIndex] ?? 1;
+				const locked = level < unlockLevel;
+				const label = ingredientLabel(name);
+				return (
+					<IngredientIconView
+						key={`${name}:${slotIndex}`}
+						name={name}
+						size={size}
+						label={label}
+						dimmed={locked}
+						title={
+							locked
+								? `${label}（Lv${unlockLevel}で解放）`
+								: undefined
+						}
+					/>
+				);
+			})}
 		</Box>
 	);
 });

@@ -151,6 +151,7 @@ import { eventLabel, ingredientLabel, pokemonLabel } from "../data/names";
 import {
 	DishImage,
 	IngredientIconView,
+	IngredientSlotsView,
 	PokemonIconView,
 	SubSkillBadge,
 } from "./icons";
@@ -481,24 +482,11 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 													{pokemonLabel(item.iv.pokemonName)}{" "}
 													Lv{item.iv.level}
 												</Typography>
-												<Box
-													sx={{
-														display: "flex",
-														alignItems: "center",
-														gap: 0.25,
-													}}
-												>
-													{getIngredientSlotNames(item.iv).map(
-														(name, index) => (
-															<IngredientIconView
-																key={index}
-																name={name}
-																size={18}
-																label={ingredientLabel(name)}
-															/>
-														),
-													)}
-												</Box>
+												<IngredientSlotsView
+													names={getIngredientSlotNames(item.iv)}
+													level={item.iv.level}
+													size={18}
+												/>
 												<Typography variant="body2">
 													（
 													{recipeSupplyPerDay(item, row.recipe).toFixed(1)}
@@ -1397,22 +1385,11 @@ const RecipeDetail = React.memo(function RecipeDetail({
 								<Typography variant="body2">
 									{member.name} Lv{member.level}
 								</Typography>
-								<Box
-									sx={{
-										display: "flex",
-										alignItems: "center",
-										gap: 0.25,
-									}}
-								>
-									{member.ingredientNames.map((name, index) => (
-										<IngredientIconView
-											key={index}
-											name={name}
-											size={18}
-											label={ingredientLabel(name)}
-										/>
-									))}
-								</Box>
+								<IngredientSlotsView
+									names={member.ingredientNames}
+									level={member.level}
+									size={18}
+								/>
 								<Typography variant="body2">
 									{member.hours <= 0 ? (
 										"編成不要"
