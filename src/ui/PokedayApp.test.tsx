@@ -265,6 +265,9 @@ describe("PokedayApp", () => {
 		expect(summaryBlock.textContent).toContain(
 			"本隊が集め切れないため、合計日数・総合効率は出せません",
 		);
+		// 集めた食材の内訳（ポケモンごと＋全員分）も出る。
+		expect(summaryBlock.textContent).toContain("集めた食材");
+		expect(summaryBlock.textContent).toContain("全員分");
 	});
 
 	test("料理チャンス要員と本隊の鍋拡張クレジットが表示される", async () => {
@@ -407,6 +410,63 @@ describe("PokedayApp", () => {
 		expect(summaryBlock.textContent).toContain("チャンス");
 	});
 
+	test("鍋隊のマジカルフレイムがチャンス枠に反映され、チャンス枠の保存分は対象外表示になる", async () => {
+		const make = (pokemonName: string, skillLevel = 1) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel,
+					ingredient: "AAA",
+				}),
+			);
+		const boxItems = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(name) => make(name),
+		);
+		const mismagius = make("Mismagius", 7);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(
+				[...boxItems, mismagius].map((item) => ({ item, enabled: true })),
+			),
+		);
+		// 鍋隊にムウマージ（マジカルフレイム）を置く。
+		globalThis.localStorage.setItem(
+			POKEDAY_POT_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [mismagius.serialize(), null],
+			}),
+		);
+		// チャンス隊の枠にもムウマージが保存されている（旧仕様の
+		// 保存データ）。計算からは除外され、ピッカーでは対象外と
+		// 明示される。
+		globalThis.localStorage.setItem(
+			"PokedayChanceTeams",
+			JSON.stringify({
+				みつあつめチョコワッフル: {
+					slots: [mismagius.serialize(), null],
+					targetActivations: 3,
+				},
+			}),
+		);
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const block = await screen.findByTestId(
+			"chance-crew-みつあつめチョコワッフル",
+		);
+		// 鍋隊分の積み上げが本隊分と同じ形で出る。
+		expect(block.textContent).toContain("鍋隊のチャンス");
+		expect(block.textContent).toContain("ムウマージ");
+		expect(block.textContent).toContain("（鍋隊）");
+		expect(block.textContent).toContain("+5%/回");
+		// チャンス要員としては計算されない（目標到達の行は出ない）。
+		expect(block.textContent).not.toContain("目標3回まで約");
+		// ピッカーでは保存済みのムウマージが対象外として表示される。
+		expect(block.textContent).toContain(
+			"マジカルフレイムは鍋隊でのみ選択可・対象外",
+		);
+	});
+
 	test("元気維持ブロックに3シナリオの日数と下限ごとの回復要員が出る", async () => {
 		const make = (pokemonName: string, skillLevel = 1) =>
 			new PokemonBoxItem(
@@ -478,6 +538,8 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toContain("61維持：必要回復量 176（本隊の回復 −0）");
 		// 本隊の回復出力の合計も独立した行で明示する（この編成では0）。
 		expect(block.textContent).toContain("本隊の回復出力：合計 0ポイント/日");
+		// げんきチャージS持ちがいない編成では、自己回復の行は出ない。
+		expect(block.textContent).not.toContain("げんきチャージSの自己回復");
 		// 回復要員（ニックネーム「まもり」）Lv6：全体回復 18 × 本隊
 		// 4匹 = 72/回。表示名はニックネーム優先になる。
 		// 61維持は約14.3時間で到達できるが、95維持は24時間でも
@@ -558,6 +620,52 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toMatch(/本隊の回復出力：合計 [1-9]/);
 		expect(block.textContent).toContain("サーナイト");
 		expect(block.textContent).toMatch(/回復[\d.]+\/日/);
+		// サーナイトに自己回復はないので、自己回復の行は出ない。
+		expect(block.textContent).not.toContain("げんきチャージSの自己回復");
+	});
+
+	test("本隊にげんきチャージS持ちがいると自己回復の合計と内訳が出る", async () => {
+		// カイリューはげんきチャージS持ち。回復出力（他人を回復
+		// する分）は0で、自分の発動ぶんは本人の必要回復量から
+		// 自己相殺される。その相殺量を表示でも出す。
+		const dragonite = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Dragonite",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries([{ item: dragonite, enabled: true }]),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					dragonite.serialize(),
+					null,
+					null,
+					null,
+					null,
+				],
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const block = await screen.findByTestId(
+			"vigor-maintenance-みつあつめチョコワッフル",
+		);
+		// 自己回復の合計行（相殺である旨のラベルつき）と、内訳
+		// チップ（メンバー名・1日あたりの自己回復量）が出る。
+		expect(block.textContent).toMatch(/げんきチャージSの自己回復：合計 [1-9]/);
+		expect(block.textContent).toContain("本人の必要回復量から相殺");
+		expect(block.textContent).toContain("カイリュー");
+		expect(block.textContent).toMatch(/自己回復[\d.]+\/日/);
+		// 回復出力のほうは0のまま（自己回復はプールに入らない）。
+		expect(block.textContent).toContain("本隊の回復出力：合計 0ポイント/日");
 	});
 
 	test("余り枠を設定すると余り枠ブロックとサマリーの行が出る", async () => {
