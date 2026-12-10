@@ -1116,6 +1116,50 @@ export function getMemberAwakeSkillCount(
 }
 
 /**
+ * 起きている時間帯ぶんの計算一式：供給量マップ・スキル発動回数・
+ * エナジー内訳（きのみ／スキル）を、1回の上流計算からまとめて
+ * 返す。{@link getDailyIngredientAwakeDetailMap}・
+ * {@link getMemberAwakeSkillCount}・{@link getMemberAwakeEnergySplit}
+ * と同じ period の仕組みで、それぞれの値と一致する。
+ * おてつだいボーナスの「在籍時間の重なり」モデル（box.ts）が
+ * 人数ごとのデータを何度も必要とするため、計算をまとめてある。
+ */
+export type PokedayMemberAwakeData = {
+    detailMap: Partial<Record<IngredientName, PokedayIngredientDailyDetail>>;
+    /** 起きている時間帯ぶんのスキル発動回数（期待値）。 */
+    skillCount: number;
+    /** 起きている時間帯ぶんのエナジー内訳（参考エナジー用に調整済み）。 */
+    energySplit: { berry: number; skill: number };
+};
+
+export function getMemberAwakeData(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): PokedayMemberAwakeData {
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const { awakeHours } = getAwakeAsleepWindow(parameter);
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: awakeHours,
+        helpBonusCount: helpBonus,
+    });
+    const result = strength.calculate();
+    return {
+        detailMap: buildIngredientDetailMap(boxItem, result),
+        skillCount: result.skillCount,
+        energySplit: {
+            berry: result.berryTotalStrength,
+            skill: referenceSkillEnergy(
+                resolveStrengthSkillName(boxItem),
+                result.skillStrength,
+                result.skillStrength2,
+            ),
+        },
+    };
+}
+
+/**
  * いつのまに育成状態のメンバー1匹が、稼働 hours 時間で得る
  * エナジー（余り枠専用のモデル）。
  *
@@ -1143,21 +1187,23 @@ export function getMemberAwakeSkillCount(
  *   数える分（{@link referenceSkillEnergy}。きのみバースト系
  *   など）を、起きている／寝ている時間帯ごとに稼働時間で
  *   按分して上乗せする。食材換算系スキルは従来どおり 0。
- * - おてつだいボーナス人数は 0（他の要員枠と同じ独立した
- *   参考枠組み）。
+ * - おてつだいボーナス人数は、呼び出し側（余り枠）が隊内の
+ *   所持者数を数えて渡す（省略時は 0）。
  */
 export function getSneakySnackingEnergy(
     boxItem: PokemonBoxItem,
     parameter: StrengthParameter,
     hours: number,
+    helpBonusCount: number = 0,
 ): { berryEnergy: number; skillEnergy: number } {
     if (hours <= 0) {
         return { berryEnergy: 0, skillEnergy: 0 };
     }
+    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
     const fullParameter: StrengthParameter = {
         ...parameter,
         isEnergyAlwaysFull: true,
-        helpBonusCount: 0,
+        helpBonusCount: helpBonus,
     };
     const { awakeHours, asleepHours } = getAwakeAsleepWindow(fullParameter);
     const dayHours = awakeHours + asleepHours;

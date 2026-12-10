@@ -48,6 +48,7 @@ import {
 	clampChanceTargetActivations,
 	countTeamHelpingBonus,
 	createBoxEntry,
+	getChanceCrewAmount,
 	getIngredientSlotNames,
 	getPotExpansionAmount,
 	getTastyChanceAmount,
@@ -504,12 +505,142 @@ describe("calculateBoxRecipeResult", () => {
 		const hoursSum = (r: typeof result) =>
 			r.hoursByPokemon.reduce((sum, hours) => sum + hours, 0);
 		// ボーナスなしでは4食材とも不足する（合計 約33.3個）が、
-		// おてボ2匹分で不足はオイルだけ（約7.3個）まで減る。
+		// おてボ2匹分で不足はハチミツとオイルまで減る。
+		// 従来方式（2人分が全時間効く前提）ではオイル約7.27個だけ
+		// だったが、キテルグマが約20.5時間で抜けるため、それ以降の
+		// 時間帯はボーナスが1人分に減り、不足は少し増える
+		// （在籍時間の重なりモデル）。
 		expect(shortfallSum(plain)).toBeCloseTo(33.27957450919883, 6);
-		expect(result.shortfall.map((entry) => entry.name)).toEqual(["oil"]);
-		expect(result.shortfall[0]?.count).toBeCloseTo(7.266748900416118, 6);
+		expect(result.shortfall.map((entry) => entry.name)).toEqual([
+			"honey",
+			"oil",
+		]);
+		expect(result.shortfall[0]?.count).toBeCloseTo(0.6907999686542325, 6);
+		expect(result.shortfall[1]?.count).toBeCloseTo(7.864097262005416, 6);
 		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
 		expect(hoursSum(result)).toBeLessThan(hoursSum(plain));
+	});
+});
+
+describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間の重なり）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+	const withBonus = (pokemonName: string) =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+		);
+	const shortfallSum = (r: ReturnType<typeof calculateBoxRecipeResult>) =>
+		r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
+
+	test("所持者が最後まで働く編成では従来方式（全時間フル人数）と一致する", () => {
+		// 所持者のフシギバナが24時間働き続けるため、他のメンバーが
+		// 途中で抜けてもボーナス人数は全区間で1のままになり、
+		// 重なりモデルの数字は従来方式と一致する。
+		const team = [
+			withBonus("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team,
+		});
+		expect(result.helpBonusCount).toBe(1);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(24, 6);
+		expect(result.hoursByPokemon[2]).toBeCloseTo(24, 6);
+		expect(shortfallSum(result)).toBeCloseTo(79.73759036872198, 6);
+		expect(result.totalEnergy).toBeCloseTo(24254.96490108814, 6);
+	});
+
+	test("0時間しか働かない所持者のボーナスは消える", () => {
+		// ゲンガー（所持者）は担当が割り当たらず0時間しか働かない。
+		// 従来方式では0時間の所持者でも全員にボーナスが効いたが、
+		// 重なりモデルでは在籍時間が無いためボーナスは出ず、
+		// 結果はボーナスなしの同じ顔ぶれと一致する。
+		const team = [
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+			makeItem("Absol"),
+			withBonus("Gengar"),
+		];
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team,
+		});
+		expect(result.helpBonusCount).toBe(1);
+		expect(result.hoursByPokemon[4]).toBe(0);
+		const plainTeam = [
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+			makeItem("Absol"),
+			makeItem("Gengar"),
+		];
+		const plain = calculateBoxRecipeResult({
+			items: plainTeam,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			team: plainTeam,
+		});
+		expect(result.hoursByPokemon).toEqual(plain.hoursByPokemon);
+		expect(shortfallSum(result)).toBeCloseTo(shortfallSum(plain), 6);
+		expect(result.totalEnergy).toBeCloseTo(plain.totalEnergy ?? 0, 6);
+		// 参考：従来方式では不足合計が約23.1個まで減っていた。
+		expect(shortfallSum(result)).toBeGreaterThan(23.2);
+	});
+
+	test("同じ入力では決定的に同じ結果になる", () => {
+		const items = [
+			withBonus("Venusaur"),
+			withBonus("Bewear"),
+			makeItem("Toxicroak"),
+			makeItem("Absol"),
+		];
+		const first = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		const second = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+		});
+		expect(second).toEqual(first);
 	});
 });
 
@@ -2510,6 +2641,90 @@ describe("性格無効化ミント", () => {
 	});
 });
 
+describe("selectRecipeTeam のおてつだいボーナス考慮", () => {
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+	const speedAbsol = () =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Absol",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv25: new SubSkill("Helping Speed S"),
+				}),
+			}),
+		);
+	const bonusAbsol = () =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Absol",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+		);
+	// カカオ担当が競合する顔ぶれ：おてスピSのアブソル（素の供給は
+	// わずかに上）とおてぼ持ちアブソル。素の供給だけでは後者は
+	// 選ばれないが、チーム全員への割り増しを織り込むと逆転する。
+	const fixture = () => [
+		makeItem("Venusaur"),
+		makeItem("Bewear"),
+		makeItem("Toxicroak"),
+		speedAbsol(),
+		bonusAbsol(),
+		makeItem("Venusaur"),
+		makeItem("Lucario"),
+	];
+	const detailMapsOf = (items: PokemonBoxItem[]) =>
+		new Map(
+			items.map((item) => [
+				item.id,
+				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+			]),
+		);
+
+	test("入れ替え評価でおてぼ持ちが選ばれる（LP評価）", () => {
+		const items = fixture();
+		const team = selectRecipeTeam(items, recipe, detailMapsOf(items));
+		expect(team).toContain(items[4]);
+	});
+
+	test("入れ替え評価でおてぼ持ちが選ばれる（時間モデル評価）", () => {
+		const items = fixture();
+		const awakeDetailMaps = new Map(
+			items.map((item) => [
+				item.id,
+				getDailyIngredientAwakeDetailMap(item, helpParameter, 0),
+			]),
+		);
+		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+		const team = selectRecipeTeam(items, recipe, detailMapsOf(items), {
+			awakeDetailMaps,
+			mealCount: 3,
+			awakeHours,
+			asleepHours,
+		});
+		expect(team).toContain(items[4]);
+		expect(team).not.toContain(items[3]);
+	});
+
+	test("おてぼ持ちがいないボックスでは従来どおりの選択になる", () => {
+		const items = fixture().filter((_, index) => index !== 4);
+		const team = selectRecipeTeam(items, recipe, detailMapsOf(items));
+		expect(team).toHaveLength(5);
+		expect(team).toContain(items[3]);
+		expect(team.filter((item) => item.iv.pokemonName === "Venusaur")).toHaveLength(2);
+	});
+});
+
 describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 	const parameter = createStrengthParameter({
 		recipeLevel: 30,
@@ -4104,6 +4319,186 @@ describe("calculateChanceCrewResult（料理チャンス要員）", () => {
 	});
 });
 
+describe("マジカルフレイムの扱い（鍋隊のみ・チャンスは鍋隊から反映）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const waffle = recipeByName("みつあつめチョコワッフル");
+	const finalEnergy = getRecipeFinalEnergy(waffle, parameter);
+	const mismagius7 = () =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Mismagius",
+				level: 60,
+				skillLevel: 7,
+				ingredient: "AAA",
+			}),
+		);
+	const dedenne6 = () =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Dedenne",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+	/** 鍋隊にムウマージを置いた結果（ワッフル×1・鍋81で T が立つ）。 */
+	const potWithMismagius = () =>
+		calculatePotCrewResult({
+			recipe: waffle,
+			mealCount: 1,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [mismagius7()],
+			helpParameter,
+		});
+
+	test("チャンス要員としては選べない（候補・量ともに落ちる）が、チャンス量自体は残る", () => {
+		const mismagius = mismagius7();
+		expect(getTastyChanceAmount(mismagius)).toBe(5);
+		expect(getChanceCrewAmount(mismagius)).toBeNull();
+		expect(isChanceCrewCandidate(mismagius)).toBe(false);
+		expect(isChanceCrewCandidate(dedenne6())).toBe(true);
+	});
+
+	test("保存済みのマジカルフレイムはチャンス要員の計算から除外される", () => {
+		const result = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [mismagius7()],
+			targetActivations: 3,
+			helpParameter,
+		});
+		expect(result.members).toEqual([]);
+		expect(result.totalActivations).toBe(0);
+		expect(result.incrementalGain).toBe(0);
+	});
+
+	test("鍋隊のマジカルフレイムがチャンス枠の確率を積み上げる", () => {
+		const pot = potWithMismagius();
+		expect(pot.hours).not.toBeNull();
+		expect(pot.hours ?? 0).toBeGreaterThan(0);
+		expect(pot.mysticalFireChanceSources).toHaveLength(1);
+		expect(pot.mysticalFireChanceSources[0]?.hours).toBe(pot.hours);
+		expect(pot.mysticalFireChanceSources[0]?.amount).toBe(5);
+		const result = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [],
+			targetActivations: 3,
+			helpParameter,
+			potTeamChance: pot.mysticalFireChanceSources,
+		});
+		expect(result.potTeamMembers).toHaveLength(1);
+		expect(result.potTeamActivations).toBeGreaterThan(0);
+		expect(result.potTeamAccrual).toBeGreaterThan(0);
+		expect(result.potTeamAccrualAtMeals[2]).toBeGreaterThanOrEqual(
+			result.potTeamAccrualAtMeals[0] ?? 0,
+		);
+		expect(result.potChanceGain).toBeGreaterThan(0);
+		expect(result.expectedGainWithMainAndPot).toBeGreaterThan(
+			result.expectedGainWithout,
+		);
+		// 要員はいないので限界貢献は0、全体 = 本隊＋鍋隊の状態。
+		expect(result.incrementalGain).toBe(0);
+		expect(result.expectedGainWithCrew).toBe(
+			result.expectedGainWithMainAndPot,
+		);
+	});
+
+	test("チャンス要員の効率に鍋隊分が混ざらない", () => {
+		const pot = potWithMismagius();
+		const withPot = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [dedenne6()],
+			targetActivations: 3,
+			helpParameter,
+			potTeamChance: pot.mysticalFireChanceSources,
+		});
+		const withoutPot = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [dedenne6()],
+			targetActivations: 3,
+			helpParameter,
+		});
+		// 要員の到達時間は鍋隊分に影響されない。
+		expect(withPot.hours).toBe(withoutPot.hours);
+		// 限界貢献は「本隊＋鍋隊＋要員 − 本隊＋鍋隊」で、鍋隊の
+		// 増加分（potChanceGain）は分子に入っていない。
+		expect(withPot.potChanceGain).toBeGreaterThan(0);
+		expect(withPot.incrementalGain).toBeCloseTo(
+			withPot.expectedGainWithCrew - withPot.expectedGainWithMainAndPot,
+			9,
+		);
+		expect(withPot.incrementalGain).toBeLessThan(
+			withPot.expectedGainWithCrew - withPot.expectedGainWithout,
+		);
+		expect(withPot.gainPerWorkDay).toBeCloseTo(
+			withPot.incrementalGain / (withPot.totalCrewHours / 24),
+			9,
+		);
+	});
+
+	test("合計表では鍋隊分が鍋隊のマジカルフレイム持ちに帰属する", () => {
+		const pot = potWithMismagius();
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [dedenne6()],
+			targetActivations: 3,
+			helpParameter,
+			potTeamChance: pot.mysticalFireChanceSources,
+		});
+		expect(chance.potChanceGain).toBeGreaterThan(0);
+		const vigor = calculateVigorMaintenanceResult({
+			team: makeBox(),
+			recipe: waffle,
+			mealCount: 3,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		const filler = calculateFillerCrewResult({
+			remainingDays: 0,
+			crew: [],
+			helpParameter,
+		});
+		const tables = calculateCombinedTables({
+			team: makeBox(),
+			finalEnergy,
+			mealCount: 3,
+			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
+			vigor,
+			pot,
+			chance,
+			fillers: {
+				maintain95: filler,
+				maintain61: filler,
+				noRecovery: filler,
+			},
+		});
+		const table = tables[0]!;
+		const potRows = table.rows.filter((row) => row.role === "pot");
+		expect(potRows).toHaveLength(1);
+		// 鍋隊の行のチャンス増加 = potChanceGain の全量（持ち主は1匹）。
+		expect(potRows[0]?.chanceGain).toBeCloseTo(chance.potChanceGain, 6);
+		// チャンス要員の行には鍋隊分が混ざらない（限界貢献の範囲）。
+		const chanceRows = table.rows.filter((row) => row.role === "chance");
+		const chanceSum = chanceRows.reduce(
+			(sum, row) => sum + row.chanceGain,
+			0,
+		);
+		expect(chanceSum).toBeCloseTo(chance.incrementalGain, 6);
+	});
+});
+
 describe("料理チャンス要員の保存（PokedayChanceTeams）", () => {
 	beforeEach(() => {
 		globalThis.localStorage.clear();
@@ -5263,6 +5658,171 @@ describe("余り枠（calculateFillerCrewResult）", () => {
 	});
 });
 
+describe("要員枠のおてつだいボーナス（隊内の人数で適用）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const withBonus = (pokemonName: string, skillLevel = 1) =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level: 60,
+				skillLevel,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+		);
+	const makeSkillItem = (pokemonName: string, skillLevel: number) =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level: 60,
+				skillLevel,
+				ingredient: "AAA",
+			}),
+		);
+
+	test("鍋隊：隊内の所持者数が全員の発動レートに効く（閉形式と一致）", () => {
+		// ジバコイル2匹（1匹がおてボ持ち）→ 隊内の人数は1。
+		// 必要発動回数3回に届く T は、人数1で計算した2匹分の
+		// レート（起きている時間帯／寝ている時間帯）の合計から
+		// 閉形式で求まる。
+		const recipe = recipeByName("いあいぎりすき焼きカレー");
+		const crew = [withBonus("Magnezone"), makeItem("Magnezone")];
+		const result = calculatePotCrewResult({
+			recipe,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			helpParameter,
+			mealCount: 1,
+			crew,
+		});
+		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+		let awakeRate = 0;
+		let asleepRate = 0;
+		for (const item of crew) {
+			const stats = getMemberSkillStats(item, helpParameter, 1);
+			const awakeCount = getMemberAwakeSkillCount(item, helpParameter, 1);
+			awakeRate += awakeCount / awakeHours;
+			asleepRate += (stats.skillCount - awakeCount) / asleepHours;
+		}
+		const atAwakeEnd = awakeRate * awakeHours;
+		const exact =
+			3 <= atAwakeEnd
+				? 3 / awakeRate
+				: awakeHours + (3 - atAwakeEnd) / asleepRate;
+		const expectedHours = Math.ceil((exact - 1e-9) * 100) / 100;
+		expect(result.requiredActivations).toBe(3);
+		expect(result.hours).toBe(expectedHours);
+		// 所持者がいない同じ顔ぶれより短い時間で届く。
+		const without = calculatePotCrewResult({
+			recipe,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			helpParameter,
+			mealCount: 1,
+			crew: [makeItem("Magnezone"), makeItem("Magnezone")],
+		});
+		expect(result.hours ?? 0).toBeLessThan(without.hours ?? 0);
+	});
+
+	test("チャンス隊：隊内の所持者数で目標発動までの時間が縮む", () => {
+		const waffle = recipeByName("みつあつめチョコワッフル");
+		const withCrew = calculateChanceCrewResult({
+			finalEnergy: waffle.baseEnergy,
+			crew: [withBonus("Dedenne", 6), makeSkillItem("Dedenne", 6)],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const withoutCrew = calculateChanceCrewResult({
+			finalEnergy: waffle.baseEnergy,
+			crew: [makeSkillItem("Dedenne", 6), makeSkillItem("Dedenne", 6)],
+			targetActivations: 3,
+			helpParameter,
+		});
+		expect(withCrew.targetReached).toBe(true);
+		expect(withoutCrew.targetReached).toBe(true);
+		expect(withCrew.hours).toBeLessThan(withoutCrew.hours);
+		expect(withCrew.totalActivations).toBeCloseTo(3, 0);
+	});
+
+	test("回復隊：隊内の所持者数で回復隊の時間が縮む", () => {
+		const waffle = recipeByName("みつあつめチョコワッフル");
+		const args = {
+			team: makeBox(),
+			recipe: waffle,
+			mealCount: 3 as const,
+			finalEnergy: getRecipeFinalEnergy(waffle, parameter),
+			helpParameter,
+		};
+		const withCrew = calculateVigorMaintenanceResult({
+			...args,
+			crew: [withBonus("Gardevoir", 6), makeSkillItem("Gardevoir", 6)],
+		});
+		const withoutCrew = calculateVigorMaintenanceResult({
+			...args,
+			crew: [makeSkillItem("Gardevoir", 6), makeSkillItem("Gardevoir", 6)],
+		});
+		expect(withCrew.maintain95.crewFeasible).toBe(true);
+		expect(withoutCrew.maintain95.crewFeasible).toBe(true);
+		expect(withCrew.maintain95.crewHours ?? 0).toBeLessThan(
+			withoutCrew.maintain95.crewHours ?? 0,
+		);
+	});
+
+	test("余り枠：隊内の所持者数が全員のエナジーに効く（両モード）", () => {
+		// いつのまに育成：所持者本人だけでなく、もう1匹の
+		// エナジーも人数1の計算と一致する（隊全員に効く）。
+		const sneaky = calculateFillerCrewResult({
+			remainingDays: 1.5,
+			crew: [withBonus("Venusaur"), makeItem("Pikachu")],
+			helpParameter,
+			mode: "sneaky",
+		});
+		const pikachu = makeItem("Pikachu");
+		expect(sneaky.members[1]?.referenceEnergy).toBeCloseTo(
+			getSneakySnackingEnergy(pikachu, helpParameter, 12, 1).berryEnergy,
+			6,
+		);
+		const sneakyWithout = calculateFillerCrewResult({
+			remainingDays: 1.5,
+			crew: [makeItem("Venusaur"), makeItem("Pikachu")],
+			helpParameter,
+			mode: "sneaky",
+		});
+		expect(sneaky.totalReferenceEnergy).toBeGreaterThan(
+			sneakyWithout.totalReferenceEnergy,
+		);
+		// 抽選する：合計エナジーが増える。
+		const draw = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [withBonus("Venusaur"), makeItem("Venusaur")],
+			helpParameter,
+			mode: "draw",
+		});
+		const drawWithout = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [makeItem("Venusaur"), makeItem("Venusaur")],
+			helpParameter,
+			mode: "draw",
+		});
+		expect(draw.totalReferenceEnergy).toBeGreaterThan(
+			drawWithout.totalReferenceEnergy,
+		);
+	});
+});
+
 describe("合計表（calculateCombinedTables）", () => {
 	const parameter = createStrengthParameter({
 		recipeLevel: 30,
@@ -5666,5 +6226,183 @@ describe("合計表（calculateCombinedTables）", () => {
 			tables[0]?.rows.every((row) => row.cookingEnergy === 0),
 		).toBe(true);
 		expect(tables[0]?.totalEnergy).toBe(0);
+	});
+});
+
+describe("合計表の集めた食材（表示専用）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const waffle = recipeByName("みつあつめチョコワッフル");
+	const finalEnergy = getRecipeFinalEnergy(waffle, parameter);
+	const gardevoir6 = () =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+	const dedenne6 = () =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Dedenne",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+	const noFiller = () =>
+		calculateFillerCrewResult({
+			remainingDays: 0,
+			crew: [],
+			helpParameter,
+		});
+
+	test("各行に稼働時間ぶんの食材が付き、合計は行の合算と一致する", () => {
+		const items = makeBox();
+		const pot = calculatePotCrewResult({
+			recipe: recipeByName("いあいぎりすき焼きカレー"),
+			mealCount: 1,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [makeItem("Magnezone")],
+			helpParameter,
+		});
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [dedenne6()],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const vigor = calculateVigorMaintenanceResult({
+			team: items,
+			recipe: waffle,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [gardevoir6()],
+		});
+		const filler = noFiller();
+		const tables = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount: 1,
+			greatSuccessExpectedEnergy: finalEnergy * 1.1,
+			vigor,
+			pot,
+			chance,
+			fillers: {
+				maintain95: filler,
+				maintain61: filler,
+				noRecovery: filler,
+			},
+		});
+		const table = tables[0]!;
+		// 働いている行には食材が付く。
+		for (const role of ["main", "pot", "chance", "vigor"] as const) {
+			const rows = table.rows.filter((row) => row.role === role);
+			expect(rows.length).toBeGreaterThan(0);
+			for (const row of rows) {
+				expect(row.ingredients.length).toBeGreaterThan(0);
+			}
+		}
+		// 合計（全員分）は行の合算と一致する。
+		for (const entry of table.ingredientTotals) {
+			const sum = table.rows.reduce(
+				(total, row) =>
+					total +
+					(row.ingredients.find((e) => e.name === entry.name)
+						?.count ?? 0),
+				0,
+			);
+			expect(entry.count).toBeCloseTo(sum, 9);
+		}
+		// 多い順に並んでいる。
+		const counts = table.ingredientTotals.map((entry) => entry.count);
+		expect(counts).toEqual([...counts].sort((a, b) => b - a));
+	});
+
+	test("鍋隊は稼働時間 T に比例して増える（食数が増えると T も増える）", () => {
+		const recipe = recipeByName("いあいぎりすき焼きカレー");
+		const magnezone7 = () =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName: "Magnezone",
+					level: 60,
+					skillLevel: 7,
+					ingredient: "AAA",
+				}),
+			);
+		const one = calculatePotCrewResult({
+			recipe,
+			mealCount: 1,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [magnezone7()],
+			helpParameter,
+		});
+		const three = calculatePotCrewResult({
+			recipe,
+			mealCount: 3,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [magnezone7()],
+			helpParameter,
+		});
+		expect(one.hours ?? 0).toBeGreaterThan(0);
+		expect(three.hours ?? 0).toBeGreaterThan(one.hours ?? 0);
+		const oneTop = one.members[0]?.ingredients[0];
+		const threeTop = three.members[0]?.ingredients.find(
+			(entry) => entry.name === oneTop?.name,
+		);
+		expect(oneTop).toBeDefined();
+		expect(threeTop?.count ?? 0).toBeGreaterThan(oneTop?.count ?? 0);
+	});
+
+	test("余り枠はモードで切り替わる（sneaky は0、draw は実数）＋時間に比例する", () => {
+		const venusaur = makeItem("Venusaur");
+		const sneaky = calculateFillerCrewResult({
+			remainingDays: 0.5,
+			crew: [venusaur],
+			helpParameter,
+			mode: "sneaky",
+		});
+		expect(sneaky.members[0]?.hours).toBe(12);
+		expect(sneaky.members[0]?.ingredients).toEqual([]);
+		const drawHalf = calculateFillerCrewResult({
+			remainingDays: 0.5,
+			crew: [venusaur],
+			helpParameter,
+			mode: "draw",
+		});
+		const drawQuarter = calculateFillerCrewResult({
+			remainingDays: 0.25,
+			crew: [venusaur],
+			helpParameter,
+			mode: "draw",
+		});
+		const halfTop = drawHalf.members[0]?.ingredients[0];
+		expect(halfTop).toBeDefined();
+		expect(drawHalf.members[0]?.ingredientEnergy ?? 0).toBeGreaterThan(0);
+		// 6時間と12時間はどちらも起きている時間帯（15.5時間）の
+		// 内側なので、獲得数はちょうど半分になる。
+		const quarterTop = drawQuarter.members[0]?.ingredients.find(
+			(entry) => entry.name === halfTop?.name,
+		);
+		expect(quarterTop?.count ?? 0).toBeCloseTo(
+			(halfTop?.count ?? 0) / 2,
+			6,
+		);
 	});
 });
