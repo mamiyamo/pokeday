@@ -35,7 +35,7 @@ import {
  * キャンチケ・元気・睡眠スコア）はここを通して helpParameter に流れる。
  */
 export type PokedayHelpParameterOverrides = Pick<StrengthParameter,
-    'event'|'fieldIndex'|'expertEffect'|'isGoodCampTicketSet'|
+    'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'isGoodCampTicketSet'|
     'isEnergyAlwaysFull'|'sleepScore'|'tapFrequencyAwake'|'tapFrequencyAsleep'>;
 
 export type PokedayIngredientDailyDetail = {
@@ -649,7 +649,7 @@ export function createPokedayHelpParameterWith({
 }: {
     helpBonusCount: number;
     baseParameter?: Partial<Pick<StrengthParameter,
-        'event'|'fieldIndex'|'expertEffect'|'isGoodCampTicketSet'|
+        'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'isGoodCampTicketSet'|
         'isEnergyAlwaysFull'|'sleepScore'|'tapFrequencyAwake'|'tapFrequencyAsleep'>>;
 }): StrengthParameter {
     const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
@@ -661,6 +661,7 @@ export function createPokedayHelpParameterWith({
         sleepScore: baseParameter?.sleepScore ?? 100,
         event: baseParameter?.event ?? 'none',
         fieldIndex: baseParameter?.fieldIndex ?? noFavoriteFieldIndex,
+        favoriteType: baseParameter?.favoriteType ?? ['normal', 'fire', 'water'],
         expertEffect: baseParameter?.expertEffect ?? 'berry',
         isGoodCampTicketSet: baseParameter?.isGoodCampTicketSet ?? false,
         helpBonusCount: helpBonus,

@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 // 最小UIのスモークテスト：計算が走り、レシピ一覧が表示されること。
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import PokedayApp from "./PokedayApp";
 import { PokemonBoxItem, PokemonIv, createStrengthParameter } from "../calc/upstream";
 import {
+	BOX_SORT_STORAGE_KEY,
 	POKEDAY_AUTO_TEAMS_STORAGE_KEY,
 	POKEDAY_BOX_STORAGE_KEY,
 	POKEDAY_FILLER_TEAMS_STORAGE_KEY,
@@ -21,6 +28,7 @@ import {
 } from "../calc/box";
 import { createPokedayHelpParameterWith } from "../calc/Pokeday";
 import { loadCheckedRecipes, saveCheckedRecipes } from "../calc/recipeChecks";
+import { FIELD_SETTINGS_STORAGE_KEY } from "../calc/settings";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 
 /** useMediaQuery 用に window.matchMedia を差し替える。 */
@@ -317,6 +325,8 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toContain("デデンネ");
 		expect(block.textContent).toContain("+10%/回");
 		expect(block.textContent).toContain("大成功の増加期待値");
+		// 稼働時間はのべ人日・合計時間でも出す。
+		expect(block.textContent).toMatch(/のべ\d+\.\d+人日・合計\d+\.\d+時間/);
 		// 鍋要員ブロックの見出し行に本隊分クレジットが出る。
 		const potBlock = await screen.findByTestId(
 			"pot-crew-みつあつめチョコワッフル",
@@ -410,7 +420,16 @@ describe("PokedayApp", () => {
 		const boxItems = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
 			(name) => make(name),
 		);
-		const gardevoir = make("Gardevoir", 6);
+		// ニックネーム付きの要員：表示は種族名でなくニックネーム優先。
+		const gardevoir = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+			"まもり",
+		);
 		globalThis.localStorage.setItem(
 			POKEDAY_BOX_STORAGE_KEY,
 			serializeBoxEntries(
@@ -457,12 +476,18 @@ describe("PokedayApp", () => {
 		// 44 × 4匹 = 176。本隊の回復は 0。
 		expect(block.textContent).toContain("95維持：必要回復量 312（本隊の回復 −0）");
 		expect(block.textContent).toContain("61維持：必要回復量 176（本隊の回復 −0）");
-		// 回復要員サーナイトLv6：全体回復 18 × 本隊4匹 = 72/回。
+		// 本隊の回復出力の合計も独立した行で明示する（この編成では0）。
+		expect(block.textContent).toContain("本隊の回復出力：合計 0ポイント/日");
+		// 回復要員（ニックネーム「まもり」）Lv6：全体回復 18 × 本隊
+		// 4匹 = 72/回。表示名はニックネーム優先になる。
 		// 61維持は約14.3時間で到達できるが、95維持は24時間でも
 		// 足りない（正直に不足が出る）。
-		expect(block.textContent).toContain("サーナイト");
+		expect(block.textContent).toContain("まもり");
+		expect(block.textContent).not.toContain("サーナイト");
 		expect(block.textContent).toContain("回復72/回");
 		expect(block.textContent).toMatch(/回復要員：約14\.3時間/);
+		// 稼働時間はのべ人日・合計時間でも出す（1匹×14.3時間）。
+		expect(block.textContent).toMatch(/のべ0\.59人日・合計14\.3時間/);
 		expect(block.textContent).toMatch(/24時間でも[\d.]+ポイント足りません/);
 		// 差し引き・貢献の表示は廃止（回復の差額は合計に加算しない）。
 		expect(block.textContent).not.toContain("差し引き");
@@ -485,14 +510,54 @@ describe("PokedayApp", () => {
 		expect(summaryBlock.textContent).toContain("61維持：総エナジー");
 		expect(summaryBlock.textContent).toContain("回復隊なし：総エナジー");
 		// 95維持の表には回復要員の行があり、到達不能の注記が出る。
-		expect(summaryBlock.textContent).toContain("サーナイト");
+		expect(summaryBlock.textContent).toContain("まもり");
 		expect(summaryBlock.textContent).toContain(
 			"回復要員だけではこの下限を維持できません",
 		);
+		// 合計表の日数列には時間も併記される。
+		expect(summaryBlock.textContent).toMatch(/\d+\.\d+日（\d+\.\d+時間）/);
 		// チームも要員も無いレシピではサマリー自体が出ない。
 		expect(
 			screen.queryByTestId("combined-summary-なりきりバケッチャシチュー"),
 		).toBeNull();
+	});
+
+	test("本隊に回復持ちがいると回復出力の合計と内訳が出る", async () => {
+		const gardevoir = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries([{ item: gardevoir, enabled: true }]),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					gardevoir.serialize(),
+					null,
+					null,
+					null,
+					null,
+				],
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const block = await screen.findByTestId(
+			"vigor-maintenance-みつあつめチョコワッフル",
+		);
+		// 合計が0でない数字で出て、内訳チップにメンバー名と
+		// 1日あたりの回復量が出る。
+		expect(block.textContent).toMatch(/本隊の回復出力：合計 [1-9]/);
+		expect(block.textContent).toContain("サーナイト");
+		expect(block.textContent).toMatch(/回復[\d.]+\/日/);
 	});
 
 	test("余り枠を設定すると余り枠ブロックとサマリーの行が出る", async () => {
@@ -508,7 +573,16 @@ describe("PokedayApp", () => {
 		const boxItems = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
 			(name) => make(name),
 		);
-		const gardevoir = make("Gardevoir", 6);
+		// ニックネーム付きの要員：表示は種族名でなくニックネーム優先。
+		const gardevoir = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+			"まもり",
+		);
 		globalThis.localStorage.setItem(
 			POKEDAY_BOX_STORAGE_KEY,
 			serializeBoxEntries(
@@ -543,15 +617,18 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toContain("余り枠");
 		expect(block.textContent).toContain("余り時間 0.59日");
 		// 選択中の要員がピッカーに出る。
-		expect(block.textContent).toContain("サーナイト");
-		// モードスイッチは既定で「いつのまに育成（きのみだけ）」。
-		// 切り替えると「抽選する（全部あり）」になり、枠を保った
-		// ままモードが保存される。
+		expect(block.textContent).toContain("まもり");
+		// モードスイッチは既定で「いつのまに育成（きのみだけ）」で
+		// ON 位置。切り替えると OFF 位置の「抽選する（全部あり）」
+		// になり、枠を保ったままモードが保存される。
 		expect(block.textContent).toContain("いつのまに育成（きのみだけ）");
-		fireEvent.click(
-			screen.getByLabelText("余り枠のモード切替（みつあつめチョコワッフル）"),
-		);
+		const modeSwitch = screen.getByLabelText(
+			"余り枠のモード切替（みつあつめチョコワッフル）",
+		) as HTMLInputElement;
+		expect(modeSwitch.checked).toBe(true);
+		fireEvent.click(modeSwitch);
 		expect(block.textContent).toContain("抽選する（全部あり）");
+		expect(modeSwitch.checked).toBe(false);
 		expect(
 			JSON.parse(
 				globalThis.localStorage.getItem(
@@ -570,7 +647,226 @@ describe("PokedayApp", () => {
 		);
 		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
 		expect(summaryBlock.textContent).toContain("余り");
-		expect(summaryBlock.textContent).toContain("サーナイト");
+		expect(summaryBlock.textContent).toContain("まもり");
+	});
+
+	test("余り枠の保存済みモード「抽選する」はスイッチOFFで表示される", async () => {
+		const gardevoir = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries([{ item: gardevoir, enabled: true }]),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: {
+					slots: [gardevoir.serialize(), null],
+					mode: "draw",
+				},
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const block = await screen.findByTestId(
+			"filler-crew-みつあつめチョコワッフル",
+		);
+		// 保存データの意味は変わらず「抽選する（全部あり）」が
+		// 選ばれた状態で、スイッチは OFF 位置になる。
+		expect(block.textContent).toContain("抽選する（全部あり）");
+		const modeSwitch = screen.getByLabelText(
+			"余り枠のモード切替（みつあつめチョコワッフル）",
+		) as HTMLInputElement;
+		expect(modeSwitch.checked).toBe(false);
+	});
+
+	test("編成ピッカーの並び順がボックスの並べ替えと一致する", async () => {
+		const make = (pokemonName: string, level: number) =>
+			new PokemonBoxItem(
+				new PokemonIv({ pokemonName, level, ingredient: "AAA" }),
+			);
+		const venusaur = make("Venusaur", 60);
+		const blastoise = make("Blastoise", 30);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(
+				[venusaur, blastoise].map((item) => ({ item, enabled: true })),
+			),
+		);
+		// ボックスの並べ替えを「レベル昇順」にしておく。
+		globalThis.localStorage.setItem(
+			BOX_SORT_STORAGE_KEY,
+			JSON.stringify({ sort: "level", descending: false }),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		await screen.findByText(/枠ごとにポケモンを選べます/);
+		const slot1Combobox = () => {
+			const labelEl = screen
+				.getAllByText("枠1")
+				.find((el) => el.tagName === "LABEL") as HTMLElement;
+			const formControl = labelEl.closest(
+				".MuiFormControl-root",
+			) as HTMLElement;
+			return within(formControl).getByRole("combobox");
+		};
+		const pickerOptionNames = async (): Promise<string[]> => {
+			await waitFor(() =>
+				expect(screen.queryByRole("listbox")).toBeNull(),
+			);
+			fireEvent.mouseDown(slot1Combobox());
+			const names = screen
+				.getAllByRole("option")
+				.map((el) => el.textContent ?? "")
+				.filter((text) => text.includes("Lv"));
+			// 「なし」を選んでメニューを閉じる。
+			fireEvent.click(screen.getAllByRole("option")[0] as HTMLElement);
+			return names;
+		};
+		// レベル昇順：Lv30のカメックスが先、Lv60のフシギバナが後。
+		const ascending = await pickerOptionNames();
+		expect(ascending[0]).toContain("カメックス");
+		expect(ascending[1]).toContain("フシギバナ");
+		// ボックス側で降順に切り替えると、ピッカーの順も変わる。
+		fireEvent.click(screen.getByRole("button", { name: /昇順/ }));
+		const descending = await pickerOptionNames();
+		expect(descending[0]).toContain("フシギバナ");
+		expect(descending[1]).toContain("カメックス");
+	});
+
+	test("鍋隊と回復隊のマイナスが相互クレジットとして表示される", async () => {
+		const make = (pokemonName: string, skillLevel = 1) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel,
+					ingredient: "AAA",
+				}),
+			);
+		const boxItems = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(name) => make(name),
+		);
+		const potMinun = make("Minun");
+		const vigorMinun = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Minun",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+			}),
+			"かいふく",
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(
+				[...boxItems, potMinun, vigorMinun].map((item) => ({
+					item,
+					enabled: true,
+				})),
+			),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				いあいぎりすき焼きカレー: [
+					...boxItems.map((item) => item.serialize()),
+					null,
+				],
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_POT_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				いあいぎりすき焼きカレー: [potMinun.serialize(), null],
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_VIGOR_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				いあいぎりすき焼きカレー: [vigorMinun.serialize(), null],
+			}),
+		);
+		saveCheckedRecipes(new Set(["いあいぎりすき焼きカレー"]));
+		render(<PokedayApp />);
+		openRecipeCard("いあいぎりすき焼きカレー");
+		// 鍋枠：回復隊のマイナンの鍋拡張分がクレジットとして出る。
+		const potBlock = await screen.findByTestId(
+			"pot-crew-いあいぎりすき焼きカレー",
+		);
+		expect(potBlock.textContent).toMatch(/回復隊分 −[\d.]+/);
+		expect(potBlock.textContent).toContain("（回復隊）");
+		// 元気維持枠：鍋隊のマイナンの回復分が「鍋隊のマイナス分」
+		// として出て、必要回復量の差し引きにも入る。
+		const vigorBlock = await screen.findByTestId(
+			"vigor-maintenance-いあいぎりすき焼きカレー",
+		);
+		expect(vigorBlock.textContent).toMatch(/鍋隊のマイナス分：合計 [\d.]+ポイント\/日/);
+		expect(vigorBlock.textContent).toMatch(/鍋隊のマイナス分 −[\d.]+/);
+		expect(vigorBlock.textContent).toContain("（鍋隊）");
+	});
+
+	test("フィールドを選ぶと好きなきのみと島ごとのボーナスが保存される", async () => {
+		render(<PokedayApp />);
+		await screen.findByText("みつあつめチョコワッフル");
+		const pickField = async (label: string) => {
+			// 前回のメニューが閉じて DOM から消えるまで待ってから
+			// 開く（残っている listbox がラベル検索に引っかかるため）。
+			await waitFor(() =>
+				expect(screen.queryByRole("listbox")).toBeNull(),
+			);
+			fireEvent.mouseDown(
+				screen.getByRole("combobox", { name: "フィールド" }),
+			);
+			const option = screen
+				.getAllByRole("option")
+				.find((el) => (el.textContent ?? "") === label);
+			expect(option, `option: ${label}`).toBeDefined();
+			fireEvent.click(option as HTMLElement);
+		};
+		const savedFieldSettings = () =>
+			JSON.parse(
+				globalThis.localStorage.getItem(FIELD_SETTINGS_STORAGE_KEY) ??
+					"{}",
+			) as {
+				fieldIndex?: number;
+				fieldBonusByField?: Record<string, number>;
+			};
+		const bonusInput = () =>
+			screen.getByLabelText("フィールドボーナス (%)") as HTMLInputElement;
+
+		// 既定は「指定なし」で、好きなきのみ・EX効果のUIは出ない。
+		expect(screen.queryByLabelText("EXフィールドの効果")).toBeNull();
+		expect(screen.queryByText(/みず・フェアリー・ひこう/)).toBeNull();
+
+		// シアンの砂浜を選ぶと、固定の好きなきのみが表示され、
+		// 選択が保存される。EX効果の選択は出ない。
+		await pickField("シアンの砂浜");
+		expect(screen.getByText(/みず・フェアリー・ひこう/)).toBeTruthy();
+		expect(savedFieldSettings().fieldIndex).toBe(1);
+		expect(screen.queryByLabelText("EXフィールドの効果")).toBeNull();
+
+		// フィールドボーナスは島ごとに保持される。
+		fireEvent.change(bonusInput(), { target: { value: "50" } });
+		expect(savedFieldSettings().fieldBonusByField).toEqual({ "1": 50 });
+		await pickField("指定なし");
+		expect(bonusInput().value).toBe("95");
+		await pickField("シアンの砂浜");
+		expect(bonusInput().value).toBe("50");
+
+		// EX フィールドでは好きなきのみと EX 効果の選択が出る。
+		await pickField("ワカクサ本島 EX");
+		expect(screen.getByLabelText("好きなきのみ（メイン）")).toBeTruthy();
+		expect(screen.getByLabelText("EXフィールドの効果")).toBeTruthy();
+		expect(savedFieldSettings().fieldIndex).toBe(7);
 	});
 
 	test("食材を「持ち越し」にすると基準の稼働日数が減り、設定が保存される", async () => {

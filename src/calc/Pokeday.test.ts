@@ -9,6 +9,7 @@ import {
     filterEnabledIngredients,
     getAwakeAsleepWindow,
     getDailyIngredientDetailMap,
+    getDailyIngredientDetailMapWithStrengthParameter,
     getIngredientBaselineDetailMap,
     getIngredientBaselineDetailMaps,
     getMemberSkillStats,
@@ -217,6 +218,121 @@ describe('Pokeday', () => {
 
         expect((boosted.milk?.total ?? 0)).toBeGreaterThan(base.milk?.total ?? 0);
         expect((boosted.oil?.total ?? 0)).toBeGreaterThan(base.oil?.total ?? 0);
+    });
+
+    test('field selection applies favorite berry bonus (fixed field)', () => {
+        // シアンの砂浜（index 1）の好きなきのみは みず・フェアリー・
+        // ひこう（フィールド固定）。みずタイプのカメックスは
+        // きのみエナジーが2倍になり、対象外のフシギバナは変わらない。
+        const blastoise = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Blastoise',
+            level: 60,
+            ingredient: 'AAA',
+        }));
+        const venusaur = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Venusaur',
+            level: 60,
+            ingredient: 'AAA',
+        }));
+        const baseParameter = createPokedayHelpParameter();
+        const fieldParameter = createPokedayHelpParameterWith({
+            helpBonusCount: 0,
+            baseParameter: { fieldIndex: 1 },
+        });
+        expect(fieldParameter.fieldIndex).toBe(1);
+        // 既定（指定なし）は従来どおり好きなきのみなし。
+        expect(baseParameter.fieldIndex).toBe(-1);
+
+        const blastoiseBase = getMemberSkillStats(blastoise, baseParameter).berryStrength;
+        const blastoiseField = getMemberSkillStats(blastoise, fieldParameter).berryStrength;
+        expect(blastoiseBase).toBeGreaterThan(0);
+        expect(blastoiseField / blastoiseBase).toBeCloseTo(2, 5);
+
+        const venusaurBase = getMemberSkillStats(venusaur, baseParameter).berryStrength;
+        const venusaurField = getMemberSkillStats(venusaur, fieldParameter).berryStrength;
+        expect(venusaurField).toBeCloseTo(venusaurBase, 5);
+    });
+
+    test('expert field applies expert berry bonus and main berry favorites', () => {
+        // シアンの砂浜 EX（index 8）＋ EX効果「きのみ」では、
+        // 好きなきのみのエナジーが上流の仕様どおり 2.4 倍になる。
+        // サブきのみのポケモンで測る（メインきのみには速度
+        // ボーナスも上乗せされるため）。
+        const blastoise = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Blastoise',
+            level: 60,
+            ingredient: 'AAA',
+        }));
+        const baseParameter = createPokedayHelpParameter();
+        const base = getMemberSkillStats(blastoise, baseParameter).berryStrength;
+        expect(base).toBeGreaterThan(0);
+
+        const subParameter = createPokedayHelpParameterWith({
+            helpBonusCount: 0,
+            baseParameter: {
+                fieldIndex: 8,
+                favoriteType: ['fairy', 'water', 'flying'],
+                expertEffect: 'berry',
+            },
+        });
+        const sub = getMemberSkillStats(blastoise, subParameter).berryStrength;
+        // シアン EX の所持数上限+5（上流の仕様）でつまみ食いの
+        // 内訳がわずかに変わるため、2.4 倍から 0.25% ほどずれる。
+        expect(sub / base).toBeCloseTo(2.4, 1);
+
+        // メインきのみのポケモンは、シアン EX のおてつだい速度
+        // ボーナス（頻度 ×0.8）も受けるため、2.4 / 0.8 = 3 倍に
+        // なる（上流の仕様どおり）。
+        const mainParameter = createPokedayHelpParameterWith({
+            helpBonusCount: 0,
+            baseParameter: {
+                fieldIndex: 8,
+                favoriteType: ['water', 'fairy', 'flying'],
+                expertEffect: 'berry',
+            },
+        });
+        const main = getMemberSkillStats(blastoise, mainParameter).berryStrength;
+        expect(main / base).toBeCloseTo(3.0, 1);
+
+        // ワカクサ本島 EX（index 7）でも、メインきのみには速度
+        // ボーナスが上乗せされ、2.4 倍を超える。
+        const ggexParameter = createPokedayHelpParameterWith({
+            helpBonusCount: 0,
+            baseParameter: {
+                fieldIndex: 7,
+                favoriteType: ['water', 'fire', 'grass'],
+                expertEffect: 'berry',
+            },
+        });
+        const ggex = getMemberSkillStats(blastoise, ggexParameter).berryStrength;
+        expect(ggex / base).toBeGreaterThan(2.4);
+    });
+
+    test('expert field ingredient effect adds ingredients for favorite types', () => {
+        // EX効果「食材」では、好きなきのみのタイプのポケモンは
+        // おてつだいごとに食材が上乗せされ、1日の食材総量が増える。
+        const venusaur = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Venusaur',
+            level: 60,
+            ingredient: 'AAA',
+        }));
+        const totalOf = (parameter: ReturnType<typeof createPokedayHelpParameter>) => {
+            const map = getDailyIngredientDetailMapWithStrengthParameter(
+                venusaur,
+                parameter,
+            );
+            return Object.values(map).reduce((sum, d) => sum + (d?.total ?? 0), 0);
+        };
+        const base = totalOf(createPokedayHelpParameter());
+        const expert = totalOf(createPokedayHelpParameterWith({
+            helpBonusCount: 0,
+            baseParameter: {
+                fieldIndex: 7,
+                favoriteType: ['grass', 'fire', 'water'],
+                expertEffect: 'ing',
+            },
+        }));
+        expect(expert).toBeGreaterThan(base);
     });
 
     test('baseline energyPerDay for 4 recipes (subskill unlock levels)', () => {        // 基準ポケモンのサブスキル解放レベルを上流に合わせた

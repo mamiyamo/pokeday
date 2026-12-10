@@ -2862,6 +2862,21 @@ export type PotCrewMemberResult = {
 	skillEnergy: number;
 };
 
+/**
+ * 回復隊から鍋枠へのクレジットの出どころ（回復隊にいる、
+ * 鍋拡張と元気回復の副成分を併せ持つスキル持ち＝現行データでは
+ * マイナスのみ）。
+ */
+export type PotVigorCreditMember = {
+	item: PokemonBoxItem;
+	/** 1回の発動で増やす鍋容量（上流 getSkillValue）。 */
+	amountPerActivation: number;
+	/** 回復隊の稼働時間（95維持の T）中の推定発動回数（期待値）。 */
+	activations: number;
+	/** このメンバーのクレジット量（拡張個数）。 */
+	amount: number;
+};
+
 export type PotCrewResult = {
 	/** 1食分の食材合計（レシピの必要数の合計）。 */
 	perMealTotal: number;
@@ -2876,6 +2891,14 @@ export type PotCrewResult = {
 	 * （min(クレジット, dayRequirement)）。
 	 */
 	mainTeamCredit: number;
+	/**
+	 * 回復隊の鍋拡張クレジット（回復隊にいるマイナス等の
+	 * 鍋拡張分）のうち、本隊クレジットの残りに充当した量。
+	 * 相互クレジットの解き方は calculatePotVigorPair を参照。
+	 */
+	vigorCrewCredit: number;
+	/** 回復隊クレジットの出どころ（合計が vigorCrewCredit の元）。 */
+	vigorCrewCreditMembers: PotVigorCreditMember[];
 	/** 鍋要員がまかなう必要量（dayRequirement − mainTeamCredit）。 */
 	crewRequirement: number;
 	/**
@@ -2977,6 +3000,16 @@ export function calculatePotCrewResult(args: {
 	 * 鍋拡張の合計量）。必要量から先に差し引く。省略時は 0。
 	 */
 	mainTeamCredit?: number;
+	/**
+	 * 回復隊の鍋拡張クレジット（回復隊にいるマイナス等が、
+	 * 回復隊の稼働中に発動する鍋拡張の合計量と出どころ）。
+	 * 本隊クレジットの残りに充当する。省略時は 0。
+	 * 量の決め方は calculatePotVigorPair を参照。
+	 */
+	vigorCrewCredit?: {
+		total: number;
+		members: PotVigorCreditMember[];
+	};
 }): PotCrewResult {
 	const { recipe, mealCount, baseCapacity, isGoodCampTicketSet, crew } =
 		args;
@@ -2995,7 +3028,14 @@ export function calculatePotCrewResult(args: {
 		Math.max(0, args.mainTeamCredit ?? 0),
 		dayRequirement,
 	);
-	const crewRequirement = dayRequirement - mainTeamCredit;
+	// 回復隊のクレジットは本隊クレジットの残りに充当する。
+	const vigorCrewCredit = Math.min(
+		Math.max(0, args.vigorCrewCredit?.total ?? 0),
+		Math.max(0, dayRequirement - mainTeamCredit),
+	);
+	const vigorCrewCreditMembers =
+		vigorCrewCredit > 0 ? (args.vigorCrewCredit?.members ?? []) : [];
+	const crewRequirement = dayRequirement - mainTeamCredit - vigorCrewCredit;
 	// 対象スキルのポケモンだけをクルーとして扱う。
 	const eligible = crew
 		.map((item) => ({ item, amount: getPotExpansionAmount(item) }))
@@ -3019,6 +3059,8 @@ export function calculatePotCrewResult(args: {
 			shortfallPerMeal,
 			dayRequirement,
 			mainTeamCredit,
+			vigorCrewCredit,
+			vigorCrewCreditMembers,
 			crewRequirement,
 			requiredActivations: 0,
 			required: false,
@@ -3039,6 +3081,8 @@ export function calculatePotCrewResult(args: {
 			shortfallPerMeal,
 			dayRequirement,
 			mainTeamCredit,
+			vigorCrewCredit,
+			vigorCrewCreditMembers,
 			crewRequirement,
 			requiredActivations: 0,
 			required: true,
@@ -3058,6 +3102,8 @@ export function calculatePotCrewResult(args: {
 			shortfallPerMeal,
 			dayRequirement,
 			mainTeamCredit,
+			vigorCrewCredit,
+			vigorCrewCreditMembers,
 			crewRequirement,
 			requiredActivations: 0,
 			required: true,
@@ -3182,6 +3228,8 @@ export function calculatePotCrewResult(args: {
 		shortfallPerMeal,
 		dayRequirement,
 		mainTeamCredit,
+		vigorCrewCredit,
+		vigorCrewCreditMembers,
 		crewRequirement,
 		requiredActivations,
 		required: true,
@@ -3936,6 +3984,15 @@ export type VigorMaintenanceResult = {
 	memberRecoveryOutput: number;
 	/** メンバーごとの内訳（team と同じ並び）。 */
 	members: VigorMemberDetail[];
+	/**
+	 * 鍋隊からの回復クレジット（鍋隊にいるマイナス等の元気回復の
+	 * 副成分。元気ポイント/日）。回復隊の必要量から本隊の回復量と
+	 * 同じように差し引く。相互クレジットの解き方は
+	 * calculatePotVigorPair を参照。
+	 */
+	potCrewRecoveryCredit: number;
+	/** 鍋隊クレジットの出どころ（鍋隊メンバーごとの内訳）。 */
+	potCrewRecoveryMembers: VigorPotCreditMember[];
 	/** 下限95を維持するシナリオ（翌朝100に戻るための実質の維持ライン）。 */
 	maintain95: VigorFloorResult;
 	/** 下限61を維持するシナリオ（2番目に速い帯域の下限）。 */
@@ -3946,6 +4003,21 @@ export type VigorMaintenanceResult = {
 	 * 曲線で計算したもの。回復要員は使わない。
 	 */
 	noCrewMain: VigorScenarioMain;
+};
+
+/**
+ * 鍋隊から元気維持へのクレジットの出どころ（鍋隊にいる、
+ * 鍋拡張と元気回復の副成分を併せ持つスキル持ち＝現行データでは
+ * マイナスのみ）。
+ */
+export type VigorPotCreditMember = {
+	item: PokemonBoxItem;
+	/** 1回の発動で得られる回復ポイント（対象範囲込み）。 */
+	pointsPerActivation: number;
+	/** 鍋隊の稼働時間 T 中の推定発動回数（期待値）。 */
+	activations: number;
+	/** このメンバーのクレジット量（元気ポイント）。 */
+	points: number;
 };
 
 /**
@@ -4043,6 +4115,17 @@ export function calculateVigorMaintenanceResult(args: {
 	/** 回復要員（最大2匹。対象外のポケモンはここで落とす）。 */
 	crew: PokemonBoxItem[];
 	/**
+	 * 鍋隊からの回復クレジット（鍋隊にいるマイナス等が、鍋隊の
+	 * 稼働中に発動する元気回復の副成分の合計量と出どころ）。
+	 * 本隊の回復量と同じように、回復隊がまかなう残りから
+	 * 差し引く。省略時は 0。量の決め方は calculatePotVigorPair
+	 * を参照。
+	 */
+	potCrewRecoveryCredit?: {
+		total: number;
+		members: VigorPotCreditMember[];
+	};
+	/**
 	 * メンバーのシナリオ計算のキャッシュ（シナリオ・おてボ人数・
 	 * 項目のシリアライズ文字列がキー）。呼び出し側（UI）が
 	 * おてつだい条件の単位で使い回す。省略時は毎回計算する。
@@ -4076,6 +4159,8 @@ export function calculateVigorMaintenanceResult(args: {
 			teamSize: 0,
 			memberRecoveryOutput: 0,
 			members: [],
+			potCrewRecoveryCredit: 0,
+			potCrewRecoveryMembers: [],
 			maintain95: emptyFloor(95),
 			maintain61: emptyFloor(61),
 			noCrewMain: emptyMain,
@@ -4292,6 +4377,12 @@ export function calculateVigorMaintenanceResult(args: {
 		};
 	};
 	// 必要回復量（下限ごと）と本隊の回復量 M。
+	// 鍋隊からの回復クレジット（相互クレジット）も、回復隊が
+	// まかなう残りからは本隊の回復量と同じように差し引く。
+	const potCrewRecoveryCreditTotal = Math.max(
+		0,
+		args.potCrewRecoveryCredit?.total ?? 0,
+	);
 	let memberRecoveryOutput = 0;
 	const members: VigorMemberDetail[] = team.map((item, index) => {
 		const a = dataA[index]!;
@@ -4494,7 +4585,14 @@ export function calculateVigorMaintenanceResult(args: {
 				sum + (floor === 95 ? member.required95 : member.required61),
 			0,
 		);
-		const remainder = Math.max(0, requiredRecovery - memberRecoveryOutput);
+		// 本隊の回復量と鍋隊からのクレジットを差し引いた残りを
+		// 回復隊がまかなう。
+		const remainder = Math.max(
+			0,
+			requiredRecovery -
+				memberRecoveryOutput -
+				potCrewRecoveryCreditTotal,
+		);
 		return {
 			floor,
 			requiredRecovery,
@@ -4513,6 +4611,11 @@ export function calculateVigorMaintenanceResult(args: {
 		teamSize,
 		memberRecoveryOutput,
 		members,
+		potCrewRecoveryCredit: potCrewRecoveryCreditTotal,
+		potCrewRecoveryMembers:
+			potCrewRecoveryCreditTotal > 0
+				? (args.potCrewRecoveryCredit?.members ?? [])
+				: [],
 		maintain95: buildFloor(95, dataB, scenarioParameterB, 100),
 		maintain61: buildFloor(
 			FLOOR61,
@@ -4522,6 +4625,143 @@ export function calculateVigorMaintenanceResult(args: {
 		),
 		noCrewMain: scenarioMain(scenarioParameterA, dataN),
 	};
+}
+
+/**
+ * 鍋隊⇔回復隊の相互クレジット込みで、鍋枠と元気維持枠を
+ * セットで計算する。
+ *
+ * 背景：マイナスのスキル（料理パワーアップS（マイナス））は
+ * 鍋拡張（getSkillValue）と条件つき元気回復（getSkillSubValue）
+ * の二成分を持つ。本隊にいる場合は両方の枠で数えられているが、
+ * 鍋隊に置くと元気回復分が元気維持枠に届かず、回復隊に置くと
+ * 鍋拡張分が鍋枠に届かなかった。この関数で相互にクレジット
+ * として渡す。対象は「鍋拡張と元気回復の副成分を併せ持つ
+ * スキル」一般（getPotExpansionAmount と getVigorRecoveryInfo の
+ * 両方が非 null になるもの）で、現行の上流データでは
+ * マイナスだけが該当する（プラスルのスキルは食材ゲットS
+ * （プラス）で、どちらの成分も持たない）。相方条件（自分以外の
+ * プラス／マイナス持ちがチームにいること）は、元気維持枠の
+ * 従来の扱いに合わせて無条件に計上する。
+ *
+ * 循環の解消（一方向方式）：鍋隊の T は回復隊のクレジット
+ * （回復隊の T に依存）に、回復隊の T は鍋隊のクレジット
+ * （鍋隊の T に依存）に影響されるため、単純には循環する。
+ * ここでは反復せず、まず相互クレジットなしで両枠を解き、
+ * その T でクレジット量を確定してから、各枠をクレジット
+ * 込みで1回だけ解き直す。クレジットの発動回数は相手側の
+ * クレジットなし T で按分する（鍋隊の回復分は鍋隊の T、
+ * 回復隊の拡張分は回復隊の主前提＝95維持の T。到達不能の
+ * ときは24時間、本隊・クレジットでまかなえて要員が働かない
+ * ときは0時間）。解き直し後の T ではクレジットを再計算
+ * しないため、クレジット量は「クレジットなしで働いた場合」
+ * の量のままになる（二次的なずれは総量モデルの近似として
+ * 許容する）。乱数はなく決定的で、該当するスキル持ちが
+ * どちらの隊にもいない場合はクレジットが両方とも 0 になり、
+ * 従来の単独計算と完全に一致する。
+ */
+export function calculatePotVigorPair(args: {
+	pot: Parameters<typeof calculatePotCrewResult>[0];
+	vigor: Parameters<typeof calculateVigorMaintenanceResult>[0];
+}): { potResult: PotCrewResult; vigorResult: VigorMaintenanceResult } {
+	const potBase = calculatePotCrewResult(args.pot);
+	const vigorBase = calculateVigorMaintenanceResult(args.vigor);
+	const helpParameter = args.vigor.helpParameter;
+	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+	// 要員1匹の、T 時間働いたときの推定発動回数（期待値）。
+	// 鍋・回復どちらの枠とも同じ区分線形レート（起きている
+	// 時間帯／寝ている時間帯）で按分する。
+	const activationsAt = (item: PokemonBoxItem, hours: number): number => {
+		if (hours <= 0) {
+			return 0;
+		}
+		const stats = getMemberSkillStats(item, helpParameter, 0);
+		const awakeCount = getMemberAwakeSkillCount(item, helpParameter, 0);
+		const asleepCount = Math.max(0, stats.skillCount - awakeCount);
+		const awakeRate = awakeHours > 0 ? awakeCount / awakeHours : 0;
+		const asleepRate = asleepHours > 0 ? asleepCount / asleepHours : 0;
+		return (
+			awakeRate * Math.min(hours, awakeHours) +
+			asleepRate * Math.max(0, hours - awakeHours)
+		);
+	};
+	// 鍋隊 → 元気維持：鍋隊メンバーの元気回復の副成分を、
+	// 鍋隊の T（到達不能なら24時間）で按分する。
+	const recoveryMembers: VigorPotCreditMember[] = [];
+	const potHours = potBase.members[0]?.hours ?? 0;
+	for (const member of potBase.members) {
+		const info = getVigorRecoveryInfo(member.item);
+		if (info === null) {
+			continue;
+		}
+		const activations = activationsAt(member.item, potHours);
+		if (activations <= 0) {
+			continue;
+		}
+		const pointsPerActivation = vigorPointsPerActivation(
+			info,
+			args.vigor.team.length,
+			"crew",
+		);
+		recoveryMembers.push({
+			item: member.item,
+			pointsPerActivation,
+			activations,
+			points: pointsPerActivation * activations,
+		});
+	}
+	const recoveryTotal = recoveryMembers.reduce(
+		(sum, member) => sum + member.points,
+		0,
+	);
+	// 回復隊 → 鍋：回復隊メンバーの鍋拡張分を、回復隊の
+	// 95維持の T（到達不能なら24時間）で按分する。
+	const potCreditMembers: PotVigorCreditMember[] = [];
+	if (vigorBase.hasTeam) {
+		const crew95 = vigorBase.maintain95.crew;
+		const vigorHours = crew95[0]?.hours ?? 0;
+		for (const member of crew95) {
+			const amount = getPotExpansionAmount(member.item);
+			if (amount === null) {
+				continue;
+			}
+			const activations = activationsAt(member.item, vigorHours);
+			if (activations <= 0) {
+				continue;
+			}
+			potCreditMembers.push({
+				item: member.item,
+				amountPerActivation: amount,
+				activations,
+				amount: amount * activations,
+			});
+		}
+	}
+	const potCreditTotal = potCreditMembers.reduce(
+		(sum, member) => sum + member.amount,
+		0,
+	);
+	const potResult =
+		potCreditTotal > 0
+			? calculatePotCrewResult({
+					...args.pot,
+					vigorCrewCredit: {
+						total: potCreditTotal,
+						members: potCreditMembers,
+					},
+				})
+			: potBase;
+	const vigorResult =
+		recoveryTotal > 0
+			? calculateVigorMaintenanceResult({
+					...args.vigor,
+					potCrewRecoveryCredit: {
+						total: recoveryTotal,
+						members: recoveryMembers,
+					},
+				})
+			: vigorBase;
+	return { potResult, vigorResult };
 }
 
 export type FillerCrewMemberResult = {
