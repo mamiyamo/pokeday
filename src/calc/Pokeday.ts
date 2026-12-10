@@ -1058,6 +1058,21 @@ export function getMemberAwakeEnergy(
     parameter: StrengthParameter,
     helpBonusCount: number = 0,
 ): number {
+    const split = getMemberAwakeEnergySplit(boxItem, parameter, helpBonusCount);
+    return split.berry + split.skill;
+}
+
+/**
+ * 起きている時間帯ぶんのエナジーを、きのみ分とスキル分に分けて返す。
+ * {@link getMemberAwakeEnergy} と同じ period の仕組みで、合計は
+ * getMemberAwakeEnergy と一致する。合計表（ポケモン×項目）で
+ * きのみ／スキルを別列に出すために使う。
+ */
+export function getMemberAwakeEnergySplit(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    helpBonusCount: number = 0,
+): { berry: number; skill: number } {
     const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
     const { awakeHours } = getAwakeAsleepWindow(parameter);
     const strength = new PokemonStrength(boxItem.iv, {
@@ -1066,11 +1081,14 @@ export function getMemberAwakeEnergy(
         helpBonusCount: helpBonus,
     });
     const result = strength.calculate();
-    return result.berryTotalStrength + referenceSkillEnergy(
-        resolveStrengthSkillName(boxItem),
-        result.skillStrength,
-        result.skillStrength2,
-    );
+    return {
+        berry: result.berryTotalStrength,
+        skill: referenceSkillEnergy(
+            resolveStrengthSkillName(boxItem),
+            result.skillStrength,
+            result.skillStrength2,
+        ),
+    };
 }
 
 /**
@@ -1094,6 +1112,99 @@ export function getMemberAwakeSkillCount(
         helpBonusCount: helpBonus,
     });
     return strength.calculate().skillCount;
+}
+
+/**
+ * いつのまに育成状態のメンバー1匹が、稼働 hours 時間で得る
+ * エナジー（余り枠専用のモデル）。
+ *
+ * 前提：ポケモンの所持枠が埋まっていて、おてつだいは全部
+ * きのみになる（食材は拾わない）。通常の強さ計算のきのみ
+ * エナジーは「通常おてつだいのうち berryRate の割合だけが
+ * きのみになる」混在モデルのため、そのままでは食材抽選の
+ * ぶんだけ薄まる。ここでは混在モデルの内訳から、きのみ
+ * 1個あたりのエナジー（ボーナス込み単価）と1回あたりの
+ * きのみ個数を取り出し、稼働時間内のおてつだい回数の
+ * 全部に掛け直す：
+ *
+ *   きのみエナジー ＝ 稼働時間内のおてつだい回数
+ *     × 1回あたりのきのみ個数（berryCountPerNormalHelp。
+ *       きのみの数Sの +1 を含む通常どおりの個数）
+ *     × きのみ1個のエナジー（好きなきのみ2倍などの補正を
+ *       含む単価。混在モデルの berryStrength を、きのみに
+ *       なった回数ぶんの個数で割って求める）
+ *
+ * - おてつだい回数は元気満タン前提の最速間隔で数える
+ *   （isEnergyAlwaysFull を強制する）。時間帯ごとの回数は
+ *   他の要員枠と同じ区分線形（起きている時間帯の回数 ÷
+ *   時間をレートとし、寝ている時間帯は24時間との差し引き）。
+ * - スキルエナジーは、参考エナジーの定義で実エナジーとして
+ *   数える分（{@link referenceSkillEnergy}。きのみバースト系
+ *   など）を、起きている／寝ている時間帯ごとに稼働時間で
+ *   按分して上乗せする。食材換算系スキルは従来どおり 0。
+ * - おてつだいボーナス人数は 0（他の要員枠と同じ独立した
+ *   参考枠組み）。
+ */
+export function getSneakySnackingEnergy(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+    hours: number,
+): { berryEnergy: number; skillEnergy: number } {
+    if (hours <= 0) {
+        return { berryEnergy: 0, skillEnergy: 0 };
+    }
+    const fullParameter: StrengthParameter = {
+        ...parameter,
+        isEnergyAlwaysFull: true,
+        helpBonusCount: 0,
+    };
+    const { awakeHours, asleepHours } = getAwakeAsleepWindow(fullParameter);
+    const dayHours = awakeHours + asleepHours;
+    const run = (period: number) =>
+        new PokemonStrength(boxItem.iv, { ...fullParameter, period }).calculate();
+    const result24 = run(dayHours);
+    const resultAwake = run(awakeHours);
+    // きのみ1個のエナジー（ボーナス込み単価）。混在モデルで
+    // きのみになった回数ぶんの個数で berryStrength を割る。
+    const berryDenominator =
+        result24.berryCountPerNormalHelp * result24.berryNormalHelpCount +
+        result24.berryCountPerSneakySnacking * result24.total.sneakySnacking;
+    const berryUnitStrength =
+        berryDenominator > 0 ? result24.berryStrength / berryDenominator : 0;
+    // 稼働時間内のおてつだい回数（時間帯ごとの区分線形）。
+    const awakeHelps = resultAwake.total.all;
+    const asleepHelps = Math.max(0, result24.total.all - awakeHelps);
+    const helps =
+        (awakeHours > 0
+            ? (awakeHelps * Math.min(hours, awakeHours)) / awakeHours
+            : 0) +
+        (asleepHours > 0
+            ? (asleepHelps * Math.max(0, hours - awakeHours)) / asleepHours
+            : 0);
+    const berryEnergy =
+        helps * result24.berryCountPerNormalHelp * berryUnitStrength;
+    // スキルエナジー（参考エナジーの定義で実エナジーになる分）を
+    // 時間帯ごとに按分する。
+    const skillEnergy24 = referenceSkillEnergy(
+        resolveStrengthSkillName(boxItem),
+        result24.skillStrength,
+        result24.skillStrength2,
+    );
+    const skillEnergyAwake = referenceSkillEnergy(
+        resolveStrengthSkillName(boxItem),
+        resultAwake.skillStrength,
+        resultAwake.skillStrength2,
+    );
+    const skillEnergyAsleep = Math.max(0, skillEnergy24 - skillEnergyAwake);
+    const skillEnergy =
+        (awakeHours > 0
+            ? (skillEnergyAwake * Math.min(hours, awakeHours)) / awakeHours
+            : 0) +
+        (asleepHours > 0
+            ? (skillEnergyAsleep * Math.max(0, hours - awakeHours)) /
+                asleepHours
+            : 0);
+    return { berryEnergy, skillEnergy };
 }
 
 export function getIngredientBaselineDetailMap(

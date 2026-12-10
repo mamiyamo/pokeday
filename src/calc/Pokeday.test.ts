@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { PokemonBoxItem, PokemonIv, createStrengthParameter } from './upstream';
+import { PokemonBoxItem, PokemonIv, PokemonStrength, createStrengthParameter } from './upstream';
 import {
     calculateMinimumWorkDays,
     calculateMinimumWorkDaysDetail,
@@ -11,7 +11,9 @@ import {
     getDailyIngredientDetailMap,
     getIngredientBaselineDetailMap,
     getIngredientBaselineDetailMaps,
+    getMemberSkillStats,
     getRecipeFinalEnergy,
+    getSneakySnackingEnergy,
     ingredientBaselineSources,
 } from './Pokeday';
 import { pokedayRecipeGroups } from '../data/pokedayRecipes';
@@ -650,5 +652,103 @@ describe('時間モデル（起きている時間→寝ている時間）', () =
         expect(result?.hoursByPokemon[0]).toBeCloseTo(10, 9);
         expect(result?.hoursByPokemon[1]).toBe(0);
         expect(result?.totalDays).toBeCloseTo(10 / 24, 9);
+    });
+});
+
+describe('いつのまに育成のエナジー（getSneakySnackingEnergy）', () => {
+    const parameter = createPokedayHelpParameterWith({
+        helpBonusCount: 0,
+        baseParameter: { event: 'none' },
+    });
+    const makeItem = (pokemonName: string) =>
+        new PokemonBoxItem(
+            new PokemonIv({ pokemonName, level: 60, skillLevel: 1, ingredient: 'AAA' }),
+        );
+
+    test('24時間ではおてつだい全部がきのみになり、食材抽選で薄まらない', () => {
+        const item = makeItem('Venusaur');
+        const result = new PokemonStrength(item.iv, {
+            ...parameter,
+            period: 24,
+        }).calculate();
+        // 既定（タップ常時）ではバッグが埋まらないため、上流の
+        // 混在モデルにいつのまに育成ぶんは無い。
+        expect(result.total.sneakySnacking).toBe(0);
+        expect(result.berryRate).toBeLessThan(1);
+        const { berryEnergy, skillEnergy } = getSneakySnackingEnergy(
+            item,
+            parameter,
+            24,
+        );
+        // 全部きのみ = 混在モデルのきのみエナジー ÷ berryRate。
+        expect(berryEnergy).toBeCloseTo(result.berryStrength / result.berryRate, 2);
+        // 食材抽選で薄まった混在モデルのきのみ分より大きい。
+        expect(berryEnergy).toBeGreaterThan(result.berryStrength);
+        // 食材ゲットSは食材換算系なのでスキル分は0（参考エナジーの定義）。
+        const stats = getMemberSkillStats(item, parameter, 0);
+        expect(stats.skillEnergy).toBe(0);
+        expect(skillEnergy).toBe(0);
+    });
+
+    test('直接エナジーを稼ぐスキルはスキルエナジーが上乗せされる', () => {
+        // ピカチュウ：エナジーチャージS（実エナジーとして数える）。
+        const item = makeItem('Pikachu');
+        const stats = getMemberSkillStats(item, parameter, 0);
+        expect(stats.skillEnergy).toBeGreaterThan(0);
+        const { berryEnergy, skillEnergy } = getSneakySnackingEnergy(
+            item,
+            parameter,
+            24,
+        );
+        expect(skillEnergy).toBeCloseTo(stats.skillEnergy, 2);
+        const result = new PokemonStrength(item.iv, {
+            ...parameter,
+            period: 24,
+        }).calculate();
+        expect(berryEnergy).toBeCloseTo(result.berryStrength / result.berryRate, 2);
+    });
+
+    test('途中の時間では時間帯ごとの回数・スキルを按分する', () => {
+        const item = makeItem('Venusaur');
+        const { awakeHours } = getAwakeAsleepWindow(parameter);
+        const result24 = new PokemonStrength(item.iv, {
+            ...parameter,
+            period: 24,
+        }).calculate();
+        const resultAwake = new PokemonStrength(item.iv, {
+            ...parameter,
+            period: awakeHours,
+        }).calculate();
+        // きのみ1個の単価（混在モデルの内訳から）。
+        const unit =
+            result24.berryStrength /
+            (result24.berryCountPerNormalHelp * result24.berryNormalHelpCount);
+        const hours = 12;
+        const { berryEnergy } = getSneakySnackingEnergy(item, parameter, hours);
+        // 12時間は起きている時間帯の中：回数は起きている時間帯の
+        // 回数 × 12 / 15.5、個数は1回あたりの個数（+補正込み）。
+        expect(berryEnergy).toBeCloseTo(
+            ((resultAwake.total.all * hours) / awakeHours) *
+                result24.berryCountPerNormalHelp *
+                unit,
+            2,
+        );
+        // 0時間では何も得られない。
+        expect(getSneakySnackingEnergy(item, parameter, 0)).toEqual({
+            berryEnergy: 0,
+            skillEnergy: 0,
+        });
+    });
+
+    test('元気満タン前提：パラメータの元気設定がOFFでも最速間隔で数える', () => {
+        const item = makeItem('Venusaur');
+        const parameterOff = createPokedayHelpParameterWith({
+            helpBonusCount: 0,
+            baseParameter: { event: 'none', isEnergyAlwaysFull: false },
+        });
+        const on = getSneakySnackingEnergy(item, parameter, 24);
+        const off = getSneakySnackingEnergy(item, parameterOff, 24);
+        expect(off.berryEnergy).toBeCloseTo(on.berryEnergy, 6);
+        expect(off.skillEnergy).toBeCloseTo(on.skillEnergy, 6);
     });
 });

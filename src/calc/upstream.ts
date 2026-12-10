@@ -36,6 +36,7 @@ export {
 } from "../../upstream/src/util/Energy";
 export { ingredientStrength } from "../../upstream/src/util/PokemonRp";
 export {
+	berryJuiceRate,
 	getIngredientDrawIngredients,
 	getMaxSkillLevel,
 	getSkillSubValue,

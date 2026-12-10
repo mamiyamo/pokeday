@@ -22,6 +22,11 @@ import Paper from "@mui/material/Paper";
 import Select from "@mui/material/Select";
 import Snackbar from "@mui/material/Snackbar";
 import Switch from "@mui/material/Switch";
+import Table from "@mui/material/Table";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Toolbar from "@mui/material/Toolbar";
@@ -47,8 +52,15 @@ import {
 import {
 	calculateBoxRecipeResult,
 	calculateChanceCrewResult,
+	calculateCombinedTables,
+	calculateFillerCrewResult,
 	calculatePotCrewResult,
 	calculateVigorMaintenanceResult,
+	type CombinedScenario,
+	type CombinedScenarioTable,
+	type CombinedTableRow,
+	type VigorCrewMemberResult,
+	type VigorScenarioMain,
 	getIngredientSlotNames,
 	getPotExpansionAmount,
 	getTastyChanceAmount,
@@ -59,28 +71,33 @@ import {
 	loadAutoTeams,
 	loadBoxEntries,
 	loadChanceTeams,
+	loadFillerTeams,
 	loadIngredientEnabled,
 	loadManualTeams,
 	loadPotTeams,
 	loadVigorTeams,
 	migrateAutoTeams,
 	migrateChanceTeams,
+	migrateFillerTeams,
 	migrateManualTeams,
 	migratePotTeams,
 	migrateVigorTeams,
 	pruneAutoTeams,
 	pruneChanceTeams,
+	pruneFillerTeams,
 	pruneManualTeams,
 	prunePotTeams,
 	pruneVigorTeams,
 	resolveAutoTeam,
 	resolveChanceTeam,
+	resolveFillerTeam,
 	resolveManualTeam,
 	resolvePotTeam,
 	resolveVigorTeam,
 	saveAutoTeams,
 	saveBoxEntries,
 	saveChanceTeams,
+	saveFillerTeams,
 	saveIngredientEnabled,
 	saveManualTeams,
 	savePotTeams,
@@ -89,6 +106,8 @@ import {
 	setIngredientEnabled,
 	CHANCE_TEAM_SIZE,
 	DEFAULT_CHANCE_TARGET_ACTIVATIONS,
+	DEFAULT_FILLER_MODE,
+	FILLER_TEAM_SIZE,
 	POT_TEAM_SIZE,
 	RECIPE_TEAM_SIZE,
 	VIGOR_TEAM_SIZE,
@@ -97,6 +116,8 @@ import {
 	type BoxEntry,
 	type BoxRecipeResult,
 	type ChanceTeams,
+	type FillerCrewMode,
+	type FillerTeams,
 	type ManualTeams,
 	type PotTeams,
 	type RecipeIngredientEnabled,
@@ -257,6 +278,8 @@ type RecipeRow = {
 		feasible: boolean;
 		/** クルー全員の必要時間（到達不能・未設定のとき null）。 */
 		hours: number | null;
+		/** クルー全員の合計稼働時間（人時 = T × 人数）。到達不能のとき null。 */
+		totalCrewHours: number | null;
 		/** 推定総発動回数。 */
 		totalActivations: number;
 		/** 24時間でも足りない拡張量。 */
@@ -279,41 +302,42 @@ type RecipeRow = {
 	vigor: {
 		/** 本隊が設定されているかどうか。 */
 		hasTeam: boolean;
-		/** 維持なし（自然な元気曲線）の上限なしLP稼働日数。 */
-		daysWithout: number | null;
-		/** 維持あり（元気は常時満タン）の上限なしLP稼働日数。 */
-		daysWith: number | null;
-		/** 維持で浮く日数。 */
-		daysSaved: number | null;
-		/** 必要回復量（元気ポイント/日）。 */
-		requiredRecovery: number;
 		/** 本隊メンバーの回復量（元気ポイント/日）。 */
 		memberRecoveryOutput: number;
-		/** 回復要員がまかなう残り。 */
-		remainder: number;
-		/** 回復要員が24時間以内にまかなえるかどうか。 */
-		crewFeasible: boolean;
-		/** 回復要員全員の必要時間。 */
-		crewHours: number | null;
-		/** 回復要員の稼働日数。 */
-		crewDays: number | null;
-		/** 24時間でも足りない回復ポイント。 */
-		crewRemainingPoints: number;
-		/** 差し引き（浮く日数 − 要員の日数）。 */
-		netDays: number | null;
-		/** エナジー貢献（差し引き × 維持ありの稼働効率）。 */
-		energyContribution: number | null;
-		/** 回復要員合計の参考エナジー。 */
-		totalReferenceEnergy: number;
-		/** 回復要員ごとの表示情報。 */
-		members: {
-			name: string;
-			idForm: number;
-			level: number;
-			pointsPerActivation: number;
-			hours: number;
-			referenceEnergy: number;
+		/** 下限ごとの結果（95・61の並び）。 */
+		floors: {
+			/** 維持する下限。 */
+			floor: number;
+			/** 必要回復量（元気ポイント/日）。 */
+			requiredRecovery: number;
+			/** 回復要員がまかなう残り。 */
+			remainder: number;
+			/** 回復要員が24時間以内にまかなえるかどうか。 */
+			crewFeasible: boolean;
+			/** 回復要員全員の必要時間。 */
+			crewHours: number | null;
+			/** 回復要員の稼働日数。 */
+			crewDays: number | null;
+			/** 24時間でも足りない回復ポイント。 */
+			crewRemainingPoints: number;
+			/** 回復要員合計の参考エナジー。 */
+			totalReferenceEnergy: number;
+			/** 回復要員ごとの表示情報。 */
+			members: {
+				name: string;
+				idForm: number;
+				level: number;
+				pointsPerActivation: number;
+				hours: number;
+				referenceEnergy: number;
+			}[];
 		}[];
+		/** シナリオごとの本隊の上限なしLP稼働日数。 */
+		scenarioDays: {
+			maintain95: number | null;
+			maintain61: number | null;
+			noRecovery: number | null;
+		};
 	};
 	/** 料理チャンス要員のピッカーに表示中の枠（空き枠は null）。 */
 	chanceSlots: (string | null)[];
@@ -325,13 +349,15 @@ type RecipeRow = {
 		targetReached: boolean;
 		/** クルー全員の必要時間。 */
 		hours: number;
+		/** クルー全員の合計稼働時間（人時 = T × 人数）。 */
+		totalCrewHours: number;
 		/** 推定総発動回数。 */
 		totalActivations: number;
 		/** 持ち越しの開始ボーナス（%）。 */
 		carryoverBonus: number;
-		/** 大成功によるエナジー増加期待値（1日分）。 */
+		/** 要員の限界貢献としてのエナジー増加期待値（1日分）。 */
 		incrementalGain: number;
-		/** 稼働効率（増加期待値 ÷ 稼働日数）。稼働なしのとき null。 */
+		/** 稼働効率（要員の限界貢献 ÷ 稼働日数）。稼働なしのとき null。 */
 		gainPerWorkDay: number | null;
 		/** クルー合計の参考エナジー。 */
 		totalReferenceEnergy: number;
@@ -341,6 +367,51 @@ type RecipeRow = {
 			idForm: number;
 			level: number;
 			chancePerActivation: number;
+			hours: number;
+			referenceEnergy: number;
+		}[];
+		/**
+		 * 本隊のチャンスによる増加期待値（1日分）。チャンス枠の
+		 * 増加期待値には混ぜず、本隊の参考エナジー側に加算する。
+		 */
+		mainChanceGain: number;
+		/** 本隊のチャンス持ちの推定発動回数合計（1日分）。 */
+		mainTeamActivations: number;
+		/** 本隊だけで1日を通して積み上がる確率の合計（%ポイント）。 */
+		mainTeamAccrual: number;
+		/** 本隊だけで食事ごとに積み上がっている確率（%ポイント）。 */
+		mainTeamAccrualAtMeals: number[];
+		/** 本隊のチャンス持ちごとの表示情報。 */
+		mainTeamMembers: {
+			name: string;
+			idForm: number;
+			level: number;
+			chancePerActivation: number;
+			hours: number;
+			activations: number;
+		}[];
+	};
+	/** 合計表（ポケモン×項目、シナリオ別。参考値）。 */
+	tables: CombinedScenarioTable[];
+	/** 余り枠のピッカーに表示中の枠（空き枠は null）。 */
+	fillerSlots: (string | null)[];
+	/** 余り枠の計算モード（枠全体で1つ）。 */
+	fillerMode: FillerCrewMode;
+	/** 余り枠の計算結果（参考値。効率には入らない）。 */
+	filler: {
+		/** 余り時間（人日）。本隊の日数が出ないとき null。 */
+		remainingDays: number | null;
+		/** 要員が埋めた合計日数（人日）。 */
+		totalDays: number;
+		/** 要員合計の参考エナジー。 */
+		totalReferenceEnergy: number;
+		/** うち鍋の隙間食材ぶんのエナジー合計（モード「抽選する」のみ）。 */
+		totalIngredientEnergy: number;
+		/** メンバーごとの表示情報。 */
+		members: {
+			name: string;
+			idForm: number;
+			level: number;
 			hours: number;
 			referenceEnergy: number;
 		}[];
@@ -550,8 +621,11 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 						<Typography variant="body2" color="text.secondary">
 							合計{pot.requiredActivations}回・
 							{pot.hours?.toFixed(1)}時間で到達します
+							{pot.totalCrewHours !== null &&
+								pot.totalCrewHours > 0 &&
+								`（合計${pot.totalCrewHours.toFixed(1)}時間・${pot.members.length}人分）`}
 							{pot.totalReferenceEnergy > 0 &&
-								`（参考エナジー合計 ${formatNumber(pot.totalReferenceEnergy)}）`}
+								`・参考エナジー合計 ${formatNumber(pot.totalReferenceEnergy)}`}
 						</Typography>
 					) : pot.remainingShortfall > 0 ? (
 						<Typography variant="body2" color="error.main">
@@ -701,7 +775,10 @@ type ChanceCrewSectionProps = {
 
 /** 料理チャンス要員の表示と2枠の選択＋目標発動回数。
  * 目標回数に到達するまでの時間（全員同じ）と、大成功による
- * エナジー増加期待値・稼働効率を出す。稼働効率には入らない参考値。 */
+ * エナジー増加期待値・稼働効率を出す。稼働効率には入らない参考値。
+ * 本隊にチャンス持ちがいる場合は、本隊だけで積み上がる量
+ * （発動回数・確率）もあわせて出す。本隊分の増加期待値は
+ * ここには混ぜず、本隊の参考エナジー側に加算する。 */
 const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 	row,
 	chancePickerItems,
@@ -715,10 +792,60 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 				<Typography variant="subtitle2">料理チャンス要員</Typography>
 				<Chip label="参考" size="small" variant="outlined" />
 			</Box>
+			{chance.mainTeamMembers.length > 0 && (
+				<>
+					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+						本隊のチャンス：1日約
+						{formatShortfallCount(chance.mainTeamActivations)}
+						回発動・確率 +
+						{formatShortfallCount(chance.mainTeamAccrual)}
+						%まで積み上げ（朝食 +
+						{formatShortfallCount(chance.mainTeamAccrualAtMeals[0] ?? 0)}
+						%／昼食 +
+						{formatShortfallCount(chance.mainTeamAccrualAtMeals[1] ?? 0)}
+						%／夕食 +
+						{formatShortfallCount(chance.mainTeamAccrualAtMeals[2] ?? 0)}
+						%・大成功でリセット）
+					</Typography>
+					<Box
+						sx={{
+							display: "flex",
+							flexWrap: "wrap",
+							gap: 1,
+							alignItems: "center",
+							mt: 0.25,
+						}}
+					>
+						{chance.mainTeamMembers.map((member) => (
+							<Box
+								key={member.idForm + member.name + member.level}
+								sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+							>
+								<PokemonIconView
+									idForm={member.idForm}
+									size={28}
+									label={member.name}
+								/>
+								<Typography variant="body2">
+									{member.name} Lv{member.level}（本隊）
+								</Typography>
+								<Typography variant="body2">
+									+{member.chancePerActivation}%/回
+								</Typography>
+								<Typography variant="body2">
+									{member.hours.toFixed(1)}時間
+								</Typography>
+							</Box>
+						))}
+					</Box>
+				</>
+			)}
 			{chance.members.length === 0 ? (
-				<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-					料理チャンス要員が未設定です。
-				</Typography>
+				chance.mainTeamMembers.length === 0 ? (
+					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+						料理チャンス要員が未設定です。
+					</Typography>
+				) : null
 			) : (
 				<>
 					{chance.targetReached ? (
@@ -891,10 +1018,6 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 	const vigor = row.vigor;
 	const formatDays2 = (value: number | null): string =>
 		value === null ? "—" : value.toFixed(2);
-	const formatSignedDays = (value: number): string =>
-		`${value >= 0 ? "+" : ""}${value.toFixed(2)}日`;
-	const formatSignedNumber = (value: number): string =>
-		`${value >= 0 ? "+" : ""}${formatNumber(value)}`;
 	return (
 		<Box sx={{ mt: 1.5 }} data-testid={`vigor-maintenance-${row.recipe.name}`}>
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
@@ -908,85 +1031,84 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 			) : (
 				<>
 					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-						維持なし {formatDays2(vigor.daysWithout)}日 / 維持あり{" "}
-						{formatDays2(vigor.daysWith)}日 / 差{" "}
-						{vigor.daysSaved === null
-							? "—"
-							: formatSignedDays(vigor.daysSaved)}
+						本隊の稼働日数（上限なしLP）：95維持{" "}
+						{formatDays2(vigor.scenarioDays.maintain95)}日 / 61維持{" "}
+						{formatDays2(vigor.scenarioDays.maintain61)}日 / 回復隊なし{" "}
+						{formatDays2(vigor.scenarioDays.noRecovery)}日
 					</Typography>
-					<Typography variant="body2" color="text.secondary">
-						必要回復量 {formatShortfallCount(vigor.requiredRecovery)}
-						（本隊の回復 −{formatShortfallCount(vigor.memberRecoveryOutput)}）
-					</Typography>
-					{vigor.remainder <= 0 ? (
-						<Typography variant="body2" color="text.secondary">
-							本隊の回復でまかなえます。
-						</Typography>
-					) : vigor.members.length === 0 ? (
-						<Typography variant="body2" color="error.main">
-							回復要員が未設定です（あと
-							{formatShortfallCount(vigor.remainder)}
-							ポイント必要です）
-						</Typography>
-					) : vigor.crewFeasible ? (
-						<Typography variant="body2" color="text.secondary">
-							回復要員：約{vigor.crewHours?.toFixed(1)}時間
-							{vigor.crewDays !== null &&
-								`（${vigor.crewDays.toFixed(2)}日）`}
-							{vigor.totalReferenceEnergy > 0 &&
-								`・参考エナジー合計 ${formatNumber(vigor.totalReferenceEnergy)}`}
-						</Typography>
-					) : (
-						<Typography variant="body2" color="error.main">
-							24時間でも
-							{formatShortfallCount(vigor.crewRemainingPoints)}
-							ポイント足りません
-						</Typography>
-					)}
-					{vigor.members.length > 0 && (
-						<Box
-							sx={{
-								display: "flex",
-								flexWrap: "wrap",
-								gap: 1,
-								alignItems: "center",
-								mt: 0.25,
-							}}
-						>
-							{vigor.members.map((member) => (
+					{vigor.floors.map((floorResult) => (
+						<Box key={floorResult.floor} sx={{ mt: 0.5 }}>
+							<Typography variant="body2" color="text.secondary">
+								{floorResult.floor}維持：必要回復量{" "}
+								{formatShortfallCount(floorResult.requiredRecovery)}
+								（本隊の回復 −
+								{formatShortfallCount(vigor.memberRecoveryOutput)}）
+							</Typography>
+							{floorResult.remainder <= 0 ? (
+								<Typography variant="body2" color="text.secondary">
+									本隊の回復でまかなえます。
+								</Typography>
+							) : floorResult.members.length === 0 ? (
+								<Typography variant="body2" color="error.main">
+									回復要員が未設定です（あと
+									{formatShortfallCount(floorResult.remainder)}
+									ポイント必要です）
+								</Typography>
+							) : floorResult.crewFeasible ? (
+								<Typography variant="body2" color="text.secondary">
+									回復要員：約{floorResult.crewHours?.toFixed(1)}時間
+									{floorResult.crewDays !== null &&
+										`（${floorResult.crewDays.toFixed(2)}日）`}
+									{floorResult.totalReferenceEnergy > 0 &&
+										`・参考エナジー合計 ${formatNumber(floorResult.totalReferenceEnergy)}`}
+								</Typography>
+							) : (
+								<Typography variant="body2" color="error.main">
+									24時間でも
+									{formatShortfallCount(floorResult.crewRemainingPoints)}
+									ポイント足りません
+								</Typography>
+							)}
+							{floorResult.members.length > 0 && (
 								<Box
-									key={member.idForm + member.name + member.level}
-									sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+									sx={{
+										display: "flex",
+										flexWrap: "wrap",
+										gap: 1,
+										alignItems: "center",
+										mt: 0.25,
+									}}
 								>
-									<PokemonIconView
-										idForm={member.idForm}
-										size={28}
-										label={member.name}
-									/>
-									<Typography variant="body2">
-										{member.name} Lv{member.level}
-									</Typography>
-									<Typography variant="body2">
-										回復{formatShortfallCount(member.pointsPerActivation)}/回
-									</Typography>
-									<Typography variant="body2">
-										{member.hours.toFixed(1)}時間
-									</Typography>
-									{member.hours > 0 && (
-										<Typography variant="body2" color="text.secondary">
-											参考 {formatNumber(member.referenceEnergy)}
-										</Typography>
-									)}
+									{floorResult.members.map((member) => (
+										<Box
+											key={member.idForm + member.name + member.level}
+											sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+										>
+											<PokemonIconView
+												idForm={member.idForm}
+												size={28}
+												label={member.name}
+											/>
+											<Typography variant="body2">
+												{member.name} Lv{member.level}
+											</Typography>
+											<Typography variant="body2">
+												回復{formatShortfallCount(member.pointsPerActivation)}/回
+											</Typography>
+											<Typography variant="body2">
+												{member.hours.toFixed(1)}時間
+											</Typography>
+											{member.hours > 0 && (
+												<Typography variant="body2" color="text.secondary">
+													参考 {formatNumber(member.referenceEnergy)}
+												</Typography>
+											)}
+										</Box>
+									))}
 								</Box>
-							))}
+							)}
 						</Box>
-					)}
-					{vigor.netDays !== null && vigor.energyContribution !== null && (
-						<Typography variant="body2" color="text.secondary">
-							差し引き {formatSignedDays(vigor.netDays)} → エナジー貢献{" "}
-							{formatSignedNumber(vigor.energyContribution)}
-						</Typography>
-					)}
+					))}
 				</>
 			)}
 			{(vigorPickerItems.length > 0 ||
@@ -1067,6 +1189,464 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 	);
 });
 
+type FillerCrewSectionProps = {
+	row: RecipeRow;
+	/** 余り枠の候補（制限なし：チェック済みボックス項目すべて）。 */
+	fillerPickerItems: PokemonBoxItem[];
+	onFillerSlotChange: (
+		recipeName: string,
+		slotIndex: number,
+		value: string,
+		currentSlots: (string | null)[],
+	) => void;
+	onFillerModeChange: (
+		recipeName: string,
+		mode: FillerCrewMode,
+		currentSlots: (string | null)[],
+	) => void;
+};
+
+/** 余り枠の表示と2枠の選択。1日の上限5人日から、本隊と各要員が
+ * 使った日数を差し引いた余り時間を、先頭から順に埋める要員を
+ * 置き（1匹あたり最大24時間）、参考エナジーと稼働効率を出す。
+ * 稼働効率には入らない参考値。 */
+const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
+	row,
+	fillerPickerItems,
+	onFillerSlotChange,
+	onFillerModeChange,
+}: FillerCrewSectionProps): React.JSX.Element {
+	const filler = row.filler;
+	const isDrawMode = row.fillerMode === "draw";
+	return (
+		<Box sx={{ mt: 1.5 }} data-testid={`filler-crew-${row.recipe.name}`}>
+			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+				<Typography variant="subtitle2">余り枠</Typography>
+				<Chip label="参考" size="small" variant="outlined" />
+				<FormControlLabel
+					control={
+						<Switch
+							size="small"
+							checked={isDrawMode}
+							onChange={(event) =>
+								onFillerModeChange(
+									row.recipe.name,
+									event.target.checked ? "draw" : "sneaky",
+									row.fillerSlots,
+								)
+							}
+							slotProps={{
+								input: {
+									"aria-label": `余り枠のモード切替（${row.recipe.name}）`,
+								},
+							}}
+						/>
+					}
+					label={
+						isDrawMode
+							? "抽選する（全部あり）"
+							: "いつのまに育成（きのみだけ）"
+					}
+				/>
+			</Box>
+			{filler.remainingDays === null ? (
+				<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+					本隊が集め切れないため、余り時間は出せません。
+				</Typography>
+			) : (
+				<>
+					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+						余り時間 {filler.remainingDays.toFixed(2)}日
+						{filler.remainingDays <= 0 &&
+							"（5人日を使い切っています）"}
+					</Typography>
+					{filler.members.length === 0 ? (
+						<Typography variant="body2" color="text.secondary">
+							余り枠が未設定です。
+						</Typography>
+					) : (
+						<>
+							<Box
+								sx={{
+									display: "flex",
+									flexWrap: "wrap",
+									gap: 1,
+									alignItems: "center",
+									mt: 0.25,
+								}}
+							>
+								{filler.members.map((member) => (
+									<Box
+										key={member.idForm + member.name + member.level}
+										sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+									>
+										<PokemonIconView
+											idForm={member.idForm}
+											size={28}
+											label={member.name}
+										/>
+										<Typography variant="body2">
+											{member.name} Lv{member.level}
+										</Typography>
+										<Typography variant="body2">
+											{member.hours.toFixed(1)}時間
+										</Typography>
+										{member.hours > 0 && (
+											<Typography variant="body2" color="text.secondary">
+												参考 {formatNumber(member.referenceEnergy)}
+												（稼働効率{" "}
+												{formatNumber(
+													member.referenceEnergy / (member.hours / 24),
+												)}
+												）
+											</Typography>
+										)}
+									</Box>
+								))}
+							</Box>
+							{filler.totalDays > 0 && (
+								<Typography variant="body2" color="text.secondary">
+									合計 {filler.totalDays.toFixed(2)}
+									日・参考エナジー合計{" "}
+									{formatNumber(filler.totalReferenceEnergy)}
+									（稼働効率{" "}
+									{formatNumber(
+										filler.totalReferenceEnergy / filler.totalDays,
+									)}
+									）
+								</Typography>
+							)}
+							{isDrawMode && filler.totalIngredientEnergy > 0 && (
+								<Typography variant="body2" color="text.secondary">
+									うち鍋の隙間食材{" "}
+									{formatNumber(filler.totalIngredientEnergy)}
+								</Typography>
+							)}
+						</>
+					)}
+				</>
+			)}
+			<Box
+				sx={{
+					display: "grid",
+					gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+					gap: 1,
+					mt: 1,
+				}}
+			>
+				{row.fillerSlots.map((slotValue, slotIndex) => {
+					const chosenElsewhere = new Set(
+						row.fillerSlots.filter((_, index) => index !== slotIndex),
+					);
+					return (
+						<FormControl key={slotIndex} size="small" fullWidth>
+							<InputLabel>{`余り枠${slotIndex + 1}`}</InputLabel>
+							<Select
+								label={`余り枠${slotIndex + 1}`}
+								value={slotValue ?? ""}
+								onChange={(e) =>
+									onFillerSlotChange(
+										row.recipe.name,
+										slotIndex,
+										e.target.value,
+										row.fillerSlots,
+									)
+								}
+							>
+								<MenuItem value="">
+									<em>なし</em>
+								</MenuItem>
+								{fillerPickerItems
+									.filter((item) => {
+										const serialized = item.serialize();
+										return (
+											serialized === slotValue ||
+											!chosenElsewhere.has(serialized)
+										);
+									})
+									.map((item) => (
+										<MenuItem
+											key={item.serialize()}
+											value={item.serialize()}
+										>
+											<Box
+												sx={{
+													display: "flex",
+													alignItems: "center",
+													gap: 1,
+													flexWrap: "wrap",
+												}}
+											>
+												<PokemonIconView
+													idForm={item.iv.idForm}
+													size={28}
+													label={pokemonLabel(item.iv.pokemonName)}
+												/>
+												<Typography variant="body2">
+													{pokemonLabel(item.iv.pokemonName)}{" "}
+													Lv{item.iv.level}
+												</Typography>
+											</Box>
+										</MenuItem>
+									))}
+							</Select>
+						</FormControl>
+					);
+				})}
+			</Box>
+		</Box>
+	);
+});
+
+type CombinedTablesSectionProps = {
+	row: RecipeRow;
+};
+
+const COMBINED_SCENARIO_LABELS: Record<CombinedScenario, string> = {
+	maintain95: "95維持",
+	maintain61: "61維持",
+	noRecovery: "回復隊なし",
+};
+
+const COMBINED_ROLE_LABELS: Record<CombinedTableRow["role"], string> = {
+	main: "本隊",
+	pot: "鍋",
+	chance: "チャンス",
+	vigor: "回復",
+	filler: "余り",
+};
+
+/** 合計表1つぶんの描画（ポケモン × 項目）。 */
+function CombinedScenarioTableView({
+	table,
+}: {
+	table: CombinedScenarioTable;
+}): React.JSX.Element {
+	const cell = (value: number): string =>
+		value === 0 ? "—" : formatNumber(value);
+	const sums = table.rows.reduce(
+		(acc, row) => ({
+			berry: acc.berry + row.berryEnergy,
+			skill: acc.skill + row.skillEnergy,
+			ingredient: acc.ingredient + row.ingredientEnergy,
+			cooking: acc.cooking + row.cookingEnergy,
+			chance: acc.chance + row.chanceGain,
+		}),
+		{ berry: 0, skill: 0, ingredient: 0, cooking: 0, chance: 0 },
+	);
+	return (
+		<Box>
+			<Box sx={{ overflowX: "auto" }}>
+				<Table size="small">
+					<TableHead>
+						<TableRow>
+							<TableCell>ポケモン</TableCell>
+							<TableCell align="right">きのみ</TableCell>
+							<TableCell align="right">スキル</TableCell>
+							<TableCell align="right">あまり食材</TableCell>
+							<TableCell align="right">料理</TableCell>
+							<TableCell align="right">チャンス</TableCell>
+							<TableCell align="right">合計</TableCell>
+							<TableCell align="right">日数</TableCell>
+							<TableCell align="right">効率</TableCell>
+						</TableRow>
+					</TableHead>
+					<TableBody>
+						{table.rows.map((tableRow, index) => (
+							<TableRow
+								key={
+									tableRow.item === null
+										? `bonus-${index}`
+										: `${tableRow.role}-${tableRow.item.id}-${tableRow.item.iv.idForm}`
+								}
+							>
+								<TableCell>
+									{tableRow.item === null ? (
+										<Typography variant="body2">
+											チームスキルボーナス
+										</Typography>
+									) : (
+										<Box
+											sx={{
+												display: "flex",
+												alignItems: "center",
+												gap: 0.5,
+											}}
+										>
+											<PokemonIconView
+												idForm={tableRow.item.iv.idForm}
+												size={28}
+												label={pokemonLabel(
+													tableRow.item.iv.pokemonName,
+												)}
+											/>
+											<Box>
+												<Typography variant="body2">
+													{pokemonLabel(
+														tableRow.item.iv.pokemonName,
+													)}{" "}
+													Lv{tableRow.item.iv.level}
+												</Typography>
+												<Typography
+													variant="caption"
+													color="text.secondary"
+												>
+													{COMBINED_ROLE_LABELS[tableRow.role]}
+												</Typography>
+											</Box>
+										</Box>
+									)}
+								</TableCell>
+								<TableCell align="right">
+									{cell(tableRow.berryEnergy)}
+								</TableCell>
+								<TableCell align="right">
+									{cell(tableRow.skillEnergy)}
+								</TableCell>
+								<TableCell align="right">
+									{cell(tableRow.ingredientEnergy)}
+								</TableCell>
+								<TableCell align="right">
+									{cell(tableRow.cookingEnergy)}
+								</TableCell>
+								<TableCell align="right">
+									{cell(tableRow.chanceGain)}
+								</TableCell>
+								<TableCell align="right">
+									{formatNumber(tableRow.total)}
+								</TableCell>
+								<TableCell align="right">
+									{tableRow.days === null
+										? "—"
+										: tableRow.days.toFixed(2)}
+								</TableCell>
+								<TableCell align="right">
+									{tableRow.efficiency === null
+										? "—"
+										: formatNumber(tableRow.efficiency)}
+								</TableCell>
+							</TableRow>
+						))}
+						<TableRow>
+							<TableCell>
+								<Typography variant="body2" sx={{ fontWeight: "bold" }}>
+									合計
+								</Typography>
+							</TableCell>
+							<TableCell align="right">{cell(sums.berry)}</TableCell>
+							<TableCell align="right">{cell(sums.skill)}</TableCell>
+							<TableCell align="right">
+								{cell(sums.ingredient)}
+							</TableCell>
+							<TableCell align="right">{cell(sums.cooking)}</TableCell>
+							<TableCell align="right">{cell(sums.chance)}</TableCell>
+							<TableCell align="right">
+								{formatNumber(table.totalEnergy)}
+							</TableCell>
+							<TableCell align="right">
+								{table.totalDays === null
+									? "—"
+									: table.totalDays.toFixed(2)}
+							</TableCell>
+							<TableCell align="right">
+								{table.combinedEfficiency === null
+									? "—"
+									: formatNumber(table.combinedEfficiency)}
+							</TableCell>
+						</TableRow>
+					</TableBody>
+				</Table>
+			</Box>
+			<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+				料理エナジー：大成功なし {formatNumber(table.cookingBaseTotal)} /
+				10%期待値込み {formatNumber(table.cookingExpectedTotal)}
+				（表の料理・合計は10%期待値込み）
+			</Typography>
+			{table.totalDays === null && (
+				<Typography variant="body2" color="error.main">
+					本隊が集め切れないため、合計日数・総合効率は出せません。
+				</Typography>
+			)}
+			{table.vigorCrewFeasible === false && (
+				<Typography variant="body2" color="error.main">
+					回復要員だけではこの下限を維持できません（日数は維持できた前提の値です）。
+				</Typography>
+			)}
+			{table.exceedsFiveDays && (
+				<Typography variant="body2" color="error.main">
+					合計稼働日数が5人日を超えています。
+				</Typography>
+			)}
+		</Box>
+	);
+}
+
+/** 合計表（参考値）：全隊のポケモンを項目別に分けた表。
+ * 主表は95維持前提で、61維持・回復隊なしは折りたたみ。
+ * 3シナリオの総エナジーの比較だけは常時見える。
+ * 見出しの稼働効率には入らない。 */
+const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
+	row,
+}: CombinedTablesSectionProps): React.JSX.Element | null {
+	if (
+		row.tables.length === 0 ||
+		row.tables.every((table) => table.rows.length === 0)
+	) {
+		return null;
+	}
+	const mainTable =
+		row.tables.find((table) => table.scenario === "maintain95") ??
+		row.tables[0]!;
+	const subTables = row.tables.filter(
+		(table) => table.scenario !== "maintain95",
+	);
+	return (
+		<Box sx={{ mt: 1.5 }} data-testid={`combined-summary-${row.recipe.name}`}>
+			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+				<Typography variant="subtitle2">全編成の合計（ポケモン別）</Typography>
+				<Chip label="参考" size="small" variant="outlined" />
+			</Box>
+			{row.tables.map((table) => (
+				<Typography
+					key={table.scenario}
+					variant="body2"
+					color="text.secondary"
+					sx={{ mt: 0.5 }}
+				>
+					{COMBINED_SCENARIO_LABELS[table.scenario]}：総エナジー{" "}
+					{formatNumber(table.totalEnergy)}（大成功なし{" "}
+					{formatNumber(table.totalEnergyNoSuccess)}）
+					{table.totalDays !== null &&
+						`・合計 ${table.totalDays.toFixed(2)}日`}
+					{table.combinedEfficiency !== null &&
+						`・総合効率 ${formatNumber(table.combinedEfficiency)}`}
+					{table.exceedsFiveDays && "（5人日を超過）"}
+				</Typography>
+			))}
+			<CombinedScenarioTableView table={mainTable} />
+			{subTables.map((table) => (
+				<Accordion
+					key={table.scenario}
+					disableGutters
+					elevation={0}
+					sx={{ mt: 1, backgroundColor: "transparent" }}
+					slotProps={{ transition: { timeout: 0, unmountOnExit: true } }}
+				>
+					<AccordionSummary expandIcon={<ExpandMoreIcon />}>
+						<Typography variant="body2">
+							{COMBINED_SCENARIO_LABELS[table.scenario]}の合計表
+						</Typography>
+					</AccordionSummary>
+					<AccordionDetails>
+						<CombinedScenarioTableView table={table} />
+					</AccordionDetails>
+				</Accordion>
+			))}
+		</Box>
+	);
+});
+
+
 type RecipeDetailProps = {
 	row: RecipeRow;
 	mealCount: 1 | 3;
@@ -1088,6 +1668,10 @@ type RecipeDetailProps = {
 	chancePickerItems: PokemonBoxItem[];
 	onChanceSlotChange: ChanceCrewSectionProps["onChanceSlotChange"];
 	onChanceTargetChange: ChanceCrewSectionProps["onChanceTargetChange"];
+	/** 余り枠の候補（制限なし：チェック済みボックス項目すべて）。 */
+	fillerPickerItems: PokemonBoxItem[];
+	onFillerSlotChange: FillerCrewSectionProps["onFillerSlotChange"];
+	onFillerModeChange: FillerCrewSectionProps["onFillerModeChange"];
 	/** そのレシピの食材 ON/OFF（未記録は ON）。 */
 	ingredientEnabled: Partial<Record<string, boolean>>;
 	onIngredientToggle: (
@@ -1118,6 +1702,9 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	chancePickerItems,
 	onChanceSlotChange,
 	onChanceTargetChange,
+	fillerPickerItems,
+	onFillerSlotChange,
+	onFillerModeChange,
 	ingredientEnabled,
 	onIngredientToggle,
 }: RecipeDetailProps): React.JSX.Element {
@@ -1338,11 +1925,15 @@ const RecipeDetail = React.memo(function RecipeDetail({
 							color="text.secondary"
 							sx={{ mt: 0.25 }}
 						>
-							参考エナジー：合計 {formatNumber(row.boxTotalEnergy)}
+							参考エナジー：合計{" "}
+							{formatNumber(row.boxTotalEnergy + row.chance.mainChanceGain)}
 							{row.boxReferenceEnergyPerDay !== null &&
-								`（1日あたり ${formatNumber(row.boxReferenceEnergyPerDay)}）`}
+								row.boxTotalDays !== null &&
+								`（1日あたり ${formatNumber(row.boxReferenceEnergyPerDay + row.chance.mainChanceGain / row.boxTotalDays)}）`}
 							{row.boxTeamSkillBonusEnergy > 0 &&
 								`・スキルボーナス +${formatNumber(row.boxTeamSkillBonusEnergy)}`}
+							{row.chance.mainChanceGain > 0 &&
+								`・うち料理チャンス +${formatNumber(row.chance.mainChanceGain)}`}
 						</Typography>
 					)}
 					<Box
@@ -1435,6 +2026,15 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					onVigorSlotChange={onVigorSlotChange}
 				/>
 			)}
+			{hasCheckedBoxItems && (
+				<RecipeFillerCrew
+					row={row}
+					fillerPickerItems={fillerPickerItems}
+					onFillerSlotChange={onFillerSlotChange}
+					onFillerModeChange={onFillerModeChange}
+				/>
+			)}
+			{hasCheckedBoxItems && <RecipeCombinedTables row={row} />}
 		</Box>
 	);
 });
@@ -1750,6 +2350,9 @@ export default function PokedayApp(): React.JSX.Element {
 		setVigorTeams((prev) =>
 			migrateVigorTeams(prev, boxEntriesRef.current, nextEntries),
 		);
+		setFillerTeams((prev) =>
+			migrateFillerTeams(prev, boxEntriesRef.current, nextEntries),
+		);
 		setBoxEntries(nextEntries);
 	}, []);
 
@@ -1798,10 +2401,19 @@ export default function PokedayApp(): React.JSX.Element {
 		saveVigorTeams(vigorTeams);
 	}, [vigorTeams]);
 
+	// 余り枠：localStorage（キー PokedayFillerTeams）から読み込み、
+	// 変更時に保存する。参考値専用。
+	const [fillerTeams, setFillerTeams] = React.useState<FillerTeams>(() =>
+		loadFillerTeams(),
+	);
+	React.useEffect(() => {
+		saveFillerTeams(fillerTeams);
+	}, [fillerTeams]);
+
 	// ボックスのプロファイル（複数ボックス）。アクティブな
 	// プロファイルのデータは従来のフラットキーにあり、切り替え時は
 	// profiles.ts がフラットキーと退避データを入れ替える。
-	// ここでは入れ替え後に6つの状態を読み直すだけ（保存用 effect が
+	// ここでは入れ替え後に7つの状態を読み直すだけ（保存用 effect が
 	// 読み直した内容をそのままフラットキーへ書き戻すが無害）。
 	const [profilesState, setProfilesState] =
 		React.useState<BoxProfilesState>(() => loadBoxProfiles());
@@ -1828,6 +2440,7 @@ export default function PokedayApp(): React.JSX.Element {
 		setPotTeams(loadPotTeams());
 		setChanceTeams(loadChanceTeams());
 		setVigorTeams(loadVigorTeams());
+		setFillerTeams(loadFillerTeams());
 	}, []);
 	const handleSwitchProfile = (id: string) => {
 		const next = switchBoxProfile(profilesState, id);
@@ -1889,6 +2502,7 @@ export default function PokedayApp(): React.JSX.Element {
 		setPotTeams((prev) => prunePotTeams(prev, boxEntries));
 		setChanceTeams((prev) => pruneChanceTeams(prev, boxEntries));
 		setVigorTeams((prev) => pruneVigorTeams(prev, boxEntries));
+		setFillerTeams((prev) => pruneFillerTeams(prev, boxEntries));
 	}, [boxEntries]);
 
 	// 計算の「候補」にチェックしたポケモンだけを使う。
@@ -2107,6 +2721,7 @@ export default function PokedayApp(): React.JSX.Element {
 						totalEnergy: null,
 						referenceEnergyPerDay: null,
 						potExpansionCredit: 0,
+						mainTeamChanceSources: [],
 					};
 				} else {
 					const snapshotRecipe = {
@@ -2159,6 +2774,11 @@ export default function PokedayApp(): React.JSX.Element {
 					crew: chanceTeam.members,
 					targetActivations: chanceTeam.targetActivations,
 					helpParameter,
+					// 本隊のチャンス持ちの発動も確率の積み上げに含める
+					// （本隊の鍋拡張クレジットと同じ考え方）。本隊分の
+					// 増加期待値は mainChanceGain として切り出し、
+					// 本隊の参考エナジー側に加算する。
+					mainTeamChance: boxResult.mainTeamChanceSources,
 				});
 				// 元気維持（参考値）：現在の本隊について、元気の前提が
 				// 違う2シナリオの上限なしLP日数と、維持に必要な
@@ -2183,6 +2803,77 @@ export default function PokedayApp(): React.JSX.Element {
 					helpParameter,
 					crew: vigorCrewItems,
 					dataCache: vigorDataCacheRef.current.cache,
+				});
+				// 余り枠（参考値）：シナリオごとに「使った日数の
+				// 合計」を出し、5人日から引いた残りを余り時間と
+				// する。本隊の日数が出ないシナリオでは余りも
+				// 定義できない。余り枠セクションの表示には主表
+				// （95維持）の結果を使う。
+				const fillerSetting = fillerTeams[recipe.name];
+				const fillerCrewItems = resolveFillerTeam(
+					fillerSetting?.slots,
+					checkedBoxItems,
+				);
+				const potUsedDays =
+					potResult.members.reduce(
+						(sum, member) => sum + member.hours,
+						0,
+					) / 24;
+				const chanceUsedDays = chanceResult.totalCrewHours / 24;
+				const fillerForScenario = (
+					main: VigorScenarioMain,
+					crew: VigorCrewMemberResult[],
+				) => {
+					const usedDays =
+						main.totalDays === null
+							? null
+							: main.totalDays +
+								potUsedDays +
+								chanceUsedDays +
+								crew.reduce(
+									(sum, member) => sum + member.hours,
+									0,
+								) /
+									24;
+					return calculateFillerCrewResult({
+						remainingDays:
+							usedDays === null
+								? null
+								: Math.max(0, 5 - usedDays),
+						crew: fillerCrewItems,
+						helpParameter,
+						mode: fillerSetting?.mode ?? DEFAULT_FILLER_MODE,
+						dishParameter: parameter,
+					});
+				};
+				const filler95 = fillerForScenario(
+					vigorResult.maintain95.main,
+					vigorResult.maintain95.crew,
+				);
+				const filler61 = fillerForScenario(
+					vigorResult.maintain61.main,
+					vigorResult.maintain61.crew,
+				);
+				const fillerNoRecovery = fillerForScenario(
+					vigorResult.noCrewMain,
+					[],
+				);
+				const fillerResult = filler95;
+				// 合計表（参考値）：ポケモン × 項目の表を
+				// シナリオ別に作る。見出しの数字には一切入れない。
+				const tables = calculateCombinedTables({
+					team: boxResult.team,
+					finalEnergy,
+					mealCount,
+					greatSuccessExpectedEnergy,
+					vigor: vigorResult,
+					pot: potResult,
+					chance: chanceResult,
+					fillers: {
+						maintain95: filler95,
+						maintain61: filler61,
+						noRecovery: fillerNoRecovery,
+					},
 				});
 				return {
 					recipe,
@@ -2241,6 +2932,7 @@ export default function PokedayApp(): React.JSX.Element {
 						requiredActivations: potResult.requiredActivations,
 						feasible: potResult.feasible,
 						hours: potResult.hours,
+						totalCrewHours: potResult.totalCrewHours,
 						totalActivations: potResult.totalActivations,
 						remainingShortfall: potResult.remainingShortfall,
 						totalReferenceEnergy: potResult.totalReferenceEnergy,
@@ -2259,27 +2951,33 @@ export default function PokedayApp(): React.JSX.Element {
 					),
 					vigor: {
 						hasTeam: vigorResult.hasTeam,
-						daysWithout: vigorResult.daysWithout,
-						daysWith: vigorResult.daysWith,
-						daysSaved: vigorResult.daysSaved,
-						requiredRecovery: vigorResult.requiredRecovery,
 						memberRecoveryOutput: vigorResult.memberRecoveryOutput,
-						remainder: vigorResult.remainder,
-						crewFeasible: vigorResult.crewFeasible,
-						crewHours: vigorResult.crewHours,
-						crewDays: vigorResult.crewDays,
-						crewRemainingPoints: vigorResult.crewRemainingPoints,
-						netDays: vigorResult.netDays,
-						energyContribution: vigorResult.energyContribution,
-						totalReferenceEnergy: vigorResult.crewTotalReferenceEnergy,
-						members: vigorResult.crew.map((member) => ({
-							name: pokemonLabel(member.item.iv.pokemonName),
-							idForm: member.item.iv.idForm,
-							level: member.item.iv.level,
-							pointsPerActivation: member.pointsPerActivation,
-							hours: member.hours,
-							referenceEnergy: member.referenceEnergy,
-						})),
+						floors: [vigorResult.maintain95, vigorResult.maintain61].map(
+							(floorResult) => ({
+								floor: floorResult.floor,
+								requiredRecovery: floorResult.requiredRecovery,
+								remainder: floorResult.remainder,
+								crewFeasible: floorResult.crewFeasible,
+								crewHours: floorResult.crewHours,
+								crewDays: floorResult.crewDays,
+								crewRemainingPoints: floorResult.crewRemainingPoints,
+								totalReferenceEnergy:
+									floorResult.crewTotalReferenceEnergy,
+								members: floorResult.crew.map((member) => ({
+									name: pokemonLabel(member.item.iv.pokemonName),
+									idForm: member.item.iv.idForm,
+									level: member.item.iv.level,
+									pointsPerActivation: member.pointsPerActivation,
+									hours: member.hours,
+									referenceEnergy: member.referenceEnergy,
+								})),
+							}),
+						),
+						scenarioDays: {
+							maintain95: vigorResult.maintain95.main.totalDays,
+							maintain61: vigorResult.maintain61.main.totalDays,
+							noRecovery: vigorResult.noCrewMain.totalDays,
+						},
 					},
 					chanceSlots: Array.from(
 						{ length: CHANCE_TEAM_SIZE },
@@ -2289,6 +2987,7 @@ export default function PokedayApp(): React.JSX.Element {
 					chance: {
 						targetReached: chanceResult.targetReached,
 						hours: chanceResult.hours,
+						totalCrewHours: chanceResult.totalCrewHours,
 						totalActivations: chanceResult.totalActivations,
 						carryoverBonus: chanceResult.carryoverBonus,
 						incrementalGain: chanceResult.incrementalGain,
@@ -2299,6 +2998,41 @@ export default function PokedayApp(): React.JSX.Element {
 							idForm: member.item.iv.idForm,
 							level: member.item.iv.level,
 							chancePerActivation: member.chancePerActivation,
+							hours: member.hours,
+							referenceEnergy: member.referenceEnergy,
+						})),
+						mainChanceGain: chanceResult.mainChanceGain,
+						mainTeamActivations: chanceResult.mainTeamActivations,
+						mainTeamAccrual: chanceResult.mainTeamAccrual,
+						mainTeamAccrualAtMeals: chanceResult.mainTeamAccrualAtMeals,
+						mainTeamMembers: chanceResult.mainTeamMembers.map(
+							(member) => ({
+								name: pokemonLabel(member.item.iv.pokemonName),
+								idForm: member.item.iv.idForm,
+								level: member.item.iv.level,
+								chancePerActivation: member.chancePerActivation,
+								hours: member.hours,
+								activations: member.activations,
+							}),
+						),
+					},
+					// 合計表（参考値）：ポケモン × 項目の表
+					// （シナリオ別）。見出しの数字には一切入れない。
+					tables,
+					fillerSlots: Array.from(
+						{ length: FILLER_TEAM_SIZE },
+						(_, index) => fillerCrewItems[index]?.serialize() ?? null,
+					),
+					fillerMode: fillerSetting?.mode ?? DEFAULT_FILLER_MODE,
+					filler: {
+						remainingDays: fillerResult.remainingDays,
+						totalDays: fillerResult.totalDays,
+						totalReferenceEnergy: fillerResult.totalReferenceEnergy,
+						totalIngredientEnergy: fillerResult.totalIngredientEnergy,
+						members: fillerResult.members.map((member) => ({
+							name: pokemonLabel(member.item.iv.pokemonName),
+							idForm: member.item.iv.idForm,
+							level: member.item.iv.level,
 							hours: member.hours,
 							referenceEnergy: member.referenceEnergy,
 						})),
@@ -2324,6 +3058,7 @@ export default function PokedayApp(): React.JSX.Element {
 		potTeams,
 		chanceTeams,
 		vigorTeams,
+		fillerTeams,
 		potCapacity,
 		helpSettings.isGoodCampTicketSet,
 		recipeCategoryFilter,
@@ -2504,6 +3239,68 @@ export default function PokedayApp(): React.JSX.Element {
 					delete next[recipeName];
 				} else {
 					next[recipeName] = nextSlots;
+				}
+				return next;
+			});
+		},
+		[],
+	);
+
+	// 余り枠の枠を変更する。モードは保持し、全枠「なし」で
+	// モードも既定値の場合だけキーを消す（保存側の
+	// loadFillerTeams と同じ規則）。
+	const handleFillerSlotChange = React.useCallback(
+		(
+			recipeName: string,
+			slotIndex: number,
+			value: string,
+			currentSlots: (string | null)[],
+		) => {
+			setFillerTeams((prev) => {
+				const nextSlots = Array.from(
+					{ length: FILLER_TEAM_SIZE },
+					(_, index) => currentSlots[index] ?? null,
+				);
+				nextSlots[slotIndex] = value === "" ? null : value;
+				const mode = prev[recipeName]?.mode ?? DEFAULT_FILLER_MODE;
+				const next = { ...prev };
+				if (
+					nextSlots.every((slot) => slot === null) &&
+					mode === DEFAULT_FILLER_MODE
+				) {
+					delete next[recipeName];
+				} else {
+					next[recipeName] = { slots: nextSlots, mode };
+				}
+				return next;
+			});
+		},
+		[],
+	);
+
+	// 余り枠の計算モードを変更する。枠は保持し、全枠「なし」で
+	// 既定モードに戻した場合はキーを消す。
+	const handleFillerModeChange = React.useCallback(
+		(
+			recipeName: string,
+			mode: FillerCrewMode,
+			currentSlots: (string | null)[],
+		) => {
+			setFillerTeams((prev) => {
+				const next = { ...prev };
+				if (
+					currentSlots.every((slot) => slot === null) &&
+					mode === DEFAULT_FILLER_MODE
+				) {
+					delete next[recipeName];
+				} else {
+					next[recipeName] = {
+						slots: Array.from(
+							{ length: FILLER_TEAM_SIZE },
+							(_, index) => currentSlots[index] ?? null,
+						),
+						mode,
+					};
 				}
 				return next;
 			});
@@ -3027,6 +3824,9 @@ export default function PokedayApp(): React.JSX.Element {
 									vigorPickerItems={vigorPickerItems}
 									onVigorSlotChange={handleVigorSlotChange}
 									onChanceTargetChange={handleChanceTargetChange}
+									fillerPickerItems={pickerBoxItems}
+									onFillerSlotChange={handleFillerSlotChange}
+									onFillerModeChange={handleFillerModeChange}
 									ingredientEnabled={
 										ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 									}
