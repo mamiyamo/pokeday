@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 最小UIのスモークテスト：計算が走り、レシピ表が表示されること。
+// 最小UIのスモークテスト：計算が走り、レシピ一覧が表示されること。
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import PokedayApp from "./PokedayApp";
@@ -39,18 +39,54 @@ function stubMatchMedia(matchesNarrow: boolean) {
 	);
 }
 
+/** レシピカード（アコーディオン）を料理名から取得する。
+ * 見出しの統計は常時描画されるが、詳細（チーム・ピッカー・要員
+ * ブロック等）は開いたカードだけ描画される（unmountOnExit）。 */
+function recipeCard(title: string): HTMLElement {
+	return screen
+		.getByText(title)
+		.closest(".MuiAccordion-root") as HTMLElement;
+}
+
+/** レシピカードを開き、カード要素を返す。 */
+function openRecipeCard(title: string): HTMLElement {
+	fireEvent.click(screen.getByText(title));
+	return recipeCard(title);
+}
+
+/** カード見出しの統計（ラベル＋値）の値を返す。 */
+function cardStatValue(title: string, label: string): string | undefined {
+	const labelEl = within(recipeCard(title)).getByText(label);
+	return labelEl.nextElementSibling?.textContent ?? undefined;
+}
+
+/** カード詳細の「合計稼働日数：基準 X ／ 自分 Y」行を分解して返す。 */
+function cardTotalDays(title: string): {
+	baseline: string | undefined;
+	own: string | undefined;
+} {
+	const line =
+		within(recipeCard(title)).getByText(/合計稼働日数：/).textContent ?? "";
+	return {
+		baseline: /基準 (\S+)/.exec(line)?.[1],
+		own: /自分 (\S+)/.exec(line)?.[1],
+	};
+}
+
 describe("PokedayApp", () => {
 	beforeEach(() => {
 		globalThis.localStorage.clear();
 	});
 
-	test("レシピ表が表示される", async () => {
+	test("レシピ一覧が表示される", async () => {
 		render(<PokedayApp />);
 		expect(await screen.findByText(/食材シミュ/)).toBeTruthy();
 		// 初期表示は「チェックしたものだけ」が ON で、初期チェック
 		// （カテゴリごとの上位3品）だけが出る。
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
 		expect(await screen.findByText("くさむすびサラダラップ")).toBeTruthy();
+		// 詳細（基準ポケモン等）は開いたカードだけ描画される。
+		openRecipeCard("しんりょくアボカドグラタン");
 		expect(screen.getAllByText(/基準ポケモン/).length).toBeGreaterThan(0);
 	});
 
@@ -86,11 +122,14 @@ describe("PokedayApp", () => {
 		fireEvent.click(
 			await screen.findByRole("button", { name: "自動編成" }),
 		);
+		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
+		// カードを開いてからチームを確認する。
+		openRecipeCard("みつあつめチョコワッフル");
 		// みつあつめチョコワッフルのチームにフシギバナが表示される。
 		expect((await screen.findAllByText(/自分のチーム：/)).length).toBeGreaterThan(0);
 		expect(screen.getAllByText(/フシギバナ/).length).toBeGreaterThan(0);
-		// 自分の稼働効率の列に数値が入る（ボックスなしの「—」だけではない）。
-		expect(screen.getAllByText("稼働効率（自分）").length).toBe(3);
+		// 各カードの見出しに「稼働効率（自分）」が出る（初期表示9品分）。
+		expect(screen.getAllByText("稼働効率（自分）").length).toBe(9);
 		// 項目7の構造確認：「自分のチーム：」ラベルはメンバーと同じ
 		// flex 行に入っていない（1匹目だけ右にずれる原因だった）。
 		// フシギバナ＋キテルグマを含むチーム表示ブロック（＝チョコ
@@ -155,6 +194,9 @@ describe("PokedayApp", () => {
 			new Set(["いあいぎりすき焼きカレー", "なりきりバケッチャシチュー"]),
 		);
 		render(<PokedayApp />);
+		// 要員ブロックはレシピ詳細の中にあるので、対象2品のカードを開く。
+		openRecipeCard("いあいぎりすき焼きカレー");
+		openRecipeCard("なりきりバケッチャシチュー");
 		// すき焼きカレーは1食101個で容量81を超える。既定の3食では
 		// 必要量60にジバコイル1匹（最大 約32）では届かず、不足表示になる。
 		const block = await screen.findByTestId(
@@ -221,6 +263,9 @@ describe("PokedayApp", () => {
 			}),
 		);
 		render(<PokedayApp />);
+		// 要員ブロックはレシピ詳細の中にあるので、チョコワッフルの
+		// カードを開く。
+		openRecipeCard("みつあつめチョコワッフル");
 		const block = await screen.findByTestId(
 			"chance-crew-みつあつめチョコワッフル",
 		);
@@ -278,6 +323,10 @@ describe("PokedayApp", () => {
 			new Set(["みつあつめチョコワッフル", "なりきりバケッチャシチュー"]),
 		);
 		render(<PokedayApp />);
+		// 元気維持ブロックはレシピ詳細の中にあるので、対象2品の
+		// カードを開く。
+		openRecipeCard("みつあつめチョコワッフル");
+		openRecipeCard("なりきりバケッチャシチュー");
 		const block = await screen.findByTestId(
 			"vigor-maintenance-みつあつめチョコワッフル",
 		);
@@ -306,13 +355,14 @@ describe("PokedayApp", () => {
 	test("食材を「持ち越し」にすると基準の稼働日数が減り、設定が保存される", async () => {
 		render(<PokedayApp />);
 		await screen.findByText("みつあつめチョコワッフル");
-		const row = screen
-			.getByText("みつあつめチョコワッフル")
-			.closest("tr") as HTMLElement;
-		const cells = () => within(row).getAllByRole("cell");
-		// セル順：料理・最終エナジー・大成功期待値・稼働日数（基準）・効率（基準）…
-		const daysBefore = cells()[3]?.textContent;
-		const efficiencyBefore = cells()[4]?.textContent;
+		// 食材トグルはレシピ詳細の中にあるので、カードを開く。
+		openRecipeCard("みつあつめチョコワッフル");
+		// 基準の稼働日数は詳細の「合計稼働日数」行、効率は見出しの統計で見る。
+		const daysBefore = cardTotalDays("みつあつめチョコワッフル").baseline;
+		const efficiencyBefore = cardStatValue(
+			"みつあつめチョコワッフル",
+			"稼働効率（基準）",
+		);
 
 		const toggle = screen.getByLabelText(
 			"みつあつめチョコワッフル honey collect toggle",
@@ -321,8 +371,12 @@ describe("PokedayApp", () => {
 		fireEvent.click(toggle);
 		expect(toggle.checked).toBe(false);
 		// ハチミツが持ち越しになり、基準の稼働日数が減って効率が上がる。
-		expect(cells()[3]?.textContent).not.toBe(daysBefore);
-		expect(cells()[4]?.textContent).not.toBe(efficiencyBefore);
+		expect(cardTotalDays("みつあつめチョコワッフル").baseline).not.toBe(
+			daysBefore,
+		);
+		expect(
+			cardStatValue("みつあつめチョコワッフル", "稼働効率（基準）"),
+		).not.toBe(efficiencyBefore);
 		expect(screen.getAllByText("持ち越し").length).toBeGreaterThan(0);
 		expect(
 			JSON.parse(
@@ -335,7 +389,9 @@ describe("PokedayApp", () => {
 		// 戻すと全 ON になり、保存キーからも消える。
 		fireEvent.click(toggle);
 		expect(toggle.checked).toBe(true);
-		expect(cells()[3]?.textContent).toBe(daysBefore);
+		expect(cardTotalDays("みつあつめチョコワッフル").baseline).toBe(
+			daysBefore,
+		);
 		expect(
 			globalThis.localStorage.getItem(
 				POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
@@ -383,21 +439,21 @@ describe("PokedayApp", () => {
 		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
 		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
 
-		// みつあつめチョコワッフルの表の行。セル順は
-		// 料理・最終エナジー・大成功期待値・稼働日数（基準）・効率（基準）・
-		// 稼働日数（自分）・効率（自分）・差。
-		const row = screen
-			.getByText("みつあつめチョコワッフル")
-			.closest("tr") as HTMLElement;
-		const ownCells = () => within(row).getAllByRole("cell");
+		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
+		// カードを開く。自分の稼働日数は詳細の「合計稼働日数」行、
+		// 効率は見出しの統計で見る。
+		openRecipeCard("みつあつめチョコワッフル");
+		const ownDays = () => cardTotalDays("みつあつめチョコワッフル").own;
+		const ownEfficiency = () =>
+			cardStatValue("みつあつめチョコワッフル", "稼働効率（自分）");
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		const detailText = () =>
 			(picker.parentElement as HTMLElement).textContent ?? "";
 		// 新しい時間モデルでは、このボックスは3食分を全員24時間でも
 		// 集め切れないため、稼働日数（自分）・効率（自分）は「—」で、
 		// 詳細に不足が出る（コーンの不足は 0.3個）。
-		expect(ownCells()[5]?.textContent).toBe("—");
-		expect(ownCells()[6]?.textContent).toBe("—");
+		expect(ownDays()).toBe("—");
+		expect(ownEfficiency()).toBe("—");
 		expect(detailText()).toContain("ワカクサコーン 0.3個");
 
 		const slotComboboxes = () =>
@@ -415,9 +471,9 @@ describe("PokedayApp", () => {
 		pickNone(2);
 
 		// 手動チーム（フシギバナ＋アブソル）では不足が大きく変わる
-		// （コーンの不足が 0.3個 → 83.4個）。表の自分欄は引き続き「—」。
-		expect(ownCells()[5]?.textContent).toBe("—");
-		expect(ownCells()[6]?.textContent).toBe("—");
+		// （コーンの不足が 0.3個 → 83.4個）。カードの自分欄は引き続き「—」。
+		expect(ownDays()).toBe("—");
+		expect(ownEfficiency()).toBe("—");
 		expect(detailText()).toContain("ワカクサコーン 83.4個");
 		expect(within(picker).getByText("手動")).toBeTruthy();
 		expect(
@@ -430,8 +486,8 @@ describe("PokedayApp", () => {
 
 		// 自動に戻すとスナップショットのチームの値に戻り、手動表示が消える。
 		fireEvent.click(within(picker).getByText("自動に戻す"));
-		expect(ownCells()[5]?.textContent).toBe("—");
-		expect(ownCells()[6]?.textContent).toBe("—");
+		expect(ownDays()).toBe("—");
+		expect(ownEfficiency()).toBe("—");
 		expect(detailText()).toContain("ワカクサコーン 0.3個");
 		expect(within(picker).queryByText("手動")).toBeNull();
 		expect(within(picker).queryByText("自動に戻す")).toBeNull();
@@ -486,6 +542,9 @@ describe("PokedayApp", () => {
 		);
 		render(<PokedayApp />);
 		expect(await screen.findByText("みつあつめチョコワッフル")).toBeTruthy();
+		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
+		// カードを開いてからチームを確認する。
+		openRecipeCard("みつあつめチョコワッフル");
 		const teamLabels = await screen.findAllByText(/自分のチーム：/);
 		expect(teamLabels.length).toBeGreaterThan(0);
 		const teamBlock = teamLabels
@@ -526,6 +585,9 @@ describe("PokedayApp", () => {
 		);
 		render(<PokedayApp />);
 		await screen.findByText("みつあつめチョコワッフル");
+		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
+		// カードを開いてからピッカーを確認する。
+		openRecipeCard("みつあつめチョコワッフル");
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		const detail = picker.parentElement as HTMLElement;
 		const accordion = within(detail)
@@ -571,6 +633,9 @@ describe("PokedayApp", () => {
 		);
 		render(<PokedayApp />);
 		await screen.findByText("みつあつめチョコワッフル");
+		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
+		// カードを開いてからピッカーを確認する。
+		openRecipeCard("みつあつめチョコワッフル");
 		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		const detail = picker.parentElement as HTMLElement;
 		expect(within(detail).getAllByText(/ピカチュウ/).length).toBeGreaterThan(0);
@@ -590,7 +655,7 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 		vi.unstubAllGlobals();
 	});
 
-	test("横長の表の代わりにレシピカードが表示され、同じ値が出る", async () => {
+	test("レシピカードが表示され、広い画面と同じ値が出る", async () => {
 		const entries = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
 			(pokemonName) => ({
 				item: new PokemonBoxItem(
@@ -609,14 +674,14 @@ describe("PokedayApp モバイル表示（狭い画面）", () => {
 			serializeBoxEntries(entries),
 		);
 		render(<PokedayApp />);
-		// 表の見出しは出ない。カードの「稼働効率（自分）」ラベルは
+		// 横長の表は出ない。カードの「稼働効率（自分）」ラベルは
 		// 初期表示分（チェックしたものだけ＝初期チェック9品）だけ出る。
 		expect(await screen.findByText("しんりょくアボカドグラタン")).toBeTruthy();
 		expect(screen.queryByText("合計稼働日数（自分）")).toBeNull();
 		expect(screen.getAllByText("稼働効率（自分）")).toHaveLength(9);
 		// 自分のチームは「自動編成」ボタンを押したときだけ組まれる。
 		fireEvent.click(screen.getByRole("button", { name: "自動編成" }));
-		// みつあつめチョコワッフルのカードには、表と同じ自分の値が出る。
+		// みつあつめチョコワッフルのカードには、広い画面と同じ自分の値が出る。
 		// 新しい時間モデルでは3食分を24時間で集め切れないため「—」。
 		const card = screen
 			.getByText("みつあつめチョコワッフル")
@@ -671,21 +736,22 @@ describe("PokedayApp のボックス編集", () => {
 		render(<PokedayApp />);
 		await screen.findByText("みつあつめチョコワッフル");
 
-		const recipeRow = () =>
-			screen
-				.getByText("みつあつめチョコワッフル")
-				.closest("tr") as HTMLElement;
-		const ownCells = () => within(recipeRow()).getAllByRole("cell");
-		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
+		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
+		// カードを開く。ピッカーは再描画で差し替わることがあるため
+		// 都度取り直す。
+		openRecipeCard("みつあつめチョコワッフル");
+		const picker = () =>
+			screen.getByTestId("team-picker-みつあつめチョコワッフル");
 		const detailText = () =>
-			(picker.parentElement as HTMLElement).textContent ?? "";
+			(picker().parentElement as HTMLElement).textContent ?? "";
+		const ownEfficiency = () =>
+			cardStatValue("みつあつめチョコワッフル", "稼働効率（自分）");
 		// 手動チーム（フシギバナ＋アブソル）は3食分を24時間で集め
-		// 切れないため、表の自分欄は「—」で、詳細に不足が出る
+		// 切れないため、カードの自分欄は「—」で、詳細に不足が出る
 		// （ハチミツの不足は 16.9個）。
-		expect(ownCells()[5]?.textContent).toBe("—");
-		expect(ownCells()[6]?.textContent).toBe("—");
+		expect(ownEfficiency()).toBe("—");
 		expect(detailText()).toContain("あまいミツ 16.9個");
-		expect(within(picker).getByText("手動")).toBeTruthy();
+		expect(within(picker()).getByText("手動")).toBeTruthy();
 
 		// ボックス一覧でフシギバナを編集し、Lv60 → Lv30 にする。
 		const listAccordion = screen
@@ -736,10 +802,10 @@ describe("PokedayApp のボックス編集", () => {
 			(entry) => entry.name === "honey",
 		);
 		expect(expectedHoneyShortfall?.count ?? 0).toBeGreaterThan(16.9);
-		expect(ownCells()[5]?.textContent).toBe("—");
+		expect(ownEfficiency()).toBe("—");
 		expect(detailText()).not.toContain("あまいミツ 16.9個");
 		expect(detailText()).toContain("不足：");
-		expect(within(picker).getByText("手動")).toBeTruthy();
+		expect(within(picker()).getByText("手動")).toBeTruthy();
 
 		// 手動チームの参照が編集後のシリアライズ文字列に移行している。
 		const savedTeams = JSON.parse(
@@ -785,9 +851,20 @@ describe("PokedayApp の自動編成ボタン", () => {
 		return entries;
 	}
 
-	function waffleCells() {
-		const row = screen.getByText(WAFFLE).closest("tr") as HTMLElement;
-		return within(row).getAllByRole("cell");
+	/** チョコワッフルのカード見出しに出る「稼働効率（自分）」。 */
+	function waffleOwnEfficiency() {
+		return cardStatValue(WAFFLE, "稼働効率（自分）");
+	}
+
+	/** チョコワッフルのカード詳細に出る合計稼働日数（自分）。
+	 * 詳細は開いたカードだけ描画されるため、先に開いておくこと。 */
+	function waffleOwnDays() {
+		return cardTotalDays(WAFFLE).own;
+	}
+
+	/** チョコワッフルのカード詳細に出る合計稼働日数（基準）。 */
+	function waffleBaselineDays() {
+		return cardTotalDays(WAFFLE).baseline;
 	}
 
 	/** チョコワッフルの「自分のチーム」表示ブロック。
@@ -809,8 +886,11 @@ describe("PokedayApp の自動編成ボタン", () => {
 		await screen.findByText(WAFFLE);
 		expect(screen.getByRole("button", { name: "自動編成" })).toBeTruthy();
 		// 合計稼働日数（自分）・稼働効率（自分）はプレースホルダ。
-		expect(waffleCells()[5]?.textContent).toBe("—");
-		expect(waffleCells()[6]?.textContent).toBe("—");
+		// 詳細は開いたカードだけ描画されるので、カードを開いて確認する
+		// （チームが無い間は、開いても「自分のチーム」は出ない）。
+		openRecipeCard(WAFFLE);
+		expect(waffleOwnDays()).toBe("—");
+		expect(waffleOwnEfficiency()).toBe("—");
 		expect(screen.queryAllByText(/自分のチーム：/)).toHaveLength(0);
 		// スナップショットはまだ保存されていない（空のまま）。
 		expect(
@@ -827,10 +907,11 @@ describe("PokedayApp の自動編成ボタン", () => {
 		render(<PokedayApp />);
 		await screen.findByText(WAFFLE);
 		pressAutoTeam();
+		openRecipeCard(WAFFLE);
 		// 新しい時間モデルでは、このボックスは3食分を全員24時間でも
 		// 集め切れないため、自分の欄は「—」のままで、詳細に不足が出る。
-		expect(waffleCells()[5]?.textContent).toBe("—");
-		expect(waffleCells()[6]?.textContent).toBe("—");
+		expect(waffleOwnDays()).toBe("—");
+		expect(waffleOwnEfficiency()).toBe("—");
 		expect(waffleTeamBlock()).toBeDefined();
 		expect(waffleTeamBlock()?.textContent).toContain("不足：");
 		const saved = JSON.parse(
@@ -851,9 +932,10 @@ describe("PokedayApp の自動編成ボタン", () => {
 		render(<PokedayApp />);
 		await screen.findByText(WAFFLE);
 		pressAutoTeam();
-		const ownDays = waffleCells()[5]?.textContent;
-		const ownEfficiency = waffleCells()[6]?.textContent;
-		const baselineDays = waffleCells()[3]?.textContent;
+		openRecipeCard(WAFFLE);
+		const ownDays = waffleOwnDays();
+		const ownEfficiency = waffleOwnEfficiency();
+		const baselineDays = waffleBaselineDays();
 
 		const toggle = screen.getByLabelText(
 			`${WAFFLE} honey collect toggle`,
@@ -861,15 +943,15 @@ describe("PokedayApp の自動編成ボタン", () => {
 		fireEvent.click(toggle);
 		expect(toggle.checked).toBe(false);
 		// 基準は持ち越し分だけ変わるが、自分はスナップショットのまま。
-		expect(waffleCells()[3]?.textContent).not.toBe(baselineDays);
-		expect(waffleCells()[5]?.textContent).toBe(ownDays);
-		expect(waffleCells()[6]?.textContent).toBe(ownEfficiency);
+		expect(waffleBaselineDays()).not.toBe(baselineDays);
+		expect(waffleOwnDays()).toBe(ownDays);
+		expect(waffleOwnEfficiency()).toBe(ownEfficiency);
 		expect(waffleTeamBlock()).toBeDefined();
 
 		// ONに戻しても自分の数値は元のまま。
 		fireEvent.click(toggle);
-		expect(waffleCells()[5]?.textContent).toBe(ownDays);
-		expect(waffleCells()[6]?.textContent).toBe(ownEfficiency);
+		expect(waffleOwnDays()).toBe(ownDays);
+		expect(waffleOwnEfficiency()).toBe(ownEfficiency);
 	});
 
 	test("(d) 押した後にボックスを編集してもチームは組み直されない（不足だけ変わる）", async () => {
@@ -877,6 +959,7 @@ describe("PokedayApp の自動編成ボタン", () => {
 		render(<PokedayApp />);
 		await screen.findByText(WAFFLE);
 		pressAutoTeam();
+		openRecipeCard(WAFFLE);
 		const blockTextBefore = waffleTeamBlock()?.textContent ?? "";
 		expect(blockTextBefore).toContain("あまいミツ 16.9個");
 
@@ -908,7 +991,7 @@ describe("PokedayApp の自動編成ボタン", () => {
 		// 供給量が下がった分、不足は増える（＝編集は計算に効いている）。
 		expect(block!.textContent).not.toBe(blockTextBefore);
 		expect(block!.textContent).not.toContain("あまいミツ 16.9個");
-		expect(waffleCells()[5]?.textContent).toBe("—");
+		expect(waffleOwnDays()).toBe("—");
 		// スナップショットの参照は編集後の個体に移行している。
 		const editedVenusaur = updateBoxEntry(entries[0]!, {
 			...boxEntryToFormValues(entries[0]!),
@@ -929,7 +1012,8 @@ describe("PokedayApp の自動編成ボタン", () => {
 		render(<PokedayApp />);
 		await screen.findByText(WAFFLE);
 		pressAutoTeam();
-		expect(waffleCells()[5]?.textContent).toBe("—");
+		openRecipeCard(WAFFLE);
+		expect(waffleOwnDays()).toBe("—");
 		const shortfallLineBefore = within(waffleTeamBlock()!).getByText(/不足：/);
 		expect(shortfallLineBefore.textContent).toContain("あまいミツ");
 
@@ -940,7 +1024,7 @@ describe("PokedayApp の自動編成ボタン", () => {
 		) as HTMLInputElement;
 		fireEvent.click(toggle);
 		pressAutoTeam();
-		expect(waffleCells()[5]?.textContent).toBe("—");
+		expect(waffleOwnDays()).toBe("—");
 		const shortfallLineAfter = within(waffleTeamBlock()!).getByText(/不足：/);
 		expect(shortfallLineAfter.textContent).not.toContain("あまいミツ");
 		expect(shortfallLineAfter.textContent).toContain("ワカクサコーン");
@@ -956,6 +1040,7 @@ describe("PokedayApp の自動編成ボタン", () => {
 		render(<PokedayApp />);
 		await screen.findByText(WAFFLE);
 		pressAutoTeam();
+		openRecipeCard(WAFFLE);
 		expect(waffleTeamBlock()).toBeDefined();
 
 		// ボックス一覧でアブソルを削除する。
@@ -1161,15 +1246,21 @@ describe("PokedayApp のボックスプロファイル", () => {
 		expect(screen.queryByText("めざめるパワーシチュー")).toBeNull();
 
 		// 表示中のレシピの計算結果（最終エナジー・基準の稼働日数と
-		// 効率）を控える。セル順は他のテストと同じ。
-		const waffleRow = () =>
-			screen
-				.getByText("みつあつめチョコワッフル")
-				.closest("tr") as HTMLElement;
-		const cellsBefore = within(waffleRow()).getAllByRole("cell");
-		const finalEnergyBefore = cellsBefore[1]?.textContent;
-		const baselineDaysBefore = cellsBefore[3]?.textContent;
-		const baselineEfficiencyBefore = cellsBefore[4]?.textContent;
+		// 効率）を控える。最終エナジーと効率はカード見出しの統計、
+		// 稼働日数は詳細の「合計稼働日数」行で見る（詳細は開いた
+		// カードだけ描画されるので、先に開いておく）。
+		openRecipeCard("みつあつめチョコワッフル");
+		const finalEnergyBefore = cardStatValue(
+			"みつあつめチョコワッフル",
+			"最終エナジー",
+		);
+		const baselineDaysBefore = cardTotalDays(
+			"みつあつめチョコワッフル",
+		).baseline;
+		const baselineEfficiencyBefore = cardStatValue(
+			"みつあつめチョコワッフル",
+			"稼働効率（基準）",
+		);
 		expect(baselineDaysBefore).not.toBe("—");
 		expect(baselineDaysBefore).toBeTruthy();
 
@@ -1178,10 +1269,15 @@ describe("PokedayApp のボックスプロファイル", () => {
 		fireEvent.click(screen.getByLabelText("チェックしたものだけ"));
 		expect(await screen.findByText("81品を表示中")).toBeTruthy();
 		expect(screen.getByText("めざめるパワーシチュー")).toBeTruthy();
-		const cellsAfter = within(waffleRow()).getAllByRole("cell");
-		expect(cellsAfter[1]?.textContent).toBe(finalEnergyBefore);
-		expect(cellsAfter[3]?.textContent).toBe(baselineDaysBefore);
-		expect(cellsAfter[4]?.textContent).toBe(baselineEfficiencyBefore);
+		expect(cardStatValue("みつあつめチョコワッフル", "最終エナジー")).toBe(
+			finalEnergyBefore,
+		);
+		expect(cardTotalDays("みつあつめチョコワッフル").baseline).toBe(
+			baselineDaysBefore,
+		);
+		expect(
+			cardStatValue("みつあつめチョコワッフル", "稼働効率（基準）"),
+		).toBe(baselineEfficiencyBefore);
 		// アプリ全体の描画が重い環境では既定の5秒を超えるため制限を緩める。
 	}, 30000);
 });

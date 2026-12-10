@@ -94,6 +94,80 @@ describe('Pokeday', () => {
         expect(detailMap.honey?.skill ?? 0).toBeCloseTo(detailMap.cacao?.skill ?? 0, 10);
     });
 
+    test('Plus skillRandom separates the fixed bonus from the all-random part', () => {
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Plusle',
+            level: 30,
+            ingredient: 'AAA',
+        }));
+        const detailMap = getDailyIngredientDetailMap(boxItem);
+        const entries = Object.values(detailMap);
+
+        // 本体分（全種均等）は全て skillRandom に入る。
+        expect(detailMap.cacao?.skillRandom ?? 0).toBeGreaterThan(0);
+        expect(detailMap.cacao?.skillRandom ?? 0)
+            .toBeCloseTo(detailMap.cacao?.skill ?? 0, 10);
+        // コーヒーのランダム分は他種と同量で、固定分（skillValue2）は
+        // skillRandom に含まれないため、skill の方が大きい。
+        expect(detailMap.coffee?.skillRandom ?? 0)
+            .toBeCloseTo(detailMap.cacao?.skillRandom ?? 0, 10);
+        expect(detailMap.coffee?.skill ?? 0)
+            .toBeGreaterThan(detailMap.coffee?.skillRandom ?? 0);
+        // ランダム分の合計はスキル総量からコーヒーの固定分を除いたもの。
+        const sumSkill = entries.reduce((sum, d) => sum + (d?.skill ?? 0), 0);
+        const sumRandom = entries.reduce((sum, d) => sum + (d?.skillRandom ?? 0), 0);
+        const coffeeFixed = (detailMap.coffee?.skill ?? 0) -
+            (detailMap.coffee?.skillRandom ?? 0);
+        expect(sumRandom).toBeCloseTo(sumSkill - coffeeFixed, 8);
+        // 数値不変の担保：区分を付けても total = base + skill のまま。
+        for (const detail of entries) {
+            expect(detail?.total ?? 0)
+                .toBeCloseTo((detail?.base ?? 0) + (detail?.skill ?? 0), 10);
+            expect(detail?.skillRandom ?? 0)
+                .toBeLessThanOrEqual((detail?.skill ?? 0) + 1e-9);
+        }
+    });
+
+    test('Build Up skill ingredients are all marked as all-random', () => {
+        const boxItem = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Heracross',
+            level: 30,
+            ingredient: 'AAA',
+        }));
+        const detailMap = getDailyIngredientDetailMap(boxItem);
+
+        let sumSkill = 0;
+        let sumRandom = 0;
+        for (const detail of Object.values(detailMap)) {
+            sumSkill += detail?.skill ?? 0;
+            sumRandom += detail?.skillRandom ?? 0;
+            // ビルドアップのスキル分は全種均等のみなので全量が対象。
+            expect(detail?.skillRandom ?? 0)
+                .toBeCloseTo(detail?.skill ?? 0, 10);
+        }
+        expect(sumSkill).toBeGreaterThan(0);
+        expect(sumRandom).toBeCloseTo(sumSkill, 8);
+    });
+
+    test('Fixed-set draws are not marked as all-random', () => {
+        // かいりきバサミ・きょううん・食材セレクトSは固定セットからの
+        // 抽選なので、表示でも食材ごとに並べる（skillRandom は付かない）。
+        for (const pokemonName of ['Mawile', 'Honchkrow', 'Sandslash']) {
+            const boxItem = new PokemonBoxItem(new PokemonIv({
+                pokemonName,
+                level: 30,
+                ingredient: 'AAA',
+            }));
+            const detailMap = getDailyIngredientDetailMap(boxItem);
+            let sumSkill = 0;
+            for (const detail of Object.values(detailMap)) {
+                sumSkill += detail?.skill ?? 0;
+                expect(detail?.skillRandom ?? 0).toBe(0);
+            }
+            expect(sumSkill).toBeGreaterThan(0);
+        }
+    });
+
     test('Sandslash Ingredient Draw S uses all three fixed ingredients', () => {
         const boxItem = new PokemonBoxItem(new PokemonIv({
             pokemonName: 'Sandslash',

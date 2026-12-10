@@ -12,6 +12,7 @@ import {
 	type BoxEntry,
 } from "../calc/box";
 import { getDailyIngredientDetailMap } from "../calc/Pokeday";
+import { ingredientLabel } from "../data/names";
 
 /** useMediaQuery 用に window.matchMedia を差し替える。 */
 function stubMatchMedia(matchesNarrow: boolean) {
@@ -553,10 +554,64 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 			/>,
 		);
 		expect(screen.getByText("1日供給")).toBeTruthy();
-		// ハニーの1日供給量（小数1桁）が表示される。
+		// ハニーの1日供給量（小数1桁）が表示される。フシギバナは
+		// 食材ゲットS持ちなので、ハニーの表示はランダム分を除いた
+		// 固定分で、ランダム分は❓側にまとまる。
+		const honeyFixed =
+			(detailMap.honey?.total ?? 0) - (detailMap.honey?.skillRandom ?? 0);
+		expect(screen.getByText(honeyFixed.toFixed(1))).toBeTruthy();
+		expect(screen.getByLabelText("ランダムな食材")).toBeTruthy();
+	});
+
+	test("全種ランダムのスキル分は❓×総数にまとめ、固定分は食材ごとに表示される", () => {
+		const entry = makeEntry("Plusle");
+		const detailMap = getDailyIngredientDetailMap(entry.item);
+		const maps: BoxDetailMaps = new Map([[entry.item.id, detailMap]]);
+		const onChange = vi.fn();
+		const { container } = render(
+			<BoxView
+				entries={[entry]}
+				onChange={onChange}
+				dailySupplyMaps={maps}
+			/>,
+		);
+		// ❓は1つだけ出て、数はランダム分の合計（小数1桁）。
+		const randomTotal = Object.values(detailMap).reduce(
+			(sum, d) => sum + (d?.skillRandom ?? 0),
+			0,
+		);
+		expect(randomTotal).toBeGreaterThan(0);
+		expect(screen.getAllByLabelText("ランダムな食材")).toHaveLength(1);
 		expect(
-			screen.getByText((detailMap.honey?.total ?? 0).toFixed(1)),
+			container.querySelector(
+				`[title^="ランダムな食材（スキルで全食材から） 1日 ${randomTotal.toFixed(1)}個"]`,
+			),
 		).toBeTruthy();
+		// コーヒーは固定分（ベース＋追加分）だけが食材ごとに表示され、
+		// ランダム分は差し引かれている。
+		const coffeeFixed =
+			(detailMap.coffee?.total ?? 0) - (detailMap.coffee?.skillRandom ?? 0);
+		expect(
+			container.querySelector(
+				`[title^="${ingredientLabel("coffee")} 1日 ${coffeeFixed.toFixed(1)}個"]`,
+			),
+		).toBeTruthy();
+		// ランダム分しかない食材（カカオ）は個別には並ばない。
+		expect(
+			container.querySelector(
+				`[title^="${ingredientLabel("cacao")} 1日"]`,
+			),
+		).toBeNull();
+		// 表示の合計（固定分＋❓）は従来の total 合計と一致する。
+		const totalSum = Object.values(detailMap).reduce(
+			(sum, d) => sum + (d?.total ?? 0),
+			0,
+		);
+		const fixedSum = Object.values(detailMap).reduce(
+			(sum, d) => sum + (d?.total ?? 0) - (d?.skillRandom ?? 0),
+			0,
+		);
+		expect(fixedSum + randomTotal).toBeCloseTo(totalSum, 8);
 	});
 
 	test("★ボタンでお気に入りを付け外しできる", () => {

@@ -42,6 +42,14 @@ export type PokedayIngredientDailyDetail = {
     base: number;
     skill: number;
     total: number;
+    /**
+     * skill のうち、全食材（全20種）から均等にランダムで得られる分
+     * （食材ゲットS系・ビルドアップの配分分）の内訳。計算には使わず、
+     * 表示側でその分を食材ごとに並べず「❓×総数」にまとめるための
+     * 区分。固定セットからの抽選（食材セレクトS系）は含まない。
+     * プラスの追加分（skillValue2）のような固定分も含まない。
+     */
+    skillRandom?: number;
 };
 
 const LP_EPSILON = 1e-9;
@@ -700,7 +708,12 @@ function buildIngredientDetailMap(
     result: StrengthCalculateResult,
 ): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
     const ret: Partial<Record<IngredientName, PokedayIngredientDailyDetail>> = {};
-    const addCount = (ingredientName: IngredientName, count: number, type: 'base'|'skill') => {
+    const addCount = (
+        ingredientName: IngredientName,
+        count: number,
+        type: 'base'|'skill',
+        fromAllRandom = false,
+    ) => {
         if (count <= 0) {
             return;
         }
@@ -710,6 +723,9 @@ function buildIngredientDetailMap(
             total: current.total + count,
         };
         next[type] = current[type] + count;
+        if (type === 'skill' && fromAllRandom) {
+            next.skillRandom = (current.skillRandom ?? 0) + count;
+        }
         ret[ingredientName] = next;
     };
 
@@ -744,19 +760,32 @@ function buildIngredientDetailMap(
         weightSum = ingredientPool.length;
     }
 
+    // 全食材（全20種）から均等にランダムで引くスキルかどうか。
+    // getSkillIngredientPool が全種を返すスキルと一致する。表示側で
+    // その分を「❓×総数」にまとめるための区分に使う（計算は不変）。
+    // 固定セットからの抽選（食材セレクトS系）は対象外。
+    const isAllRandomSkill = skillName.startsWith("Ingredient Magnet S") ||
+        skillName === "Cooking Assist S (Bulk Up)";
+
     const addDistributedSkillIngredients = (totalCount: number) => {
         if (totalCount <= 0) {
             return;
         }
         for (const ingredientName of ingredientPool) {
             const weight = weightMap[ingredientName] ?? 0;
-            addCount(ingredientName, totalCount * weight / weightSum, 'skill');
+            addCount(
+                ingredientName,
+                totalCount * weight / weightSum,
+                'skill',
+                isAllRandomSkill,
+            );
         }
     };
 
     if (skillName === "Ingredient Magnet S (Plus)") {
         // 本体は食材ゲットSと同じく、総量を全種へ均等に配分する。
         // 追加分は `skillValue2` で、1枠目の食材に計上する（条件は「いる前提」）。
+        // 追加分は固定分なので skillRandom には入れない。
         addDistributedSkillIngredients(result.skillValue);
         addCount(boxItem.iv.pokemon.ing1.name, result.skillValue2, 'skill');
     }

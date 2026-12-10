@@ -22,18 +22,11 @@ import Paper from "@mui/material/Paper";
 import Select from "@mui/material/Select";
 import Snackbar from "@mui/material/Snackbar";
 import Switch from "@mui/material/Switch";
-import Table from "@mui/material/Table";
-import TableBody from "@mui/material/TableBody";
-import TableCell from "@mui/material/TableCell";
-import TableContainer from "@mui/material/TableContainer";
-import TableHead from "@mui/material/TableHead";
-import TableRow from "@mui/material/TableRow";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Toolbar from "@mui/material/Toolbar";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { useMediaQuery, useTheme } from "@mui/material";
 import React from "react";
 import {
 	calculateMinimumWorkDaysDetail,
@@ -1489,8 +1482,9 @@ type RecipeCardProps = RecipeDetailProps & {
 	onToggleRecipeCheck: (recipeName: string) => void;
 };
 
-/** 狭い画面（iPhone 13 mini など 375px）用のレシピカード。
- * 横長の表の代わりに、1品ずつカードで見せる。タップで詳細が開く。 */
+/** レシピカード（全画面幅共通）。
+ * 1品ずつアコーディオンで見せ、開くとその場に詳細（編成など）が出る。
+ * 閉じている間は詳細を描画しない（unmountOnExit）ため、初期描画が軽い。 */
 const RecipeCard = React.memo(function RecipeCard(
 	props: RecipeCardProps,
 ): React.JSX.Element {
@@ -1536,7 +1530,7 @@ const RecipeCard = React.memo(function RecipeCard(
 					<Box
 						sx={{
 							display: "grid",
-							gridTemplateColumns: "1fr 1fr",
+							gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(4, 1fr)" },
 							gap: 0.5,
 							mt: 0.5,
 						}}
@@ -1648,8 +1642,6 @@ function useCachedDetailMaps(
 const EMPTY_INGREDIENT_ENABLED: Partial<Record<string, boolean>> = {};
 
 export default function PokedayApp(): React.JSX.Element {
-	const theme = useTheme();
-	const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
 	// 既定値は現在のゲーム内最大（レシピレベル70・フィールドボーナス95）。
 	// この2つは localStorage に保存していないため、既定値の変更が
 	// そのまま全員に効く（保存済みの値に上書きされることはない）。
@@ -3000,7 +2992,7 @@ export default function PokedayApp(): React.JSX.Element {
 				</Typography>
 			)}
 
-			{/* レシピグループは全レシピ分の表＋詳細で重いため、高さ
+			{/* レシピグループは全レシピ分のカードで重いため、高さ
 				アニメーションを切って即座に開閉し、閉じたら中身を
 				アンマウントする（ボックス一覧と同じ対策）。 */}
 			{visibleRowsByGroup.map(({ group, rows }) => (
@@ -3013,146 +3005,35 @@ export default function PokedayApp(): React.JSX.Element {
 						<Typography variant="subtitle1">{group.title}</Typography>
 					</AccordionSummary>
 					<AccordionDetails sx={{ p: 0 }}>
-						{isSmallScreen ? (
-							<Box sx={{ p: 1.5 }}>
-								{rows.map((row) => (
-									<RecipeCard
-										key={row.recipe.name}
-										row={row}
-										mealCount={mealCount}
-										isRecipeChecked={checkedRecipes.has(row.recipe.name)}
-										onToggleRecipeCheck={handleToggleRecipeCheck}
-										baselineDetailMaps={baselineDetailMaps}
-										baselineIdFormByIngredient={baselineIdFormByIngredient}
-										hasCheckedBoxItems={checkedBoxItems.length > 0}
-										pickerBoxItems={pickerBoxItems}
-										recipeSupplyPerDay={recipeSupplyPerDay}
-										onSlotChange={handleTeamSlotChange}
-										onReset={handleResetTeam}
-										potPickerItems={potPickerItems}
-										onPotSlotChange={handlePotSlotChange}
-										chancePickerItems={chancePickerItems}
-										onChanceSlotChange={handleChanceSlotChange}
-										vigorPickerItems={vigorPickerItems}
-										onVigorSlotChange={handleVigorSlotChange}
-										onChanceTargetChange={handleChanceTargetChange}
-										ingredientEnabled={
-											ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
-										}
-										onIngredientToggle={handleIngredientToggle}
-									/>
-								))}
-							</Box>
-						) : (
-							<>
-								<TableContainer sx={{ overflowX: "auto" }}>
-									<Table size="small">
-										<TableHead>
-											<TableRow>
-												<TableCell>料理</TableCell>
-												<TableCell align="right">最終エナジー</TableCell>
-												<TableCell align="right">大成功期待値</TableCell>
-												<TableCell align="right">合計稼働日数（基準）</TableCell>
-												<TableCell align="right">稼働効率（基準）</TableCell>
-												<TableCell align="right">合計稼働日数（自分）</TableCell>
-												<TableCell align="right">稼働効率（自分）</TableCell>
-												<TableCell align="right">差（自分/基準）</TableCell>
-											</TableRow>
-										</TableHead>
-										<TableBody>
-											{rows.map((row) => (
-												<TableRow key={row.recipe.name}>
-													<TableCell>
-														<Box
-															sx={{
-																display: "flex",
-																alignItems: "center",
-																gap: 1,
-															}}
-														>
-															<DishImage
-																image={row.recipe.image}
-																title={row.recipe.title}
-																size={40}
-															/>
-															{row.recipe.title}
-															<RecipeCheckButton
-																recipeTitle={row.recipe.title}
-																checked={checkedRecipes.has(row.recipe.name)}
-																onToggle={() =>
-																	handleToggleRecipeCheck(row.recipe.name)
-																}
-															/>
-														</Box>
-													</TableCell>
-													<TableCell align="right">
-														{formatNumber(row.finalEnergy * mealCount)}
-													</TableCell>
-													<TableCell align="right">
-														{formatNumber(row.greatSuccessExpectedEnergy)}
-													</TableCell>
-													<TableCell align="right">
-														{row.baselineTotalDays === null
-															? "—"
-															: formatDays(row.baselineTotalDays)}
-													</TableCell>
-													<TableCell align="right">
-														{row.energyPerDay === null
-															? "—"
-															: formatNumber(row.energyPerDay)}
-													</TableCell>
-													<TableCell align="right">
-														{row.boxTotalDays === null
-															? "—"
-															: formatDays(row.boxTotalDays)}
-													</TableCell>
-													<TableCell align="right">
-														{row.boxEnergyPerDay === null
-															? "—"
-															: formatNumber(row.boxEnergyPerDay)}
-													</TableCell>
-													<TableCell align="right">
-														{row.boxDiffPercent === null
-															? "—"
-															: `${row.boxDiffPercent >= 0 ? "+" : ""}${row.boxDiffPercent.toFixed(1)}%`}
-													</TableCell>
-												</TableRow>
-											))}
-										</TableBody>
-									</Table>
-								</TableContainer>
-								<Box sx={{ p: 2 }}>
-									{rows.map((row) => (
-										<Box key={row.recipe.name} sx={{ mb: 1 }}>
-											<RecipeDetail
-												row={row}
-												mealCount={mealCount}
-												baselineDetailMaps={baselineDetailMaps}
-												baselineIdFormByIngredient={
-													baselineIdFormByIngredient
-												}
-												hasCheckedBoxItems={checkedBoxItems.length > 0}
-												pickerBoxItems={pickerBoxItems}
-												recipeSupplyPerDay={recipeSupplyPerDay}
-												onSlotChange={handleTeamSlotChange}
-												onReset={handleResetTeam}
-												potPickerItems={potPickerItems}
-												onPotSlotChange={handlePotSlotChange}
-												chancePickerItems={chancePickerItems}
-												onChanceSlotChange={handleChanceSlotChange}
-												vigorPickerItems={vigorPickerItems}
-												onVigorSlotChange={handleVigorSlotChange}
-												onChanceTargetChange={handleChanceTargetChange}
-												ingredientEnabled={
-													ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
-												}
-												onIngredientToggle={handleIngredientToggle}
-													/>
-										</Box>
-									))}
-								</Box>
-							</>
-						)}
+						<Box sx={{ p: 1.5 }}>
+							{rows.map((row) => (
+								<RecipeCard
+									key={row.recipe.name}
+									row={row}
+									mealCount={mealCount}
+									isRecipeChecked={checkedRecipes.has(row.recipe.name)}
+									onToggleRecipeCheck={handleToggleRecipeCheck}
+									baselineDetailMaps={baselineDetailMaps}
+									baselineIdFormByIngredient={baselineIdFormByIngredient}
+									hasCheckedBoxItems={checkedBoxItems.length > 0}
+									pickerBoxItems={pickerBoxItems}
+									recipeSupplyPerDay={recipeSupplyPerDay}
+									onSlotChange={handleTeamSlotChange}
+									onReset={handleResetTeam}
+									potPickerItems={potPickerItems}
+									onPotSlotChange={handlePotSlotChange}
+									chancePickerItems={chancePickerItems}
+									onChanceSlotChange={handleChanceSlotChange}
+									vigorPickerItems={vigorPickerItems}
+									onVigorSlotChange={handleVigorSlotChange}
+									onChanceTargetChange={handleChanceTargetChange}
+									ingredientEnabled={
+										ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
+									}
+									onIngredientToggle={handleIngredientToggle}
+								/>
+							))}
+						</Box>
 					</AccordionDetails>
 				</Accordion>
 			))}

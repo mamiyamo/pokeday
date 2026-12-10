@@ -78,6 +78,7 @@ import {
 	IngredientSlotsView,
 	NatureEffectView,
 	PokemonIconView,
+	RandomIngredientIconView,
 	SubSkillBadge,
 } from "./icons";
 import NumericTextField from "./NumericTextField";
@@ -145,7 +146,13 @@ const SubSkillBadges = React.memo(function SubSkillBadges({
 	);
 });
 
-/** ボックス項目の1日供給量（食材アイコン＋個数/日）を表示する。 */
+/**
+ * ボックス項目の1日供給量（食材アイコン＋個数/日）を表示する。
+ * スキルで全食材からランダムに得られる分（detail.skillRandom）は
+ * 食材ごとに並べず、末尾に「❓×総数」の1項目にまとめる。
+ * 各食材の表示数は total からランダム分を除いた分（通常おてつだい＋
+ * 固定のスキル分）で、合計は従来の total の合計と一致する。
+ */
 const DailySupply = React.memo(function DailySupply({
 	detailMap,
 }: {
@@ -160,10 +167,23 @@ const DailySupply = React.memo(function DailySupply({
 			</Typography>
 		);
 	}
-	const items = (Object.entries(detailMap) as [IngredientName, PokedayIngredientDailyDetail][])
-		.filter(([, detail]) => detail.total > 0)
-		.sort((a, b) => b[1].total - a[1].total);
-	if (items.length === 0) {
+	const entries = Object.entries(detailMap) as [
+		IngredientName,
+		PokedayIngredientDailyDetail,
+	][];
+	const randomTotal = entries.reduce(
+		(sum, [, detail]) => sum + (detail.skillRandom ?? 0),
+		0,
+	);
+	const items = entries
+		.map(([name, detail]) => ({
+			name,
+			detail,
+			fixedTotal: detail.total - (detail.skillRandom ?? 0),
+		}))
+		.filter(({ fixedTotal }) => fixedTotal > 1e-9)
+		.sort((a, b) => b.fixedTotal - a.fixedTotal);
+	if (items.length === 0 && randomTotal <= 1e-9) {
 		return (
 			<Typography component="span" variant="body2" color="text.secondary">
 				—
@@ -172,12 +192,12 @@ const DailySupply = React.memo(function DailySupply({
 	}
 	return (
 		<Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
-			{items.map(([name, detail]) => (
+			{items.map(({ name, fixedTotal }) => (
 				<Box
 					key={name}
 					component="span"
 					sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}
-					title={`${ingredientLabel(name)} 1日 ${detail.total.toFixed(1)}個`}
+					title={`${ingredientLabel(name)} 1日 ${fixedTotal.toFixed(1)}個`}
 				>
 					<IngredientIconView
 						name={name}
@@ -185,10 +205,22 @@ const DailySupply = React.memo(function DailySupply({
 						label={ingredientLabel(name)}
 					/>
 					<Typography component="span" variant="body2">
-						{detail.total.toFixed(1)}
+						{fixedTotal.toFixed(1)}
 					</Typography>
 				</Box>
 			))}
+			{randomTotal > 1e-9 && (
+				<Box
+					component="span"
+					sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}
+					title={`ランダムな食材（スキルで全食材から） 1日 ${randomTotal.toFixed(1)}個`}
+				>
+					<RandomIngredientIconView size={18} />
+					<Typography component="span" variant="body2">
+						{randomTotal.toFixed(1)}
+					</Typography>
+				</Box>
+			)}
 		</Box>
 	);
 });
