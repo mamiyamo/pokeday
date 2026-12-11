@@ -182,10 +182,13 @@ import {
 	eventLabel,
 	fieldLabel,
 	ingredientLabel,
+	mainSkillLabel,
 	pokemonLabel,
 	pokemonTypeLabel,
 } from "../data/names";
 import {
+	berryLabel,
+	BerryIconView,
 	DishImage,
 	IngredientIconView,
 	IngredientSlotsView,
@@ -1790,6 +1793,58 @@ const COMBINED_ROLE_LABELS: Record<CombinedTableRow["role"], string> = {
 	filler: "余り",
 };
 
+/**
+ * 合計表のきのみ欄のアイコン列：そのポケモンのきのみを、
+ * おてつだい1回あたりの個数ぶん並べる。好物（エナジー2倍、
+ * EXフィールドの好物効果では2.4倍）のときはアイコンの背景に
+ * 色が付く。個数が整数でない・多い場合はアイコン1個＋×N。
+ */
+function CombinedBerryHelpView({
+	row,
+}: {
+	row: CombinedTableRow;
+}): React.JSX.Element {
+	const count = row.berryCountPerHelp;
+	const favorite = row.berryStrengthBonus > 1;
+	const label =
+		`${berryLabel(row.berryType)}（1回${count}個` +
+		(favorite ? `・好物で${row.berryStrengthBonus}倍` : "") +
+		"）";
+	const repeat =
+		Number.isInteger(count) && count >= 1 && count <= 4 ? count : null;
+	return (
+		<Box
+			component="span"
+			role="img"
+			aria-label={label}
+			title={label}
+			sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}
+		>
+			{repeat !== null ? (
+				Array.from({ length: repeat }, (_, i) => (
+					<BerryIconView
+						key={i}
+						type={row.berryType}
+						size={20}
+						strengthBonus={row.berryStrengthBonus}
+					/>
+				))
+			) : (
+				<>
+					<BerryIconView
+						type={row.berryType}
+						size={20}
+						strengthBonus={row.berryStrengthBonus}
+					/>
+					<Typography component="span" variant="body2">
+						×{count}
+					</Typography>
+				</>
+			)}
+		</Box>
+	);
+}
+
 /** 合計表1つぶんの描画（ポケモン × 項目）。 */
 function CombinedScenarioTableView({
 	table,
@@ -1809,9 +1864,8 @@ function CombinedScenarioTableView({
 			skill: acc.skill + row.skillEnergy,
 			ingredient: acc.ingredient + row.ingredientEnergy,
 			cooking: acc.cooking + row.cookingEnergy,
-			chance: acc.chance + row.chanceGain,
 		}),
-		{ berry: 0, skill: 0, ingredient: 0, cooking: 0, chance: 0 },
+		{ berry: 0, skill: 0, ingredient: 0, cooking: 0 },
 	);
 	return (
 		<Box>
@@ -1824,7 +1878,6 @@ function CombinedScenarioTableView({
 							<TableCell align="right">スキル</TableCell>
 							<TableCell align="right">あまり食材</TableCell>
 							<TableCell align="right">料理</TableCell>
-							<TableCell align="right">チャンス</TableCell>
 							<TableCell align="right">合計</TableCell>
 							<TableCell align="right">日数</TableCell>
 							<TableCell align="right">効率</TableCell>
@@ -1863,19 +1916,42 @@ function CombinedScenarioTableView({
 									</Box>
 								</TableCell>
 								<TableCell align="right">
-									{cell(tableRow.berryEnergy)}
+									<Box
+										sx={{
+											display: "flex",
+											flexDirection: "column",
+											alignItems: "flex-end",
+											gap: 0.25,
+										}}
+									>
+										<CombinedBerryHelpView row={tableRow} />
+										<span>{cell(tableRow.berryEnergy)}</span>
+									</Box>
 								</TableCell>
 								<TableCell align="right">
-									{cell(tableRow.skillEnergy)}
+									<Box
+										sx={{
+											display: "flex",
+											flexDirection: "column",
+											alignItems: "flex-end",
+										}}
+									>
+										<Typography
+											variant="caption"
+											color="text.secondary"
+											sx={{ whiteSpace: "nowrap" }}
+										>
+											{mainSkillLabel(tableRow.skillName)} Lv
+											{tableRow.item.iv.skillLevel}
+										</Typography>
+										<span>{cell(tableRow.skillEnergy)}</span>
+									</Box>
 								</TableCell>
 								<TableCell align="right">
 									{cell(tableRow.ingredientEnergy)}
 								</TableCell>
 								<TableCell align="right">
 									{cell(tableRow.cookingEnergy)}
-								</TableCell>
-								<TableCell align="right">
-									{cell(tableRow.chanceGain)}
 								</TableCell>
 								<TableCell align="right">
 									{formatNumber(tableRow.total)}
@@ -1902,7 +1978,6 @@ function CombinedScenarioTableView({
 								{cell(sums.ingredient)}
 							</TableCell>
 							<TableCell align="right">{cell(sums.cooking)}</TableCell>
-							<TableCell align="right">{cell(sums.chance)}</TableCell>
 							<TableCell align="right">
 								{formatNumber(table.totalEnergy)}
 							</TableCell>
@@ -3507,6 +3582,7 @@ export default function PokedayApp(): React.JSX.Element {
 					mealCount,
 					greatSuccessExpectedEnergy,
 					helpParameter,
+					dishParameter: parameter,
 					vigor: vigorResult,
 					pot: potResult,
 					chance: chanceResult,

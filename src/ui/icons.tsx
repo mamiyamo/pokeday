@@ -2,6 +2,9 @@
 // ポケモンの顔アイコンは、ポケモンスリープ攻略・検証Wiki*のゲーム内アイコンを
 // public/pokemon/ に同梱した画像を使う（tools/fetch-pokemon-icons.py で取得）。
 // Wiki にアイコンがない1件だけ、上流の SVG アイコンにフォールバックする。
+// きのみの画像も同じ Wiki（きのみ）から取得し、public/berries/ に同梱する
+// （tools/fetch-berry-icons.py で取得・変換）。読み込めない場合は
+// タイプ色の汎用 SVG にフォールバックする。
 // 食材のアイコンは上流（nitoyon/pokesleep-tool）の自作 SVG で、
 // submodule 経由で import するだけ（ダウンロード不要・オフライン可）。
 // 料理画像も public/dishes/ にバンドルした外部画像を使う。
@@ -13,7 +16,9 @@ import {
 	Nature,
 	PokemonIcon,
 	type IngredientName,
+	type PokemonType,
 } from "../calc/upstream";
+import { BERRY_ICON_FILES, BERRY_NAME_JA } from "../data/berryIcons";
 import { POKEMON_ICON_FILES } from "../data/pokemonIcons";
 import {
 	getSubSkillBadge,
@@ -137,6 +142,137 @@ export function dishImageUrl(image: string): string {
 	const base = import.meta.env.BASE_URL || "/";
 	return `${base}dishes/${image}`;
 }
+
+/** きのみ画像の URL。Vite は public/ をそのまま dist に写す。 */
+export function berryImageUrl(file: string): string {
+	const base = import.meta.env.BASE_URL || "/";
+	return `${base}berries/${file}`;
+}
+
+/** きのみの日本語名（タイプから。例：みず → オレンのみ）。 */
+export function berryLabel(type: PokemonType): string {
+	return BERRY_NAME_JA[type] ?? type;
+}
+
+/**
+ * タイプ色（フォールバックの汎用きのみ SVG 用）。
+ * 上流の TypeButton と同じ配色。
+ */
+const BERRY_TYPE_COLORS: Record<PokemonType, string> = {
+	normal: "#939393",
+	fire: "#e8554d",
+	water: "#579bf3",
+	electric: "#f1c525",
+	grass: "#57a747",
+	ice: "#68c5df",
+	fighting: "#e8a33b",
+	poison: "#ab7aca",
+	ground: "#c8a841",
+	flying: "#add5ea",
+	psychic: "#ed6c94",
+	bug: "#a5ab39",
+	rock: "#b2b194",
+	ghost: "#8d658e",
+	dragon: "#7482e9",
+	dark: "#706261",
+	steel: "#94b1c2",
+	fairy: "#e48fe3",
+};
+
+/** 汎用きのみ SVG（タイプ色の実＋葉）。実画像が読めない場合の予備。 */
+function GenericBerrySvg({
+	type,
+	size,
+}: {
+	type: PokemonType;
+	size: number;
+}): React.JSX.Element {
+	return (
+		<svg
+			viewBox="0 0 24 24"
+			width={size}
+			height={size}
+			aria-hidden="true"
+			style={{ display: "block" }}
+		>
+			<path
+				d="M13.4 3.2c1.3-1.1 3.1-1.4 4.7-.8-.2 1.9-1.4 3.4-3.2 4-1.1.4-2.3.3-3.2-.2.3-1.2 1-2.2 1.7-3Z"
+				fill="#57a747"
+			/>
+			<ellipse
+				cx="12"
+				cy="14.8"
+				rx="6.6"
+				ry="6.9"
+				fill={BERRY_TYPE_COLORS[type] ?? "#9e9e9e"}
+			/>
+			<ellipse cx="9.6" cy="11.9" rx="1.9" ry="2.6" fill="#fff" opacity={0.35} />
+		</svg>
+	);
+}
+
+/**
+ * きのみアイコン。同梱した Wiki のゲーム内画像（タイプごとに
+ * 18種）を使い、読み込みに失敗した場合はタイプ色の汎用 SVG に
+ * フォールバックする。好物（strengthBonus > 1）のときは背景に
+ * 色を付け、EXフィールドの好物効果（2.4倍）は一段濃い背景＋
+ * 枠で区別する。
+ */
+export const BerryIconView = React.memo(function BerryIconView({
+	type,
+	size = 24,
+	strengthBonus = 1,
+	label,
+}: {
+	type: PokemonType;
+	size?: number;
+	/** 好物倍率（1 / 2 / 2.4）。1より大きいと好物の背景色が付く。 */
+	strengthBonus?: number;
+	label?: string;
+}): React.JSX.Element {
+	const [failed, setFailed] = React.useState(false);
+	const file = BERRY_ICON_FILES[type];
+	const name = berryLabel(type);
+	const title = label ?? name;
+	const favorite = strengthBonus > 1;
+	const expert = strengthBonus >= 2.4;
+	return (
+		<Box
+			component="span"
+			role="img"
+			aria-label={title}
+			title={title}
+			sx={{
+				display: "inline-flex",
+				alignItems: "center",
+				justifyContent: "center",
+				flexShrink: 0,
+				padding: "2px",
+				borderRadius: "50%",
+				backgroundColor: expert
+					? "#ffca28"
+					: favorite
+						? "#ffecb3"
+						: "transparent",
+				boxShadow: expert ? "0 0 0 2px #f57f17" : undefined,
+			}}
+		>
+			{file !== undefined && !failed ? (
+				<Box
+					component="img"
+					src={berryImageUrl(file)}
+					alt=""
+					width={size}
+					height={size}
+					onError={() => setFailed(true)}
+					sx={{ display: "block" }}
+				/>
+			) : (
+				<GenericBerrySvg type={type} size={size} />
+			)}
+		</Box>
+	);
+});
 
 /** ポケモン顔アイコンの URL。Vite は public/ をそのまま dist に写す。 */
 export function pokemonIconUrl(file: string): string {

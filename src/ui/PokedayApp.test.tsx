@@ -605,10 +605,95 @@ describe("PokedayApp", () => {
 		);
 		// 合計表の日数列には時間も併記される。
 		expect(summaryBlock.textContent).toMatch(/\d+\.\d+日（\d+\.\d+時間）/);
+		// 合計表の列は ポケモン／きのみ／スキル／あまり食材／
+		// 料理／合計／日数／効率（チャンス列は廃止され、
+		// スキル欄に合算される）。
+		const headerTexts = [...summaryBlock.querySelectorAll("th")].map(
+			(th) => th.textContent,
+		);
+		expect(headerTexts.slice(0, 8)).toEqual([
+			"ポケモン",
+			"きのみ",
+			"スキル",
+			"あまり食材",
+			"料理",
+			"合計",
+			"日数",
+			"効率",
+		]);
+		// スキル欄にはメインスキル名が併記される。
+		expect(summaryBlock.textContent).toContain("食材ゲットS");
+		// きのみ欄には実画像のアイコンが出る（フシギバナ＝
+		// くさタイプのドリのみ。既定のフィールドは好物なし）。
+		expect(
+			summaryBlock.querySelector('img[src*="berries/durinberry.webp"]'),
+		).not.toBeNull();
+		expect(
+			summaryBlock.querySelector('[aria-label*="ドリのみ（1回1個）"]'),
+		).not.toBeNull();
 		// チームも要員も無いレシピではサマリー自体が出ない。
 		expect(
 			screen.queryByTestId("combined-summary-なりきりバケッチャシチュー"),
 		).toBeNull();
+	});
+
+	test("合計表のきのみ欄：好物は背景色つき、個数は実データどおり", async () => {
+		const make = (pokemonName: string, skillLevel = 1) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel,
+					ingredient: "AAA",
+				}),
+			);
+		// フシギバナ（くさ・食材とくい）とライチュウ（でんき・
+		// きのみとくい）の2匹を本隊にする。
+		const boxItems = ["Venusaur", "Raichu"].map((name) => make(name));
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(boxItems.map((item) => ({ item, enabled: true }))),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					...boxItems.map((item) => item.serialize()),
+					null,
+					null,
+					null,
+				],
+			}),
+		);
+		// フィールドはラピスラズリ湖畔（好きなきのみは
+		// くさ・エスパー・かくとうで固定）。
+		globalThis.localStorage.setItem(
+			FIELD_SETTINGS_STORAGE_KEY,
+			JSON.stringify({
+				fieldIndex: 4,
+				favoriteTypes: ["normal", "fire", "water"],
+				expertEffect: "berry",
+				fieldBonusByField: {},
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		// フシギバナ：好物（2倍）なので背景色つきで出る。
+		const venusaurBerry = summaryBlock.querySelector(
+			'[aria-label*="ドリのみ（1回1個・好物で2倍）"]',
+		);
+		expect(venusaurBerry).not.toBeNull();
+		// ライチュウ：きのみとくいなので2個、好物ではない。
+		expect(
+			summaryBlock.querySelector('[aria-label*="ウブのみ（1回2個）"]'),
+		).not.toBeNull();
+		expect(
+			summaryBlock.querySelector('img[src*="berries/grepaberry.webp"]'),
+		).not.toBeNull();
 	});
 
 	test("本隊に回復持ちがいると回復出力の合計と内訳が出る", async () => {
