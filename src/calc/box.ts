@@ -1717,7 +1717,18 @@ const nonCopyableSkillNames: ReadonlySet<string> = new Set([
  * チーム文脈スキル（おてつだいサポートS / おてつだいブースト /
  * スキルコピー / ほっぺすりすり）の1日あたりボーナスを計算する。返り値は
  * ingredientNames と同じ並びの食材ボーナス量（個）と、
- * ボーナスエナジー（参考エナジー用）の組。
+ * ボーナスエナジー（参考エナジー用）の組。それに加えて、
+ * 食材ボーナスの発生源別内訳（ingredientBonusByPokemon、
+ * team と同じ並び × ingredientNames と同じ並び）と、
+ * ボーナスエナジーの発生源別内訳（energyBonusByPokemon、
+ * team と同じ並び）も返す：
+ * 付与おてつだいの食材・きのみは所持者、コピーした
+ * スキルの食材・エナジーはコピーしたポケモン、ほっぺ
+ * すりすりの追加発動の食材・エナジーはほっぺすりすり
+ * 所持者に帰属させた量で、合計はそれぞれ
+ * ingredientBonus / energyBonus と一致する（食材側は
+ * 合計表の料理按分で「届けた分」の帰属に、エナジー側は
+ * 合計表で発動者のスキル欄への帰属に使う）。
  *
  * モデル（決定的・反復なし。この関数自体は1回ぶんの計算）:
  * - 入力は各メンバーの24時間供給量（detailMaps）と
@@ -1834,11 +1845,45 @@ export function calculateTeamSkillBonus(args: {
 	 * 省略時は全員 helpParameter と同じ。
 	 */
 	memberParameters?: StrengthParameter[];
-}): { ingredientBonus: number[]; energyBonus: number } {
+}): {
+	ingredientBonus: number[];
+	ingredientBonusByPokemon: number[][];
+	energyBonus: number;
+	energyBonusByPokemon: number[];
+} {
 	const { team, detailMaps, helpParameter, helpBonusCount, ingredientNames } =
 		args;
 	const bonus = new Array<number>(ingredientNames.length).fill(0);
+	// 発生源別の内訳（team と同じ並び）。各発生源の寄与を
+	// 合計（bonus）と並行して同じ順序で積み上げるため、
+	// 合計の算術・反復の収束挙動は従来と変わらない。
+	const bonusByPokemon: number[][] = team.map(() =>
+		new Array<number>(ingredientNames.length).fill(0),
+	);
+	const addContribution = (
+		sourceIndex: number,
+		j: number,
+		contribution: number,
+	) => {
+		bonus[j] = (bonus[j] ?? 0) + contribution;
+		const row = bonusByPokemon[sourceIndex];
+		if (row !== undefined) {
+			row[j] = (row[j] ?? 0) + contribution;
+		}
+	};
 	let energyBonus = 0;
+	// エナジーの発生源別内訳（team と同じ並び）。食材側と
+	// 同じく、各発生源の寄与を合計（energyBonus）と並行して
+	// 同じ順序で積み上げるため、合計の算術は従来と変わらない。
+	const energyBonusByPokemon: number[] = team.map(() => 0);
+	const addEnergyContribution = (
+		sourceIndex: number,
+		contribution: number,
+	) => {
+		energyBonus += contribution;
+		energyBonusByPokemon[sourceIndex] =
+			(energyBonusByPokemon[sourceIndex] ?? 0) + contribution;
+	};
 	// 稼働率（範囲外は 0〜1 に丸める。省略・不正な値は 1）。
 	const weightOf = (index: number): number => {
 		const weight = args.activityWeights?.[index] ?? 1;
@@ -1860,7 +1905,7 @@ export function calculateTeamSkillBonus(args: {
 		team.length === 0 ||
 		(holders.length === 0 && copiers.length === 0 && nuzzlers.length === 0)
 	) {
-		return { ingredientBonus: bonus, energyBonus };
+		return { ingredientBonus: bonus, ingredientBonusByPokemon: bonusByPokemon, energyBonus, energyBonusByPokemon };
 	}
 	const statsList =
 		args.memberStats ??
@@ -1990,10 +2035,13 @@ export function calculateTeamSkillBonus(args: {
 				const totalGrants =
 					stats.skillCount * weightOf(holderIndex) * grantsPerActivation;
 				ingredientNames.forEach((_, j) => {
-					bonus[j] =
-						(bonus[j] ?? 0) + totalGrants * (weightedMeanYields[j] ?? 0);
+					addContribution(
+						holderIndex,
+						j,
+						totalGrants * (weightedMeanYields[j] ?? 0),
+					);
 				});
-				energyBonus += totalGrants * weightedMeanBerry;
+				addEnergyContribution(holderIndex, totalGrants * weightedMeanBerry);
 			} else {
 				// おてつだいブースト：所持者と同じタイプの異なる
 				// idForm の数（上流 calculateSpecies と同じ）。
@@ -2020,10 +2068,13 @@ export function calculateTeamSkillBonus(args: {
 				const totalGrants =
 					stats.skillCount * weightOf(holderIndex) * grantsPerActivation;
 				ingredientNames.forEach((_, j) => {
-					bonus[j] =
-						(bonus[j] ?? 0) + totalGrants * (weightedSumYields[j] ?? 0);
+					addContribution(
+						holderIndex,
+						j,
+						totalGrants * (weightedSumYields[j] ?? 0),
+					);
 				});
-				energyBonus += totalGrants * weightedSumBerry;
+				addEnergyContribution(holderIndex, totalGrants * weightedSumBerry);
 			}
 		}
 	}
@@ -2082,14 +2133,18 @@ export function calculateTeamSkillBonus(args: {
 		// 自分の発動回数は自分の稼働率で按分する。
 		const copierActivations = copierStats.skillCount * weightOf(copierIndex);
 		ingredientNames.forEach((_, j) => {
-			bonus[j] =
-				(bonus[j] ?? 0) +
+			addContribution(
+				copierIndex,
+				j,
 				(copierActivations * (weightedSumVectors[j] ?? 0)) /
-					targetWeightSum;
+					targetWeightSum,
+			);
 		});
-		energyBonus +=
+		addEnergyContribution(
+			copierIndex,
 			(copierActivations * weightedSumPerActivationEnergy) /
-			targetWeightSum;
+				targetWeightSum,
+		);
 	}
 	for (const nuzzler of nuzzlers) {
 		const nuzzlerIndex = team.indexOf(nuzzler);
@@ -2144,13 +2199,19 @@ export function calculateTeamSkillBonus(args: {
 		const nuzzlerActivations =
 			nuzzlerStats.skillCount * weightOf(nuzzlerIndex);
 		ingredientNames.forEach((_, j) => {
-			bonus[j] =
-				(bonus[j] ?? 0) +
-				(nuzzlerActivations * (weightedSumVectors[j] ?? 0)) / totalWeight;
+			addContribution(
+				nuzzlerIndex,
+				j,
+				(nuzzlerActivations * (weightedSumVectors[j] ?? 0)) /
+					totalWeight,
+			);
 		});
-		energyBonus += (nuzzlerActivations * weightedSumEnergy) / totalWeight;
+		addEnergyContribution(
+			nuzzlerIndex,
+			(nuzzlerActivations * weightedSumEnergy) / totalWeight,
+		);
 	}
-	return { ingredientBonus: bonus, energyBonus };
+	return { ingredientBonus: bonus, ingredientBonusByPokemon: bonusByPokemon, energyBonus, energyBonusByPokemon };
 }
 
 /**
@@ -3018,13 +3079,32 @@ export function calculateBoxRecipeResult(args: {
 				memberParameters,
 			});
 			// 緩和：今回と前回のボーナスの平均を今回の適用値にする。
+			// 発生源別の内訳も同じ平均で緩和し、合計との整合を保つ。
 			const relaxedBonus = {
 				ingredientBonus: rawBonus.ingredientBonus.map(
 					(amount, j) =>
 						(amount + (previousRawBonus.ingredientBonus[j] ?? 0)) / 2,
 				),
+				ingredientBonusByPokemon: rawBonus.ingredientBonusByPokemon.map(
+					(row, index) =>
+						row.map(
+							(amount, j) =>
+								(amount +
+									(previousRawBonus.ingredientBonusByPokemon[
+										index
+									]?.[j] ?? 0)) /
+								2,
+						),
+				),
 				energyBonus:
 					(rawBonus.energyBonus + previousRawBonus.energyBonus) / 2,
+				energyBonusByPokemon: rawBonus.energyBonusByPokemon.map(
+					(amount, index) =>
+						(amount +
+							(previousRawBonus.energyBonusByPokemon[index] ??
+								0)) /
+						2,
+				),
 			};
 			const solved = solveHours(relaxedBonus.ingredientBonus);
 			if (solved === null) {
@@ -3087,9 +3167,9 @@ export function calculateBoxRecipeResult(args: {
 	// 効率比較できるようにするため。
 	// - 上限ありで解ける編成は従来と完全に同じ計算のまま
 	//   （反復の軌跡にもフォールバックは入らない）。
-	// - チームボーナスは上限ありの反復で収束した値をそのまま
-	//   使う（稼働率は上限ありの時間から求めたもので、24時間
-	//   超のメンバーでも 1 にクランプされる従来の定義どおり）。
+	// - スキル（メンバ依存）は上限ありの反復で収束した値を
+	//   そのまま使う（稼働率は上限ありの時間から求めたもので、
+	//   24時間超のメンバーでも 1 にクランプされる従来の定義どおり）。
 	// - 誰も持って来られない食材がある場合は上限なしでも
 	//   解けないため、そのときだけ従来どおり null（「—」）。
 	// - 結果の shortfall は上限ありの解のもの（＝24時間時点の
@@ -4776,13 +4856,34 @@ export type VigorScenarioMain = {
 	berryEnergyByPokemon: number[];
 	/** メンバーごとのスキルエナジー（24時間生産 × 割り当て日数）。 */
 	skillEnergyByPokemon: number[];
-	/** チーム文脈スキルのボーナスエナジー（そのシナリオの発動回数ベース）。 */
+	/** スキル（メンバ依存）のエナジー（そのシナリオの発動回数ベース）。 */
 	teamSkillBonusEnergy: number;
+	/**
+	 * スキル（メンバ依存）のエナジーの発生源別内訳（team と
+	 * 同じ並び）。付与おてつだいのきのみ分は所持者、コピー
+	 * したエナジー系スキルはコピーしたポケモン、ほっぺ
+	 * すりすりの追加発動分はほっぺすりすり所持者に帰属
+	 * させた量で、合計は teamSkillBonusEnergy と一致する
+	 * （合計表で発動者のスキル欄に寄せるために使う）。
+	 */
+	teamSkillBonusEnergyByPokemon: number[];
 	/**
 	 * メンバーごとの集めた食材（そのシナリオの24時間供給 ×
 	 * 割り当て日数。合計表の表示専用）。LPが解けないときは空。
 	 */
 	ingredientTotalsByPokemon: CollectedIngredient[][];
+	/**
+	 * メンバーごとの「届けた食材エナジー」（合計表の料理
+	 * エナジー按分の重み）：LP割り当て日数 × そのシナリオの
+	 * 1日供給レート（通常おてつだい＋スキル食材）で届けた
+	 * 量に、スキル（メンバ依存）の付与分を発生源に帰属させた量を
+	 * 加え、食材ごとにフルの必要数（ボーナス差し引き前）で
+	 * 頭打ちしてから「個数 × 食材の素のエナジー」を合計した
+	 * もの。付与分の帰属は、付与おてつだい＝所持者、コピー
+	 * した食材系スキル＝コピーしたポケモン、ほっぺすりすり
+	 * の追加発動＝ほっぺすりすり所持者。LPが解けないときは空。
+	 */
+	deliveredIngredientEnergyByPokemon: number[];
 };
 
 /** 元気維持の枠組み：下限（95／61）1つぶんの結果。 */
@@ -4982,7 +5083,9 @@ export function calculateVigorMaintenanceResult(args: {
 		berryEnergyByPokemon: [],
 		skillEnergyByPokemon: [],
 		teamSkillBonusEnergy: 0,
+		teamSkillBonusEnergyByPokemon: [],
 		ingredientTotalsByPokemon: [],
+		deliveredIngredientEnergyByPokemon: [],
 	};
 	const emptyFloor = (floor: number): VigorFloorResult => ({
 		floor,
@@ -5202,8 +5305,45 @@ export function calculateVigorMaintenanceResult(args: {
 		);
 		const lp = calculateMinimumWorkDaysDetail(adjusted, rates);
 		if (lp === null) {
-			return { ...emptyMain, teamSkillBonusEnergy: bonus.energyBonus };
+			return {
+				...emptyMain,
+				teamSkillBonusEnergy: bonus.energyBonus,
+				teamSkillBonusEnergyByPokemon: bonus.energyBonusByPokemon,
+			};
 		}
+		// 届けた食材エナジー（合計表の料理按分の重み）：割り当て
+		// 日数 × 供給レートで届けた量（正味の必要数に対する分）
+		// に、スキル（メンバ依存）の付与分を発生源に帰属させた量を
+		// 加え、食材ごとにフルの必要数（ボーナス差し引き前）で
+		// 頭打ちしてから食材エナジーで重み付けする。付与分は
+		// そのスキルで増えた分なので、付与おてつだいは所持者、
+		// コピーした食材系スキルはコピーしたポケモン、ほっぺ
+		// すりすりの追加発動はほっぺすりすり所持者の届けた分
+		// として数える（calculateTeamSkillBonus の発生源別
+		// 内訳を使う）。余分に集めた分は料理に入らないため
+		// 数えない。
+		const deliveredIngredientEnergyByPokemon = team.map(() => 0);
+		ingredientNames.forEach((name, j) => {
+			const requirement = requirements[j] ?? 0;
+			const delivered = rates.map(
+				(memberRates, index) =>
+					(lp.workDaysByPokemon[index] ?? 0) *
+						(memberRates[j] ?? 0) +
+					(bonus.ingredientBonusByPokemon[index]?.[j] ?? 0),
+			);
+			const deliveredTotal = delivered.reduce(
+				(sum, value) => sum + value,
+				0,
+			);
+			const scale =
+				deliveredTotal > requirement && deliveredTotal > 0
+					? requirement / deliveredTotal
+					: 1;
+			delivered.forEach((value, index) => {
+				deliveredIngredientEnergyByPokemon[index]! +=
+					value * scale * ingredientStrength[name];
+			});
+		});
 		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 		return {
 			totalDays: lp.totalDays,
@@ -5219,6 +5359,7 @@ export function calculateVigorMaintenanceResult(args: {
 					(lp.workDaysByPokemon[index] ?? 0),
 			),
 			teamSkillBonusEnergy: bonus.energyBonus,
+			teamSkillBonusEnergyByPokemon: bonus.energyBonusByPokemon,
 			// 集めた食材（表示専用）：そのシナリオの供給マップ ×
 			// 割り当て日数。生産エナジーと同じ換算。
 			ingredientTotalsByPokemon: dataList.map((data, index) =>
@@ -5231,6 +5372,7 @@ export function calculateVigorMaintenanceResult(args: {
 					asleepHours,
 				}),
 			),
+			deliveredIngredientEnergyByPokemon,
 		};
 	};
 	// 必要回復量（下限ごと）と本隊の回復量 M。
@@ -6504,11 +6646,11 @@ export type CombinedTableRole =
 	| "vigor"
 	| "filler";
 
-/** 合計表の1行（ポケモン1匹ぶん、または本隊のチームスキルボーナス行）。 */
+/** 合計表の1行（ポケモン1匹ぶん）。 */
 export type CombinedTableRow = {
 	role: CombinedTableRole;
-	/** 対象ポケモン。チームスキルボーナス行では null。 */
-	item: PokemonBoxItem | null;
+	/** 対象ポケモン。 */
+	item: PokemonBoxItem;
 	/** きのみエナジー。 */
 	berryEnergy: number;
 	/** スキルエナジー。 */
@@ -6528,7 +6670,6 @@ export type CombinedTableRow = {
 	/**
 	 * その枠の稼働時間ぶんに集める食材（表示専用・読み出し
 	 * 専用で、本隊の必要数や他の数字には影響しない）。
-	 * チームスキルボーナス行では空。
 	 */
 	ingredients: CollectedIngredient[];
 };
@@ -6689,10 +6830,23 @@ export type CombinedScenarioTable = {
  * 稼働効率・合計稼働日数・自動編成には一切入れない。
  *
  * 帰属ルール：
- * - 料理エナジーは本隊に帰属し、メンバーへはLP割り当て
- *   日数の比率で配分する。大成功なしの値と10%期待値込みの
- *   値の両方を合計として持ち、行の配分と総エナジーは
- *   10%期待値込みで数える（大成功なしの総エナジーも別に返す）。
+ * - 料理エナジーは本隊に帰属し、メンバーへは「届けた食材
+ *   エナジー」の比率で配分する：そのシナリオのLP割り当て
+ *   日数 × 1日供給レートで届けた量に、スキル（メンバ依存）の
+ *   付与分を発生源に帰属させた量を加え、食材ごとにフルの
+ *   必要数（ボーナス差し引き前）で頭打ちしてから「個数 ×
+ *   食材の素のエナジー」を合計したものが重み。付与分の
+ *   帰属は、付与おてつだい＝所持者、コピーした食材系
+ *   スキル＝コピーしたポケモン、ほっぺすりすりの追加
+ *   発動＝ほっぺすりすり所持者（付与分はそのスキルで増えた
+ *   分なので、発動した側の届けた分として数える）。
+ *   日数の比率だと、短時間でたくさん集めるメンバーほど
+ *   取り分が小さくなり実貢献より低く出るため、時間では
+ *   なく届けた中身で配る。全員の重みが0になる異常ケース
+ *   では割り当て日数の比率にフォールバックする。大成功
+ *   なしの値と10%期待値込みの値の両方を合計として持ち、
+ *   行の配分と総エナジーは10%期待値込みで数える（大成功
+ *   なしの総エナジーも別に返す）。
  * - チャンス増加は発生源で分ける：本隊の発動分
  *   （mainChanceGain）は本隊のチャンス持ちへ「1回あたりの
  *   確率上昇 × 推定発動回数」の比率で、鍋隊のマジカル
@@ -6708,10 +6862,10 @@ export type CombinedScenarioTable = {
  *   回復要員の働きは、シナリオごとの日数の違いとしてのみ
  *   表に現れる。
  * - きのみ・スキルエナジーは全隊分を含める（各ポケモンの
- *   生産分）。本隊のチーム文脈スキルのボーナスエナジーは
- *   発生源がスキルなので、本隊の「チームスキルボーナス」
- *   行としてスキル欄に寄せる（付与おてつだいのきのみ分を
- *   含む）。
+ *   生産分）。本隊のスキル（メンバ依存）のエナジーは
+ *   発生源がスキルなので、独立した行は作らず、発生源の
+ *   ポケモンの行のスキル欄に寄せる（付与おてつだいの
+ *   きのみ分を含む）。
  * - きのみバースト系のスキルエナジーは、その日の「編成
  *   平均」で評価し直す：バースト1回分の自分の分は上流の
  *   自動編成計算のまま、仲間分の単価だけを「所持者本人を
@@ -6730,8 +6884,9 @@ export type CombinedScenarioTable = {
  *   レート）を付ける。本隊の必要数や他の数字には一切
  *   影響しない。他隊が集めた食材を本隊の必要数に充当する
  *   こともしない。余り枠の「いつのまに育成」モードは食材を
- *   集めないので空になる。チーム文脈スキルの付与おてつだい
- *   で得る食材は、発生源がチーム効果のため行には付けない。
+ *   集めないので空になる。スキル（メンバ依存）の付与
+ *   おてつだいで得る食材は、発生源がスキル効果のため
+ *   行には付けない。
  *
  * 日数の数え方：
  * - 本隊はシナリオごとの上限なしLP割り当て日数（元気維持の
@@ -6856,6 +7011,18 @@ export function calculateCombinedTables(args: {
 				})
 			);
 		};
+		// 料理エナジーの按分の重み：そのシナリオで届けた食材
+		// エナジー（正味の必要数で頭打ち済み）。全員の重みが
+		// 0の異常ケースでは割り当て日数の比率にフォールバック
+		// する（下の cooking の計算で分岐）。
+		const deliveredWeights = team.map(
+			(_, index) =>
+				main.deliveredIngredientEnergyByPokemon[index] ?? 0,
+		);
+		const deliveredWeightTotal = deliveredWeights.reduce(
+			(sum, weight) => sum + weight,
+			0,
+		);
 		let cookingAttributed = 0;
 		team.forEach((item, index) => {
 			const days =
@@ -6865,7 +7032,11 @@ export function calculateCombinedTables(args: {
 			const cooking =
 				mainDays === null || mainDays <= 0 || days === null
 					? 0
-					: (cookingExpectedTotal * days) / mainDays;
+					: deliveredWeightTotal > 0
+						? (cookingExpectedTotal *
+								(deliveredWeights[index] ?? 0)) /
+							deliveredWeightTotal
+						: (cookingExpectedTotal * days) / mainDays;
 			cookingAttributed += cooking;
 			const weight = mainChanceWeights.get(item) ?? 0;
 			const gain =
@@ -6873,10 +7044,14 @@ export function calculateCombinedTables(args: {
 					? (chance.mainChanceGain * weight) / mainChanceWeightTotal
 					: 0;
 			const berry = main.berryEnergyByPokemon[index] ?? 0;
-			const skill = adjustSkill(
-				item,
-				main.skillEnergyByPokemon[index] ?? 0,
-			);
+			// スキル（メンバ依存）のエナジーは、発生源の
+			// ポケモンのスキル欄に寄せる（独立した行は
+			// 作らない）。きのみバースト系の編成平均への
+			// 評価し直しは自分自身のスキルエナジーにだけ
+			// 掛け、寄せた分には掛けない。
+			const skill =
+				adjustSkill(item, main.skillEnergyByPokemon[index] ?? 0) +
+				(main.teamSkillBonusEnergyByPokemon[index] ?? 0);
 			const total = berry + skill + cooking + gain;
 			rows.push({
 				role: "main",
@@ -6896,21 +7071,6 @@ export function calculateCombinedTables(args: {
 						: (main.ingredientTotalsByPokemon[index] ?? []),
 			});
 		});
-		if (main.teamSkillBonusEnergy > 0) {
-			rows.push({
-				role: "main",
-				item: null,
-				berryEnergy: 0,
-				skillEnergy: main.teamSkillBonusEnergy,
-				ingredientEnergy: 0,
-				cookingEnergy: 0,
-				chanceGain: 0,
-				total: main.teamSkillBonusEnergy,
-				days: 0,
-				efficiency: null,
-				ingredients: [],
-			});
-		}
 		const pushCrewRow = (
 			role: CombinedTableRole,
 			item: PokemonBoxItem,
