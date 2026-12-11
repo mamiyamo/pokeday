@@ -605,16 +605,17 @@ describe("PokedayApp", () => {
 		);
 		// 合計表の日数列には時間も併記される。
 		expect(summaryBlock.textContent).toMatch(/\d+\.\d+日（\d+\.\d+時間）/);
-		// 合計表の列は ポケモン／きのみ／スキル／あまり食材／
-		// 料理／合計／日数／効率（チャンス列は廃止され、
-		// スキル欄に合算される）。
+		// 合計表の列は ポケモン／きのみ／スキル／おてぼ効果／
+		// あまり食材／料理／合計／日数／効率（チャンス列は
+		// 廃止され、スキル欄に合算される）。
 		const headerTexts = [...summaryBlock.querySelectorAll("th")].map(
 			(th) => th.textContent,
 		);
-		expect(headerTexts.slice(0, 8)).toEqual([
+		expect(headerTexts.slice(0, 9)).toEqual([
 			"ポケモン",
 			"きのみ",
 			"スキル",
+			"おてぼ効果",
 			"あまり食材",
 			"料理",
 			"合計",
@@ -623,6 +624,30 @@ describe("PokedayApp", () => {
 		]);
 		// スキル欄にはメインスキル名が併記される。
 		expect(summaryBlock.textContent).toContain("食材ゲットS");
+		// スキル名とレベルは別々の要素（狭い画面ではレベルが
+		// 名前の下の段に出る構造）。レベルだけの要素がある。
+		const levelOnly = [...summaryBlock.querySelectorAll("span, p")].some(
+			(element) => element.textContent === "Lv1",
+		);
+		expect(levelOnly).toBe(true);
+		// スキルで生まれるものの内訳：フシギバナ（食材ゲットS）
+		// の行にはランダム食材の❓チップが出る。
+		expect(
+			summaryBlock.querySelector('[aria-label="ランダムな食材"]'),
+		).not.toBeNull();
+		// あまり食材・料理の内訳チップ：表のセル内にも食材
+		// アイコン×個数のチップ（title="食材名 ○個"）が出る。
+		const mainTableElement = summaryBlock.querySelector("table")!;
+		expect(
+			mainTableElement.querySelector('td [title$="個"]'),
+		).not.toBeNull();
+		// この編成におてつだいボーナス所持者はいないので、
+		// おてぼ効果の列は全行「—」。
+		const effectCells = [
+			...mainTableElement.querySelectorAll("tbody tr"),
+		].map((tr) => tr.querySelectorAll("td")[3]?.textContent);
+		expect(effectCells.length).toBeGreaterThan(0);
+		expect(effectCells.every((text) => text === "—")).toBe(true);
 		// きのみ欄には実画像のアイコンが出る（フシギバナ＝
 		// くさタイプのドリのみ。既定のフィールドは好物なし）。
 		expect(
@@ -687,6 +712,17 @@ describe("PokedayApp", () => {
 			'[aria-label*="ドリのみ（1回1個・好物で2倍）"]',
 		);
 		expect(venusaurBerry).not.toBeNull();
+		// ライチュウはこのシナリオでは稼働日数0のため、行は
+		// 既定で隠れる。「稼働0も表示」スイッチで出せる。
+		expect(
+			summaryBlock.querySelector('[aria-label*="ウブのみ（1回2個）"]'),
+		).toBeNull();
+		const zeroToggle = within(summaryBlock).getByLabelText(
+			"稼働0も表示",
+		) as HTMLInputElement;
+		expect(zeroToggle.checked).toBe(false);
+		fireEvent.click(zeroToggle);
+		expect(zeroToggle.checked).toBe(true);
 		// ライチュウ：きのみとくいなので2個、好物ではない。
 		expect(
 			summaryBlock.querySelector('[aria-label*="ウブのみ（1回2個）"]'),
@@ -780,7 +816,7 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toContain("本隊の回復出力：合計 0ポイント/日");
 	});
 
-	test("余り枠を設定すると余り枠ブロックとサマリーの行が出る", async () => {
+	test("すきま隊を設定するとすきま隊ブロックとサマリーの行が出る", async () => {
 		const make = (pokemonName: string, skillLevel = 1) =>
 			new PokemonBoxItem(
 				new PokemonIv({
@@ -834,7 +870,7 @@ describe("PokedayApp", () => {
 		const block = await screen.findByTestId(
 			"filler-crew-みつあつめチョコワッフル",
 		);
-		expect(block.textContent).toContain("余り枠");
+		expect(block.textContent).toContain("すきま隊");
 		expect(block.textContent).toContain("余り時間 0.59日");
 		// 選択中の要員がピッカーに出る。
 		expect(block.textContent).toContain("まもり");
@@ -843,7 +879,7 @@ describe("PokedayApp", () => {
 		// になり、枠を保ったままモードが保存される。
 		expect(block.textContent).toContain("いつのまに育成（きのみだけ）");
 		const modeSwitch = screen.getByLabelText(
-			"余り枠のモード切替（みつあつめチョコワッフル）",
+			"すきま隊のモード切替（みつあつめチョコワッフル）",
 		) as HTMLInputElement;
 		expect(modeSwitch.checked).toBe(true);
 		fireEvent.click(modeSwitch);
@@ -861,16 +897,16 @@ describe("PokedayApp", () => {
 				mode: "draw",
 			},
 		});
-		// 合計表（95維持）の余り枠の行にも要員が出る。
+		// 合計表（95維持）のすきま隊の行にも要員が出る。
 		const summaryBlock = await screen.findByTestId(
 			"combined-summary-みつあつめチョコワッフル",
 		);
 		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
-		expect(summaryBlock.textContent).toContain("余り");
+		expect(summaryBlock.textContent).toContain("すきま隊");
 		expect(summaryBlock.textContent).toContain("まもり");
 	});
 
-	test("余り枠の保存済みモード「抽選する」はスイッチOFFで表示される", async () => {
+	test("すきま隊の保存済みモード「抽選する」はスイッチOFFで表示される", async () => {
 		const gardevoir = new PokemonBoxItem(
 			new PokemonIv({
 				pokemonName: "Gardevoir",
@@ -902,7 +938,7 @@ describe("PokedayApp", () => {
 		// 選ばれた状態で、スイッチは OFF 位置になる。
 		expect(block.textContent).toContain("抽選する（全部あり）");
 		const modeSwitch = screen.getByLabelText(
-			"余り枠のモード切替（みつあつめチョコワッフル）",
+			"すきま隊のモード切替（みつあつめチョコワッフル）",
 		) as HTMLInputElement;
 		expect(modeSwitch.checked).toBe(false);
 	});
@@ -1674,7 +1710,7 @@ describe("PokedayApp の自動編成ボタン", () => {
 		]);
 	});
 
-	test("(b2) ボタンを押すと鍋・チャンス・回復・余り枠の要員も自動で決まる", async () => {
+	test("(b2) ボタンを押すと鍋・チャンス・回復・すきま隊の要員も自動で決まる", async () => {
 		const entries = seedBox();
 		const extra = (pokemonName: string, skillLevel = 1) => ({
 			item: new PokemonBoxItem(
@@ -1721,7 +1757,7 @@ describe("PokedayApp の自動編成ボタン", () => {
 				"{}",
 		) as Record<string, (string | null)[]>;
 		expect(vigorTeams[WAFFLE]).toContain(gardevoir.item.serialize());
-		// 余り枠の設定も全レシピぶん作られる（モードは既定）。
+		// すきま隊の設定も全レシピぶん作られる（モードは既定）。
 		const fillerTeams = JSON.parse(
 			globalThis.localStorage.getItem(
 				POKEDAY_FILLER_TEAMS_STORAGE_KEY,

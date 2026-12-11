@@ -32,6 +32,7 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Toolbar from "@mui/material/Toolbar";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
+import { alpha } from "@mui/material/styles";
 import React from "react";
 import {
 	calculateMinimumWorkDaysDetail,
@@ -56,8 +57,10 @@ import {
 	calculateCombinedTables,
 	calculateFillerCrewResult,
 	calculatePotVigorPair,
+	type CollectedIngredient,
 	type CombinedScenario,
 	type CombinedScenarioTable,
+	type CombinedTableRole,
 	type CombinedTableRow,
 	type VigorCrewMemberResult,
 	type VigorScenarioMain,
@@ -192,7 +195,9 @@ import {
 	DishImage,
 	IngredientIconView,
 	IngredientSlotsView,
+	OtherIngredientIconView,
 	PokemonIconView,
+	RandomIngredientIconView,
 	SubSkillBadge,
 } from "./icons";
 import NumericTextField from "./NumericTextField";
@@ -484,11 +489,11 @@ type RecipeRow = {
 	};
 	/** 合計表（ポケモン×項目、シナリオ別。参考値）。 */
 	tables: CombinedScenarioTable[];
-	/** 余り枠のピッカーに表示中の枠（空き枠は null）。 */
+	/** すきま隊のピッカーに表示中の枠（空き枠は null）。 */
 	fillerSlots: (string | null)[];
-	/** 余り枠の計算モード（枠全体で1つ）。 */
+	/** すきま隊の計算モード（枠全体で1つ）。 */
 	fillerMode: FillerCrewMode;
-	/** 余り枠の計算結果（参考値。効率には入らない）。 */
+	/** すきま隊の計算結果（参考値。効率には入らない）。 */
 	filler: {
 		/** 余り時間（人日）。本隊の日数が出ないとき null。 */
 		remainingDays: number | null;
@@ -1567,7 +1572,7 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 
 type FillerCrewSectionProps = {
 	row: RecipeRow;
-	/** 余り枠の候補（制限なし：チェック済みボックス項目すべて）。 */
+	/** すきま隊の候補（制限なし：チェック済みボックス項目すべて）。 */
 	fillerPickerItems: PokemonBoxItem[];
 	onFillerSlotChange: (
 		recipeName: string,
@@ -1582,7 +1587,7 @@ type FillerCrewSectionProps = {
 	) => void;
 };
 
-/** 余り枠の表示と2枠の選択。1日の上限5人日から、本隊と各要員が
+/** すきま隊の表示と2枠の選択。1日の上限5人日から、本隊と各要員が
  * 使った日数を差し引いた余り時間を、先頭から順に埋める要員を
  * 置き（1匹あたり最大24時間）、参考エナジーと稼働効率を出す。
  * 稼働効率には入らない参考値。 */
@@ -1598,7 +1603,7 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 	return (
 		<Box sx={{ mt: 1.5 }} data-testid={`filler-crew-${row.recipe.name}`}>
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-				<Typography variant="subtitle2">余り枠</Typography>
+				<Typography variant="subtitle2">すきま隊</Typography>
 				<Chip label="参考" size="small" variant="outlined" />
 				<FormControlLabel
 					control={
@@ -1614,7 +1619,7 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 							}
 							slotProps={{
 								input: {
-									"aria-label": `余り枠のモード切替（${row.recipe.name}）`,
+									"aria-label": `すきま隊のモード切替（${row.recipe.name}）`,
 								},
 							}}
 						/>
@@ -1639,7 +1644,7 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 					</Typography>
 					{filler.members.length === 0 ? (
 						<Typography variant="body2" color="text.secondary">
-							余り枠が未設定です。
+							すきま隊が未設定です。
 						</Typography>
 					) : (
 						<>
@@ -1717,9 +1722,9 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 					);
 					return (
 						<FormControl key={slotIndex} size="small" fullWidth>
-							<InputLabel>{`余り枠${slotIndex + 1}`}</InputLabel>
+							<InputLabel>{`すきま隊${slotIndex + 1}`}</InputLabel>
 							<Select
-								label={`余り枠${slotIndex + 1}`}
+								label={`すきま隊${slotIndex + 1}`}
 								value={slotValue ?? ""}
 								onChange={(e) =>
 									onFillerSlotChange(
@@ -1790,8 +1795,50 @@ const COMBINED_ROLE_LABELS: Record<CombinedTableRow["role"], string> = {
 	pot: "鍋",
 	chance: "チャンス",
 	vigor: "回復",
-	filler: "余り",
+	filler: "すきま隊",
 };
+
+/** 役割チップの色（テーマのパレット色で両モード対応にする）。 */
+const COMBINED_ROLE_COLOR_KEYS: Record<
+	CombinedTableRole,
+	"success" | "warning" | "secondary" | "error" | "info"
+> = {
+	main: "success",
+	pot: "warning",
+	chance: "secondary",
+	vigor: "error",
+	filler: "info",
+};
+
+/** 合計表の役割ラベルを、枠ごとに色分けした丸チップで出す。 */
+function CombinedRoleChip({
+	role,
+}: {
+	role: CombinedTableRole;
+}): React.JSX.Element {
+	const colorKey = COMBINED_ROLE_COLOR_KEYS[role];
+	return (
+		<Box
+			component="span"
+			sx={(theme) => ({
+				display: "inline-block",
+				mt: 0.25,
+				px: 0.75,
+				borderRadius: 999,
+				fontSize: "0.65rem",
+				fontWeight: 700,
+				lineHeight: 1.6,
+				color: theme.palette[colorKey].main,
+				backgroundColor: alpha(
+					theme.palette[colorKey].main,
+					theme.palette.mode === "dark" ? 0.28 : 0.14,
+				),
+			})}
+		>
+			{COMBINED_ROLE_LABELS[role]}
+		</Box>
+	);
+}
 
 /**
  * 合計表のきのみ欄のアイコン列：そのポケモンのきのみを、
@@ -1845,12 +1892,166 @@ function CombinedBerryHelpView({
 	);
 }
 
+/** 個数の表示形式（「集めた食材」の表示と同じ小数1桁）。 */
+function productionCountLabel(count: number): string {
+	return count.toFixed(1);
+}
+
+/**
+ * 合計表のセル内に出す食材アイコン×個数の並び：多い順に
+ * 上位3種まで出し、4種目以降は「他」アイコン×合計個数に
+ * 丸める。スキル欄・あまり食材欄・料理欄で共通に使う。
+ */
+function GroupedIngredientChips({
+	ingredients,
+}: {
+	ingredients: CollectedIngredient[];
+}): React.JSX.Element | null {
+	if (ingredients.length === 0) {
+		return null;
+	}
+	const sorted = [...ingredients].sort((a, b) => b.count - a.count);
+	const top = sorted.slice(0, 3);
+	const rest = sorted.slice(3);
+	const restCount = rest.reduce((sum, entry) => sum + entry.count, 0);
+	const chipSx = {
+		display: "inline-flex",
+		alignItems: "center",
+		gap: 0.25,
+		px: 0.5,
+		py: 0.125,
+		borderRadius: 999,
+		backgroundColor: "action.hover",
+	} as const;
+	return (
+		<Box
+			sx={{
+				display: "flex",
+				flexWrap: "wrap",
+				gap: 0.5,
+				justifyContent: "flex-end",
+			}}
+		>
+			{top.map((entry) => (
+				<Box
+					key={entry.name}
+					component="span"
+					sx={chipSx}
+					title={`${ingredientLabel(entry.name)} ${productionCountLabel(entry.count)}個`}
+				>
+					<IngredientIconView
+						name={entry.name}
+						size={16}
+						label={ingredientLabel(entry.name)}
+					/>
+					<Typography component="span" variant="caption">
+						×{productionCountLabel(entry.count)}
+					</Typography>
+				</Box>
+			))}
+			{rest.length > 0 && restCount > 0 && (
+				<Box
+					component="span"
+					sx={chipSx}
+					title={`その他の食材 ${rest.length}種 ${productionCountLabel(restCount)}個`}
+				>
+					<OtherIngredientIconView size={16} />
+					<Typography component="span" variant="caption">
+						×{productionCountLabel(restCount)}
+					</Typography>
+				</Box>
+			)}
+		</Box>
+	);
+}
+
+/**
+ * 合計表のスキル欄に出す、そのポケモンのスキルで生まれる
+ * ものの内訳：きのみバースト系はきのみアイコン×個数、食材は
+ * アイコン×個数（上位3種＋丸め）、全食材ランダム分は
+ * ❓アイコン×個数。エナジー系スキルなど、生まれるものが
+ * 無い行では何も出さない。
+ */
+function CombinedSkillProductionView({
+	row,
+}: {
+	row: CombinedTableRow;
+}): React.JSX.Element | null {
+	const hasBerry = row.skillBerryCount > 0;
+	const hasIngredients = row.skillIngredients.length > 0;
+	const hasRandom = row.skillRandomCount > 0;
+	if (!hasBerry && !hasIngredients && !hasRandom) {
+		return null;
+	}
+	return (
+		<Box
+			sx={{
+				display: "flex",
+				flexWrap: "wrap",
+				gap: 0.5,
+				justifyContent: "flex-end",
+				alignItems: "center",
+			}}
+		>
+			{hasBerry && (
+				<Box
+					component="span"
+					sx={{
+						display: "inline-flex",
+						alignItems: "center",
+						gap: 0.25,
+						px: 0.5,
+						py: 0.125,
+						borderRadius: 999,
+						backgroundColor: "action.hover",
+					}}
+					title={`${berryLabel(row.berryType)}（スキルで集めるきのみ） ${productionCountLabel(row.skillBerryCount)}個`}
+				>
+					<BerryIconView type={row.berryType} size={16} />
+					<Typography component="span" variant="caption">
+						×{productionCountLabel(row.skillBerryCount)}
+					</Typography>
+				</Box>
+			)}
+			<GroupedIngredientChips ingredients={row.skillIngredients} />
+			{hasRandom && (
+				<Box
+					component="span"
+					sx={{
+						display: "inline-flex",
+						alignItems: "center",
+						gap: 0.25,
+						px: 0.5,
+						py: 0.125,
+						borderRadius: 999,
+						backgroundColor: "action.hover",
+					}}
+					title={`ランダムな食材（スキルで全食材から） ${productionCountLabel(row.skillRandomCount)}個`}
+				>
+					<RandomIngredientIconView size={16} />
+					<Typography component="span" variant="caption">
+						×{productionCountLabel(row.skillRandomCount)}
+					</Typography>
+				</Box>
+			)}
+		</Box>
+	);
+}
+
 /** 合計表1つぶんの描画（ポケモン × 項目）。 */
 function CombinedScenarioTableView({
 	table,
+	showZeroDays,
 }: {
 	table: CombinedScenarioTable;
+	/** 稼働日数0の行も出すかどうか（既定は出さない）。 */
+	showZeroDays: boolean;
 }): React.JSX.Element {
+	// 稼働日数0の行は既定で隠す（合計行の数値は全行ぶんで
+	// 数えたまま変えない）。日数が出ない（null）行は隠さない。
+	const visibleRows = table.rows.filter(
+		(row) => showZeroDays || row.days === null || row.days > 0,
+	);
 	const cell = (value: number): string =>
 		value === 0 ? "—" : formatNumber(value);
 	// 日数列は時間も併記する（例：0.43日（10.3時間））。
@@ -1867,15 +2068,55 @@ function CombinedScenarioTableView({
 		}),
 		{ berry: 0, skill: 0, ingredient: 0, cooking: 0 },
 	);
+	// 列ごとの最大値（表示中の行だけが対象）。最大の行の数字を
+	// 太字＋アクセント色にして、列の中での大小が目で分かる
+	// ようにするための表示専用の計算。
+	const maxima = {
+		berry: Math.max(0, ...visibleRows.map((row) => row.berryEnergy)),
+		skill: Math.max(0, ...visibleRows.map((row) => row.skillEnergy)),
+		ingredient: Math.max(
+			0,
+			...visibleRows.map((row) => row.ingredientEnergy),
+		),
+		cooking: Math.max(0, ...visibleRows.map((row) => row.cookingEnergy)),
+		total: Math.max(0, ...visibleRows.map((row) => row.total)),
+		efficiency: Math.max(
+			0,
+			...visibleRows.map((row) => row.efficiency ?? 0),
+		),
+	};
+	const isMax = (value: number, max: number): boolean =>
+		value > 0 && value === max;
 	return (
 		<Box>
 			<Box sx={{ overflowX: "auto" }}>
-				<Table size="small">
+				<Table
+					size="small"
+					sx={(theme) => ({
+						// 数字は等幅で桁を揃える。
+						fontVariantNumeric: "tabular-nums",
+						"& thead th": {
+							fontWeight: 700,
+							whiteSpace: "nowrap",
+							backgroundColor: alpha(
+								theme.palette.primary.main,
+								theme.palette.mode === "dark" ? 0.2 : 0.07,
+							),
+						},
+						"& tbody tr:nth-of-type(even)": {
+							backgroundColor: alpha(
+								theme.palette.text.primary,
+								0.025,
+							),
+						},
+					})}
+				>
 					<TableHead>
 						<TableRow>
 							<TableCell>ポケモン</TableCell>
 							<TableCell align="right">きのみ</TableCell>
 							<TableCell align="right">スキル</TableCell>
+							<TableCell align="right">おてぼ効果</TableCell>
 							<TableCell align="right">あまり食材</TableCell>
 							<TableCell align="right">料理</TableCell>
 							<TableCell align="right">合計</TableCell>
@@ -1884,7 +2125,7 @@ function CombinedScenarioTableView({
 						</TableRow>
 					</TableHead>
 					<TableBody>
-						{table.rows.map((tableRow) => (
+						{visibleRows.map((tableRow) => (
 							<TableRow
 								key={`${tableRow.role}-${tableRow.item.id}-${tableRow.item.iv.idForm}`}
 							>
@@ -1902,16 +2143,14 @@ function CombinedScenarioTableView({
 											label={boxItemLabel(tableRow.item)}
 										/>
 										<Box>
-											<Typography variant="body2">
+											<Typography
+												variant="body2"
+												sx={{ fontWeight: 600 }}
+											>
 												{boxItemLabel(tableRow.item)} Lv
 												{tableRow.item.iv.level}
 											</Typography>
-											<Typography
-												variant="caption"
-												color="text.secondary"
-											>
-												{COMBINED_ROLE_LABELS[tableRow.role]}
-											</Typography>
+											<CombinedRoleChip role={tableRow.role} />
 										</Box>
 									</Box>
 								</TableCell>
@@ -1925,7 +2164,22 @@ function CombinedScenarioTableView({
 										}}
 									>
 										<CombinedBerryHelpView row={tableRow} />
-										<span>{cell(tableRow.berryEnergy)}</span>
+										<Box
+											component="span"
+											sx={
+												isMax(
+													tableRow.berryEnergy,
+													maxima.berry,
+												)
+													? {
+															fontWeight: 700,
+															color: "primary.main",
+														}
+													: undefined
+											}
+										>
+											{cell(tableRow.berryEnergy)}
+										</Box>
 									</Box>
 								</TableCell>
 								<TableCell align="right">
@@ -1934,39 +2188,208 @@ function CombinedScenarioTableView({
 											display: "flex",
 											flexDirection: "column",
 											alignItems: "flex-end",
+											gap: 0.25,
 										}}
 									>
-										<Typography
-											variant="caption"
-											color="text.secondary"
-											sx={{ whiteSpace: "nowrap" }}
+										<Box
+											sx={{
+												display: "flex",
+												flexDirection: {
+													xs: "column",
+													sm: "row",
+												},
+												alignItems: {
+													xs: "flex-end",
+													sm: "baseline",
+												},
+												columnGap: 0.5,
+											}}
 										>
-											{mainSkillLabel(tableRow.skillName)} Lv
-											{tableRow.item.iv.skillLevel}
-										</Typography>
-										<span>{cell(tableRow.skillEnergy)}</span>
+											<Typography
+												variant="caption"
+												color="text.secondary"
+												sx={{
+													whiteSpace: {
+														xs: "normal",
+														sm: "nowrap",
+													},
+													textAlign: "right",
+												}}
+											>
+												{mainSkillLabel(tableRow.skillName)}
+											</Typography>
+											<Typography
+												variant="caption"
+												color="text.secondary"
+												sx={{ whiteSpace: "nowrap" }}
+											>
+												Lv{tableRow.item.iv.skillLevel}
+											</Typography>
+										</Box>
+										<CombinedSkillProductionView
+											row={tableRow}
+										/>
+										<Box
+											component="span"
+											sx={
+												isMax(
+													tableRow.skillEnergy,
+													maxima.skill,
+												)
+													? {
+															fontWeight: 700,
+															color: "primary.main",
+														}
+													: undefined
+											}
+										>
+											{cell(tableRow.skillEnergy)}
+										</Box>
 									</Box>
 								</TableCell>
 								<TableCell align="right">
-									{cell(tableRow.ingredientEnergy)}
+									{tableRow.helpingBonusEffect === null ? (
+										"—"
+									) : (
+										<Box
+											component="span"
+											sx={(theme) => ({
+												display: "inline-block",
+												px: 0.75,
+												borderRadius: 999,
+												fontSize: "0.72rem",
+												fontWeight: 700,
+												lineHeight: 1.7,
+												color: theme.palette.success.main,
+												backgroundColor: alpha(
+													theme.palette.success.main,
+													theme.palette.mode === "dark"
+														? 0.28
+														: 0.13,
+												),
+											})}
+										>
+											{`+${(
+												(tableRow.helpingBonusEffect - 1) *
+												100
+											).toFixed(1)}%`}
+										</Box>
+									)}
 								</TableCell>
 								<TableCell align="right">
-									{cell(tableRow.cookingEnergy)}
+									<Box
+										sx={{
+											display: "flex",
+											flexDirection: "column",
+											alignItems: "flex-end",
+											gap: 0.25,
+										}}
+									>
+										<GroupedIngredientChips
+											ingredients={
+												tableRow.surplusIngredients
+											}
+										/>
+										<Box
+											component="span"
+											sx={
+												isMax(
+													tableRow.ingredientEnergy,
+													maxima.ingredient,
+												)
+													? {
+															fontWeight: 700,
+															color: "primary.main",
+														}
+													: undefined
+											}
+										>
+											{cell(tableRow.ingredientEnergy)}
+										</Box>
+									</Box>
 								</TableCell>
 								<TableCell align="right">
+									<Box
+										sx={{
+											display: "flex",
+											flexDirection: "column",
+											alignItems: "flex-end",
+											gap: 0.25,
+										}}
+									>
+										<GroupedIngredientChips
+											ingredients={
+												tableRow.appliedIngredients
+											}
+										/>
+										<Box
+											component="span"
+											sx={
+												isMax(
+													tableRow.cookingEnergy,
+													maxima.cooking,
+												)
+													? {
+															fontWeight: 700,
+															color: "primary.main",
+														}
+													: undefined
+											}
+										>
+											{cell(tableRow.cookingEnergy)}
+										</Box>
+									</Box>
+								</TableCell>
+								<TableCell
+									align="right"
+									sx={{
+										fontWeight: 700,
+										fontSize: "0.95rem",
+										color: isMax(tableRow.total, maxima.total)
+											? "primary.main"
+											: undefined,
+									}}
+								>
 									{formatNumber(tableRow.total)}
 								</TableCell>
 								<TableCell align="right">
 									{daysCell(tableRow.days)}
 								</TableCell>
-								<TableCell align="right">
+								<TableCell
+									align="right"
+									sx={{
+										fontWeight: 700,
+										fontSize: "0.95rem",
+										color:
+											tableRow.efficiency !== null &&
+											isMax(
+												tableRow.efficiency,
+												maxima.efficiency,
+											)
+												? "primary.main"
+												: undefined,
+									}}
+								>
 									{tableRow.efficiency === null
 										? "—"
 										: formatNumber(tableRow.efficiency)}
 								</TableCell>
 							</TableRow>
 						))}
-						<TableRow>
+						<TableRow
+							sx={(theme) => ({
+								"& td": {
+									backgroundColor: alpha(
+										theme.palette.primary.main,
+										theme.palette.mode === "dark"
+											? 0.22
+											: 0.09,
+									),
+									fontWeight: 700,
+									borderTop: `2px solid ${theme.palette.primary.main}`,
+								},
+							})}
+						>
 							<TableCell>
 								<Typography variant="body2" sx={{ fontWeight: "bold" }}>
 									合計
@@ -1974,17 +2397,24 @@ function CombinedScenarioTableView({
 							</TableCell>
 							<TableCell align="right">{cell(sums.berry)}</TableCell>
 							<TableCell align="right">{cell(sums.skill)}</TableCell>
+							<TableCell align="right">—</TableCell>
 							<TableCell align="right">
 								{cell(sums.ingredient)}
 							</TableCell>
 							<TableCell align="right">{cell(sums.cooking)}</TableCell>
-							<TableCell align="right">
+							<TableCell
+								align="right"
+								sx={{ fontSize: "1rem" }}
+							>
 								{formatNumber(table.totalEnergy)}
 							</TableCell>
 							<TableCell align="right">
 								{daysCell(table.totalDays)}
 							</TableCell>
-							<TableCell align="right">
+							<TableCell
+								align="right"
+								sx={{ fontSize: "1rem" }}
+							>
 								{table.combinedEfficiency === null
 									? "—"
 									: formatNumber(table.combinedEfficiency)}
@@ -2013,12 +2443,12 @@ function CombinedScenarioTableView({
 					合計稼働日数が5人日を超えています。
 				</Typography>
 			)}
-			{table.rows.some((tableRow) => tableRow.ingredients.length > 0) && (
+			{visibleRows.some((tableRow) => tableRow.ingredients.length > 0) && (
 				<Box sx={{ mt: 1 }}>
 					<Typography variant="body2" sx={{ fontWeight: "bold" }}>
 						集めた食材（参考・本隊の必要数には影響しません）
 					</Typography>
-					{table.rows
+					{visibleRows
 						.filter((tableRow) => tableRow.ingredients.length > 0)
 						.map((tableRow) => (
 							<Box
@@ -2093,6 +2523,10 @@ function CollectedIngredientChips({
 						display: "inline-flex",
 						alignItems: "center",
 						gap: 0.25,
+						px: 0.5,
+						py: 0.125,
+						borderRadius: 999,
+						backgroundColor: "action.hover",
 					}}
 					title={`${ingredientLabel(entry.name)} ${entry.count.toFixed(1)}個`}
 				>
@@ -2117,6 +2551,9 @@ function CollectedIngredientChips({
 const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 	row,
 }: CombinedTablesSectionProps): React.JSX.Element | null {
+	// 稼働日数0の行も出すかどうか（既定は出さない。保存は
+	// しない＝開いているあいだだけの切り替え）。
+	const [showZeroDays, setShowZeroDays] = React.useState(false);
 	if (
 		row.tables.length === 0 ||
 		row.tables.every((table) => table.rows.length === 0)
@@ -2134,6 +2571,23 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
 				<Typography variant="subtitle2">全編成の合計（ポケモン別）</Typography>
 				<Chip label="参考" size="small" variant="outlined" />
+				<FormControlLabel
+					control={
+						<Switch
+							size="small"
+							checked={showZeroDays}
+							onChange={(event) =>
+								setShowZeroDays(event.target.checked)
+							}
+							inputProps={{
+								"aria-label": "稼働0も表示",
+							}}
+						/>
+					}
+					label={
+						<Typography variant="body2">稼働0も表示</Typography>
+					}
+				/>
 			</Box>
 			{row.tables.map((table) => (
 				<Typography
@@ -2152,7 +2606,7 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 					{table.exceedsFiveDays && "（5人日を超過）"}
 				</Typography>
 			))}
-			<CombinedScenarioTableView table={mainTable} />
+			<CombinedScenarioTableView table={mainTable} showZeroDays={showZeroDays} />
 			{subTables.map((table) => (
 				<Accordion
 					key={table.scenario}
@@ -2167,7 +2621,7 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 						</Typography>
 					</AccordionSummary>
 					<AccordionDetails>
-						<CombinedScenarioTableView table={table} />
+						<CombinedScenarioTableView table={table} showZeroDays={showZeroDays} />
 					</AccordionDetails>
 				</Accordion>
 			))}
@@ -2197,7 +2651,7 @@ type RecipeDetailProps = {
 	chancePickerItems: PokemonBoxItem[];
 	onChanceSlotChange: ChanceCrewSectionProps["onChanceSlotChange"];
 	onChanceTargetChange: ChanceCrewSectionProps["onChanceTargetChange"];
-	/** 余り枠の候補（制限なし：チェック済みボックス項目すべて）。 */
+	/** すきま隊の候補（制限なし：チェック済みボックス項目すべて）。 */
 	fillerPickerItems: PokemonBoxItem[];
 	onFillerSlotChange: FillerCrewSectionProps["onFillerSlotChange"];
 	onFillerModeChange: FillerCrewSectionProps["onFillerModeChange"];
@@ -2984,7 +3438,7 @@ export default function PokedayApp(): React.JSX.Element {
 		saveVigorTeams(vigorTeams);
 	}, [vigorTeams]);
 
-	// 余り枠：localStorage（キー PokedayFillerTeams）から読み込み、
+	// すきま隊：localStorage（キー PokedayFillerTeams）から読み込み、
 	// 変更時に保存する。参考値専用。
 	const [fillerTeams, setFillerTeams] = React.useState<FillerTeams>(() =>
 		loadFillerTeams(),
@@ -3143,9 +3597,9 @@ export default function PokedayApp(): React.JSX.Element {
 	// 「自動編成」ボタン：現在のボックス・食材ON/OFF・おてつだい条件で
 	// 全レシピのチームを組み直し、スナップショットとして固定する。
 	// 自動選択が走るのはこのタイミングだけ。本隊に続けて、鍋隊・
-	// チャンス隊・回復隊・余り枠も依存関係の順に自動で決め、
+	// チャンス隊・回復隊・すきま隊も依存関係の順に自動で決め、
 	// 各隊の保存キーへ従来の形式で書き込む（手動選択は上書き
-	// される。チャンス隊の目標回数と余り枠のモードはレシピ
+	// される。チャンス隊の目標回数とすきま隊のモードはレシピ
 	// ごとの保存値をそのまま使う）。
 	const handleAutoTeam = React.useCallback(() => {
 		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
@@ -3487,10 +3941,10 @@ export default function PokedayApp(): React.JSX.Element {
 					mainTeamChance: boxResult.mainTeamChanceSources,
 					potTeamChance: potResult.mysticalFireChanceSources,
 				});
-				// 余り枠（参考値）：シナリオごとに「使った日数の
+				// すきま隊（参考値）：シナリオごとに「使った日数の
 				// 合計」を出し、5人日から引いた残りを余り時間と
 				// する。本隊の日数が出ないシナリオでは余りも
-				// 定義できない。余り枠セクションの表示には主表
+				// 定義できない。すきま隊セクションの表示には主表
 				// （95維持）の結果を使う。
 				const fillerSetting = fillerTeams[recipe.name];
 				const fillerCrewItems = resolveFillerTeam(
@@ -3541,7 +3995,7 @@ export default function PokedayApp(): React.JSX.Element {
 					vigorResult.noCrewMain,
 					[],
 				);
-				// 余り枠の表示用：きのみバースト系所持者のスキル
+				// すきま隊の表示用：きのみバースト系所持者のスキル
 				// エナジーを、その日の編成平均（合計表の主表＝
 				// 95維持と同じ日の割り当て時間）で評価し直す。
 				// 合計表には未調整の filler95 を渡し、合計表側で
@@ -4026,7 +4480,7 @@ export default function PokedayApp(): React.JSX.Element {
 		[],
 	);
 
-	// 余り枠の枠を変更する。モードは保持し、全枠「なし」で
+	// すきま隊の枠を変更する。モードは保持し、全枠「なし」で
 	// モードも既定値の場合だけキーを消す（保存側の
 	// loadFillerTeams と同じ規則）。
 	const handleFillerSlotChange = React.useCallback(
@@ -4058,7 +4512,7 @@ export default function PokedayApp(): React.JSX.Element {
 		[],
 	);
 
-	// 余り枠の計算モードを変更する。枠は保持し、全枠「なし」で
+	// すきま隊の計算モードを変更する。枠は保持し、全枠「なし」で
 	// 既定モードに戻した場合はキーを消す。
 	const handleFillerModeChange = React.useCallback(
 		(
@@ -4610,8 +5064,8 @@ export default function PokedayApp(): React.JSX.Element {
 				</Button>
 				<Typography variant="body2" color="text.secondary">
 					{Object.keys(autoTeams).length > 0
-						? "チームは「自動編成」を押した時点のものです。鍋・チャンス・回復・余り枠の要員もあわせて決まります。ボックスや食材のON/OFFを変えたら、もう一度押すと組み直します。"
-						: "ボックスのポケモンで料理ごとのチームを組みます。鍋・チャンス・回復・余り枠の要員もあわせて決まります。押すまでは「自分」の欄は「—」です。"}
+						? "チームは「自動編成」を押した時点のものです。鍋・チャンス・回復・すきま隊の要員もあわせて決まります。ボックスや食材のON/OFFを変えたら、もう一度押すと組み直します。"
+						: "ボックスのポケモンで料理ごとのチームを組みます。鍋・チャンス・回復・すきま隊の要員もあわせて決まります。押すまでは「自分」の欄は「—」です。"}
 				</Typography>
 			</Box>
 

@@ -398,6 +398,50 @@ export const RandomIngredientIconView = React.memo(
 	},
 );
 
+/**
+ * 「その他の食材」アイコン。食材の内訳を上位だけ出して残りを
+ * まとめるときに使う、グレーの丸に「他」のアイコン。
+ * ランダム食材アイコンと同じ大きさ・並びで使う。
+ */
+export const OtherIngredientIconView = React.memo(
+	function OtherIngredientIconView({
+		size = 24,
+		label = "その他の食材",
+		title,
+	}: {
+		size?: number;
+		label?: string;
+		/** ツールチップ。未指定なら label を使う。 */
+		title?: string;
+	}): React.JSX.Element {
+		return (
+			<Box
+				component="span"
+				role="img"
+				aria-label={label}
+				title={title ?? label}
+				sx={{
+					display: "inline-flex",
+					alignItems: "center",
+					justifyContent: "center",
+					flexShrink: 0,
+					width: size,
+					height: size,
+					borderRadius: "50%",
+					backgroundColor: "#9e9e9e",
+					color: "#fff",
+					fontSize: size * 0.62,
+					fontWeight: 700,
+					lineHeight: 1,
+					userSelect: "none",
+				}}
+			>
+				他
+			</Box>
+		);
+	},
+);
+
 /** 食材スロットの解放レベル（1枠目=Lv1、2枠目=Lv30、3枠目=Lv60）。 */
 export const INGREDIENT_SLOT_UNLOCK_LEVELS = [1, 30, 60];
 
