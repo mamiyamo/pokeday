@@ -35,7 +35,7 @@ import Typography from "@mui/material/Typography";
 import React from "react";
 import {
 	calculateMinimumWorkDaysDetail,
-	createPokedayHelpParameterWith,
+	createPokedayHelpParameterFromSettings,
 	defaultIngredientBaselinePokemonConfig,
 	filterEnabledIngredients,
 	getAwakeAsleepWindow,
@@ -50,6 +50,7 @@ import {
 	type PokedayMemberScenarioData,
 } from "../calc/Pokeday";
 import {
+	adjustFillerCrewBerryBurst,
 	calculateBoxRecipeResult,
 	calculateChanceCrewResult,
 	calculateCombinedTables,
@@ -82,6 +83,7 @@ import {
 	migrateManualTeams,
 	migratePotTeams,
 	migrateVigorTeams,
+	prepareAutoCrewCandidates,
 	pruneAutoTeams,
 	pruneChanceTeams,
 	pruneFillerTeams,
@@ -102,6 +104,7 @@ import {
 	saveManualTeams,
 	savePotTeams,
 	saveVigorTeams,
+	selectRecipeCrews,
 	selectRecipeTeam,
 	setIngredientEnabled,
 	sortBoxEntries,
@@ -158,6 +161,7 @@ import {
 	getFavoriteBerries,
 	isExpertField,
 	noFavoriteFieldIndex,
+	normalizeStrengthParameter,
 	pokemonIdFormByName,
 	PokemonTypes,
 	upstreamEvents,
@@ -241,6 +245,12 @@ type RecipeRow = {
 	energyPerDay: number | null;
 	boxTotalDays: number | null;
 	boxEnergyPerDay: number | null;
+	/**
+	 * 24時間では集め切れず、上限なし（24時間超の稼働前提）で
+	 * 解き直した結果かどうか。true のとき boxShortfall は
+	 * 24時間時点の不足を表す。
+	 */
+	boxExceedsDayLimit: boolean;
 	/** 自分のチームに適用したおてつだいボーナスの人数（0-4）。 */
 	boxHelpBonusCount: number;
 	/** 自分のボックスの稼働効率と基準の差（%）。ボックス未使用時は null。 */
@@ -251,7 +261,7 @@ type RecipeRow = {
 		idForm: number;
 		level: number;
 		ingredientNames: IngredientName[];
-		/** 必要時間（時間、0〜24）。0 なら「編成不要」。 */
+		/** 必要時間（時間）。0 なら「編成不要」。24時間超で解き直した場合は24を超える。 */
 		hours: number;
 		/** このメンバーの不足（不足がある食材だけ）。 */
 		shortfall: ShortfallEntry[];
@@ -2343,8 +2353,9 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					</Typography>
 					{row.boxShortfall.length > 0 && (
 						<Typography variant="body2" color="error.main">
-							不足：{formatShortfall(row.boxShortfall)}
-							（24時間では集め切れません）
+							{row.boxExceedsDayLimit
+								? `24時間時点ではあと${formatShortfall(row.boxShortfall)}不足します`
+								: `不足：${formatShortfall(row.boxShortfall)}（24時間では集め切れません）`}
 						</Typography>
 					)}
 					{row.boxTeamSkillBonus.length > 0 && (
@@ -2636,6 +2647,7 @@ const RecipeCard = React.memo(function RecipeCard(
 						: formatDays(row.baselineTotalDays)}
 					／ 自分{" "}
 					{row.boxTotalDays === null ? "—" : formatDays(row.boxTotalDays)}
+					{row.boxExceedsDayLimit && "（24時間を超えて計算）"}
 				</Typography>
 				<RecipeDetail {...props} />
 			</AccordionDetails>
@@ -2736,13 +2748,18 @@ export default function PokedayApp(): React.JSX.Element {
 	// 元気・睡眠スコアは最終エナジーには効かないため既定値のまま。
 	const parameter = React.useMemo(
 		() =>
-			createStrengthParameter({
-				recipeLevel,
-				fieldBonus,
-				event,
-				isEnergyAlwaysFull: true,
-				sleepScore: 100,
-			}),
+			// helpParameter と同じく、イベントの好きなきのみ固定を
+			// 反映するため正規化を通す（生成直後の新規オブジェクト
+			// にだけ適用する）。
+			normalizeStrengthParameter(
+				createStrengthParameter({
+					recipeLevel,
+					fieldBonus,
+					event,
+					isEnergyAlwaysFull: true,
+					sleepScore: 100,
+				}),
+			),
 		[recipeLevel, fieldBonus, event],
 	);
 
@@ -2760,23 +2777,27 @@ export default function PokedayApp(): React.JSX.Element {
 	// レシピごとのチーム（自分のボックス）から calculateBoxRecipeResult が
 	// 数えて適用する。基準側は基準ポケモンの設定に「おてつだいボーナス」が
 	// 無いため常に 0（従来どおり）。睡眠スコアは内部で常に 100
-	// （createPokedayHelpParameterWith の既定値）。
+	// （createPokedayHelpParameterFromSettings の固定値）。
+	// ステップ1設定は全項目必須の型で渡す（渡し漏れは型エラーになる）。
 	const helpParameter = React.useMemo(
 		() =>
-			createPokedayHelpParameterWith({
-				helpBonusCount: 0,
-				baseParameter: {
+			createPokedayHelpParameterFromSettings(
+				{
 					event,
 					fieldIndex: fieldSettings.fieldIndex,
 					favoriteType: fieldSettings.favoriteTypes,
 					expertEffect: fieldSettings.expertEffect,
+					// フィールドボーナスは きのみ・スキルエナジーにも
+					// 上流どおり掛かる（レシピ側の parameter と同じ値を渡す）。
+					fieldBonus,
 					tapFrequencyAwake: helpSettings.tapFrequencyAwake,
 					tapFrequencyAsleep: helpSettings.tapFrequencyAsleep,
 					isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
 					isEnergyAlwaysFull: helpSettings.isEnergyAlwaysFull,
 				},
-			}),
-		[event, helpSettings, fieldSettings],
+				0,
+			),
+		[event, helpSettings, fieldSettings, fieldBonus],
 	);
 
 	// フィールドの好きなきのみの扱い（上流の仕様どおり）。
@@ -3060,19 +3081,43 @@ export default function PokedayApp(): React.JSX.Element {
 
 	// 「自動編成」ボタン：現在のボックス・食材ON/OFF・おてつだい条件で
 	// 全レシピのチームを組み直し、スナップショットとして固定する。
-	// 自動選択が走るのはこのタイミングだけ。
+	// 自動選択が走るのはこのタイミングだけ。本隊に続けて、鍋隊・
+	// チャンス隊・回復隊・余り枠も依存関係の順に自動で決め、
+	// 各隊の保存キーへ従来の形式で書き込む（手動選択は上書き
+	// される。チャンス隊の目標回数と余り枠のモードはレシピ
+	// ごとの保存値をそのまま使う）。
 	const handleAutoTeam = React.useCallback(() => {
 		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 		const next: AutoTeams = {};
+		const nextPotTeams: PotTeams = {};
+		const nextChanceTeams: ChanceTeams = {};
+		const nextVigorTeams: VigorTeams = {};
+		const nextFillerTeams: FillerTeams = {};
+		// 隊の候補データはレシピに依存しないため、押した時点で
+		// 1回だけ事前計算する（レシピごとの組み合わせ評価は
+		// 算術のみ）。
+		const crewCandidates = prepareAutoCrewCandidates({
+			items: checkedBoxItems,
+			helpParameter,
+			dishParameter: parameter,
+		});
+		const vigorDataCache = new Map<
+			string,
+			PokedayMemberScenarioData
+		>();
 		for (const group of pokedayRecipeGroups) {
 			for (const recipe of group.recipes) {
 				const enabledIngredients = filterEnabledIngredients(
 					recipe,
 					ingredientEnabled[recipe.name],
 				);
+				const snapshotRecipe = {
+					...recipe,
+					ingredients: enabledIngredients,
+				};
 				const team = selectRecipeTeam(
 					checkedBoxItems,
-					{ ...recipe, ingredients: enabledIngredients },
+					snapshotRecipe,
 					boxDetailMaps,
 					{
 						awakeDetailMaps: awakeBoxDetailMaps,
@@ -3087,9 +3132,60 @@ export default function PokedayApp(): React.JSX.Element {
 						(ingredient) => ingredient.name,
 					),
 				};
+				// 本隊が決まった後の結果を土台に、各隊を順に決める。
+				const mainResult = calculateBoxRecipeResult({
+					items: checkedBoxItems,
+					recipe: snapshotRecipe,
+					parameter,
+					helpParameter,
+					mealCount,
+					detailMaps: boxDetailMaps,
+					awakeDetailMaps: awakeBoxDetailMaps,
+					team,
+				});
+				const chanceSetting = chanceTeams[recipe.name];
+				const fillerSetting = fillerTeams[recipe.name];
+				const selection = selectRecipeCrews({
+					candidates: crewCandidates,
+					team,
+					recipe,
+					teamRecipe: snapshotRecipe,
+					finalEnergy: getRecipeFinalEnergy(recipe, parameter),
+					mealCount,
+					helpParameter,
+					mainResult,
+					potCapacity,
+					isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
+					chanceTargetActivations:
+						resolveChanceTeam(chanceSetting, checkedBoxItems)
+							.targetActivations,
+					fillerMode: fillerSetting?.mode ?? DEFAULT_FILLER_MODE,
+					vigorDataCache,
+				});
+				const slotsOf = (crew: PokemonBoxItem[]) => [
+					crew[0]?.serialize() ?? null,
+					crew[1]?.serialize() ?? null,
+				];
+				nextPotTeams[recipe.name] = slotsOf(selection.potCrew);
+				nextChanceTeams[recipe.name] = {
+					slots: slotsOf(selection.chanceCrew),
+					targetActivations: resolveChanceTeam(
+						chanceSetting,
+						checkedBoxItems,
+					).targetActivations,
+				};
+				nextVigorTeams[recipe.name] = slotsOf(selection.vigorCrew);
+				nextFillerTeams[recipe.name] = {
+					slots: slotsOf(selection.fillerCrew),
+					mode: fillerSetting?.mode ?? DEFAULT_FILLER_MODE,
+				};
 			}
 		}
 		setAutoTeams(next);
+		setPotTeams(nextPotTeams);
+		setChanceTeams(nextChanceTeams);
+		setVigorTeams(nextVigorTeams);
+		setFillerTeams(nextFillerTeams);
 	}, [
 		checkedBoxItems,
 		boxDetailMaps,
@@ -3097,6 +3193,11 @@ export default function PokedayApp(): React.JSX.Element {
 		ingredientEnabled,
 		helpParameter,
 		mealCount,
+		parameter,
+		potCapacity,
+		helpSettings.isGoodCampTicketSet,
+		chanceTeams,
+		fillerTeams,
 	]);
 
 	// レシピの絞り込み（カテゴリ／食材／チェック）。フィルター条件は
@@ -3211,6 +3312,7 @@ export default function PokedayApp(): React.JSX.Element {
 						team: [],
 						totalDays: null,
 						energyPerDay: null,
+						exceedsDayLimit: false,
 						workDaysByPokemon: [],
 						hoursByPokemon: [],
 						shortfall: [],
@@ -3378,7 +3480,39 @@ export default function PokedayApp(): React.JSX.Element {
 					vigorResult.noCrewMain,
 					[],
 				);
-				const fillerResult = filler95;
+				// 余り枠の表示用：きのみバースト系所持者のスキル
+				// エナジーを、その日の編成平均（合計表の主表＝
+				// 95維持と同じ日の割り当て時間）で評価し直す。
+				// 合計表には未調整の filler95 を渡し、合計表側で
+				// シナリオごとに評価し直す（二重に掛けない）。
+				const fillerResult = adjustFillerCrewBerryBurst({
+					filler: filler95,
+					pool: [
+						...boxResult.team.map((item, index) => ({
+							item,
+							hours:
+								(vigorResult.maintain95.main
+									.workDaysByPokemon[index] ?? 0) * 24,
+						})),
+						...potResult.members.map((member) => ({
+							item: member.item,
+							hours: member.hours,
+						})),
+						...chanceResult.members.map((member) => ({
+							item: member.item,
+							hours: member.hours,
+						})),
+						...vigorResult.maintain95.crew.map((member) => ({
+							item: member.item,
+							hours: member.hours,
+						})),
+						...filler95.members.map((member) => ({
+							item: member.item,
+							hours: member.hours,
+						})),
+					],
+					helpParameter,
+				});
 				// 合計表（参考値）：ポケモン × 項目の表を
 				// シナリオ別に作る。見出しの数字には一切入れない。
 				const tables = calculateCombinedTables({
@@ -3386,6 +3520,7 @@ export default function PokedayApp(): React.JSX.Element {
 					finalEnergy,
 					mealCount,
 					greatSuccessExpectedEnergy,
+					helpParameter,
 					vigor: vigorResult,
 					pot: potResult,
 					chance: chanceResult,
@@ -3403,6 +3538,7 @@ export default function PokedayApp(): React.JSX.Element {
 					energyPerDay,
 					boxTotalDays: boxResult.totalDays,
 					boxEnergyPerDay: boxResult.energyPerDay,
+					boxExceedsDayLimit: boxResult.exceedsDayLimit,
 					boxHelpBonusCount: boxResult.helpBonusCount,
 					boxDiffPercent,
 					boxTeam: boxResult.team.map((item, index) => ({
@@ -4412,8 +4548,8 @@ export default function PokedayApp(): React.JSX.Element {
 				</Button>
 				<Typography variant="body2" color="text.secondary">
 					{Object.keys(autoTeams).length > 0
-						? "チームは「自動編成」を押した時点のものです。ボックスや食材のON/OFFを変えたら、もう一度押すと組み直します。"
-						: "ボックスのポケモンで料理ごとのチームを組みます。押すまでは「自分」の欄は「—」です。"}
+						? "チームは「自動編成」を押した時点のものです。鍋・チャンス・回復・余り枠の要員もあわせて決まります。ボックスや食材のON/OFFを変えたら、もう一度押すと組み直します。"
+						: "ボックスのポケモンで料理ごとのチームを組みます。鍋・チャンス・回復・余り枠の要員もあわせて決まります。押すまでは「自分」の欄は「—」です。"}
 				</Typography>
 			</Box>
 

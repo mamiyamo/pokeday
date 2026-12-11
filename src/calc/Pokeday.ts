@@ -3,6 +3,8 @@
 // IngredientType の PokemonIv への移動など）はアダプタで吸収する。
 import {
     AlwaysTap,
+    calculateBerryBurstStrength,
+    getBerryBurstTeam,
     getEventBonus,
     getIngredientDrawIngredients,
     IngredientName,
@@ -13,8 +15,10 @@ import {
     PokemonIv,
     PokemonStrength,
     createStrengthParameter,
+    type BerryBurstTeam,
     type EnergyResult,
     noFavoriteFieldIndex,
+    normalizeStrengthParameter,
     recipeLevelBonus,
     StrengthParameter,
     SUBSKILL_UNLOCK_LEVELS,
@@ -35,7 +39,7 @@ import {
  * キャンチケ・元気・睡眠スコア）はここを通して helpParameter に流れる。
  */
 export type PokedayHelpParameterOverrides = Pick<StrengthParameter,
-    'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'isGoodCampTicketSet'|
+    'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'fieldBonus'|'isGoodCampTicketSet'|
     'isEnergyAlwaysFull'|'sleepScore'|'tapFrequencyAwake'|'tapFrequencyAsleep'>;
 
 export type PokedayIngredientDailyDetail = {
@@ -78,9 +82,12 @@ export type IngredientBaselinePokemonConfig = {
 
 export const defaultIngredientBaselinePokemonConfig: IngredientBaselinePokemonConfig = {
     level: 60,
-    ingredientFinderM: false,
+    // M 系2つは既定で ON（ユーザーの指定。2026-12-11）。
+    // この既定は初期状態にだけ効き、画面で変更した値は
+    // そのまま使われる（永続化はしない従来の扱い）。
+    ingredientFinderM: true,
     ingredientFinderS: false,
-    helpingSpeedM: false,
+    helpingSpeedM: true,
     helpingSpeedS: false,
 };
 
@@ -339,7 +346,11 @@ export type TeamWorkHoursResult = {
      * 24時間では集め切れない食材があるときは null。
      */
     totalDays: number | null;
-    /** メンバーごとの必要時間（時間、0〜24。入力と同じ並び）。 */
+    /**
+     * メンバーごとの必要時間（時間。入力と同じ並び）。
+     * 既定（上限あり）では 0〜24。上限なしモードでは24を
+     * 超えることがある。
+     */
     hoursByPokemon: number[];
     /** チーム全体の不足（食材順。集め切れる食材は 0）。 */
     shortfallByIngredient: number[];
@@ -385,6 +396,19 @@ const HOURS_EPSILON = 1e-6;
  * 合計 ÷ 時間帯の長さ（時間）で求める線形近似で、上流の
  * タップシミュレーションの結果（時間帯ごとの合計）とは
  * 24時間・起きている時間帯の境界では一致する。
+ *
+ * 上限なしモード（options.uncapped）:
+ * 見出し計算のフォールバック専用。1匹の時間に上限を付けず、
+ * 「起きている時間帯→寝ている時間帯」の1日のパターンを
+ * 日をまたいでそのまま繰り返す（24時間を超えた分は翌日
+ * として、再び起きている時間帯から埋まる）。足りない分が
+ * 全部起きている時間帯の効率で計算されるのでも、両時間帯の
+ * 平均レートで計算されるのでもなく、あくまで「起きている
+ * 時間帯から先に埋める」方式の繰り返し。元気維持枠の
+ * 上限なしLP（1日供給量の合算レートで解く）とは方式が
+ * 異なるため、そちらのシナリオ日数とは一致しない場合が
+ * ある。自動選択の評価は従来どおり上限ありで使う（この
+ * オプションは渡さない）。
  */
 export function calculateTeamWorkHours(
     requirements: number[],
@@ -392,7 +416,9 @@ export function calculateTeamWorkHours(
     asleepSupplyByPokemon: number[][],
     awakeHours: number,
     asleepHours: number,
+    options?: { uncapped?: boolean },
 ): TeamWorkHoursResult | null {
+    const uncapped = options?.uncapped === true;
     const pokemonCount = awakeSupplyByPokemon.length;
     const ingredientCount = requirements.length;
     if (pokemonCount === 0 || ingredientCount === 0) {
@@ -412,20 +438,54 @@ export function calculateTeamWorkHours(
         row.map((value) => (asleepHours > 0 ? value / asleepHours : 0)),
     );
     // 時間 t まで働いたときに集まる量（起きている時間帯→寝ている時間帯）。
+    // 上限なしモードでは、1日のパターンを繰り返す：満了した
+    // 日数ぶんは1日供給量そのままで、残りの時間はその日の
+    // 起きている時間帯から先に埋まる。
     const deliveredAt = (
         pokemonIndex: number,
         ingredientIndex: number,
         hours: number,
     ): number => {
-        const awakePart =
-            awakeRatePerHour[pokemonIndex][ingredientIndex] *
-            Math.min(hours, awakeHours);
-        const asleepPart =
-            asleepRatePerHour[pokemonIndex][ingredientIndex] *
-            Math.max(0, hours - awakeHours);
-        return awakePart + asleepPart;
+        const rateAwake = awakeRatePerHour[pokemonIndex][ingredientIndex];
+        const rateAsleep = asleepRatePerHour[pokemonIndex][ingredientIndex];
+        if (!uncapped) {
+            return (
+                rateAwake * Math.min(hours, awakeHours) +
+                rateAsleep * Math.max(0, hours - awakeHours)
+            );
+        }
+        if (dayHours <= 0) {
+            return 0;
+        }
+        const fullDays = Math.floor(hours / dayHours);
+        const rest = hours - fullDays * dayHours;
+        return (
+            fullDays * (dailyRates[pokemonIndex][ingredientIndex] ?? 0) +
+            rateAwake * Math.min(rest, awakeHours) +
+            rateAsleep * Math.max(0, rest - awakeHours)
+        );
+    };
+    // 1日の中で量 amount を集めるのにかかる時間（起きている
+    // 時間帯から使う）。amount は1日供給量以下を想定する。
+    const timeToGatherWithinDay = (
+        pokemonIndex: number,
+        ingredientIndex: number,
+        amount: number,
+    ): number => {
+        const rateAwake = awakeRatePerHour[pokemonIndex][ingredientIndex];
+        const rateAsleep = asleepRatePerHour[pokemonIndex][ingredientIndex];
+        const awakeCapacity = rateAwake * awakeHours;
+        if (amount <= awakeCapacity) {
+            return rateAwake > 0 ? amount / rateAwake : Number.POSITIVE_INFINITY;
+        }
+        if (rateAsleep > 0) {
+            return awakeHours + (amount - awakeCapacity) / rateAsleep;
+        }
+        return Number.POSITIVE_INFINITY;
     };
     // 量 amount を集めるのにかかる時間（起きている時間帯から使う）。
+    // 上限なしモードでは、満了する日数ぶんは日数 × 24時間で
+    // 数え、端数はその日の中で起きている時間帯から集める。
     const timeToGather = (
         pokemonIndex: number,
         ingredientIndex: number,
@@ -434,16 +494,32 @@ export function calculateTeamWorkHours(
         if (amount <= 0) {
             return 0;
         }
-        const rateAwake = awakeRatePerHour[pokemonIndex][ingredientIndex];
-        const rateAsleep = asleepRatePerHour[pokemonIndex][ingredientIndex];
-        const awakeCapacity = rateAwake * awakeHours;
-        if (amount <= awakeCapacity) {
-            return amount / rateAwake;
+        if (!uncapped) {
+            return timeToGatherWithinDay(pokemonIndex, ingredientIndex, amount);
         }
-        if (rateAsleep > 0) {
-            return awakeHours + (amount - awakeCapacity) / rateAsleep;
+        const daily = dailyRates[pokemonIndex][ingredientIndex] ?? 0;
+        if (daily <= 0 || dayHours <= 0) {
+            return Number.POSITIVE_INFINITY;
         }
-        return Number.POSITIVE_INFINITY;
+        let fullDays = Math.floor(amount / daily);
+        let rest = amount - fullDays * daily;
+        // 浮動小数の誤差で端数が日数側へずれた場合の補正。
+        if (rest >= daily) {
+            fullDays += 1;
+            rest -= daily;
+        }
+        if (rest <= 0) {
+            return fullDays * dayHours;
+        }
+        const withinDay = timeToGatherWithinDay(
+            pokemonIndex,
+            ingredientIndex,
+            rest,
+        );
+        if (!Number.isFinite(withinDay)) {
+            return Number.POSITIVE_INFINITY;
+        }
+        return fullDays * dayHours + withinDay;
     };
     // 現在の時間から追加で extra 個を集めるのにかかる追加時間。
     const extraTimeToGather = (
@@ -454,6 +530,18 @@ export function calculateTeamWorkHours(
     ): number => {
         if (extra <= 0) {
             return 0;
+        }
+        if (uncapped) {
+            // deliveredAt と timeToGather は単調な逆関数の関係に
+            // あるため、目標量までの時間との差で求める。
+            const target = timeToGather(
+                pokemonIndex,
+                ingredientIndex,
+                deliveredAt(pokemonIndex, ingredientIndex, currentHours) + extra,
+            );
+            return Number.isFinite(target)
+                ? target - currentHours
+                : Number.POSITIVE_INFINITY;
         }
         const rateAwake = awakeRatePerHour[pokemonIndex][ingredientIndex];
         const rateAsleep = asleepRatePerHour[pokemonIndex][ingredientIndex];
@@ -504,17 +592,19 @@ export function calculateTeamWorkHours(
         };
     }
 
+    // 1匹の時間の上限（上限なしモードでは付けない）。
+    const capHours = uncapped ? Number.POSITIVE_INFINITY : dayHours;
     // LP の割り当て量（メンバー×食材）。
     const assigned = lp.workDaysByPokemon.map((days, index) =>
         dailyRates[index].map((rate) => rate * days),
     );
-    // 割り当てを時間に変換する（24時間で打ち切り）。
+    // 割り当てを時間に変換する（上限ありでは24時間で打ち切り）。
     const hoursByPokemon = assigned.map((row, index) => {
         let hours = 0;
         row.forEach((amount, j) => {
             hours = Math.max(hours, timeToGather(index, j, amount));
         });
-        return Math.min(dayHours, hours);
+        return Math.min(capHours, hours);
     });
     const deliveredRows = (): number[][] =>
         hoursByPokemon.map((hours, index) =>
@@ -549,7 +639,7 @@ export function calculateTeamWorkHours(
             let bestMember = -1;
             let bestDelta = Number.POSITIVE_INFINITY;
             for (let i = 0; i < pokemonCount; i++) {
-                if (hoursByPokemon[i] >= dayHours - HOURS_EPSILON) {
+                if (hoursByPokemon[i] >= capHours - HOURS_EPSILON) {
                     continue;
                 }
                 const delta = extraTimeToGather(
@@ -567,7 +657,7 @@ export function calculateTeamWorkHours(
                 continue;
             }
             hoursByPokemon[bestMember] = Math.min(
-                dayHours,
+                capHours,
                 hoursByPokemon[bestMember] + bestDelta,
             );
             extended = true;
@@ -649,11 +739,17 @@ export function createPokedayHelpParameterWith({
 }: {
     helpBonusCount: number;
     baseParameter?: Partial<Pick<StrengthParameter,
-        'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'isGoodCampTicketSet'|
+        'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'fieldBonus'|'isGoodCampTicketSet'|
         'isEnergyAlwaysFull'|'sleepScore'|'tapFrequencyAwake'|'tapFrequencyAsleep'>>;
 }): StrengthParameter {
     const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
-    return createStrengthParameter({
+    // normalizeStrengthParameter: イベントで好きなきのみが固定される
+    // 場合に favoriteType を固定値へ寄せる（上流の UI 層が計算前に
+    // 行っている正規化。計算エンジン側は favoriteType が正規化済み
+    // である前提で動くため、ここで通さないとイベント設定が
+    // きのみエナジーに届かない）。引数を書き換える関数だが、
+    // ここでは生成直後の新規オブジェクトにだけ適用する。
+    return normalizeStrengthParameter(createStrengthParameter({
         period: 24,
         isEnergyAlwaysFull: baseParameter?.isEnergyAlwaysFull ?? true,
         tapFrequencyAwake: baseParameter?.tapFrequencyAwake ?? AlwaysTap,
@@ -663,8 +759,55 @@ export function createPokedayHelpParameterWith({
         fieldIndex: baseParameter?.fieldIndex ?? noFavoriteFieldIndex,
         favoriteType: baseParameter?.favoriteType ?? ['normal', 'fire', 'water'],
         expertEffect: baseParameter?.expertEffect ?? 'berry',
+        // フィールドボーナスは上流 PokemonStrength では きのみ・スキル
+        // エナジーへの乗算にのみ効く（個数・回数には効かない）。
+        // 未指定時は上流の既定 0 のまま（呼び出し側が渡す）。
+        fieldBonus: baseParameter?.fieldBonus ?? 0,
         isGoodCampTicketSet: baseParameter?.isGoodCampTicketSet ?? false,
         helpBonusCount: helpBonus,
+    }));
+}
+
+/**
+ * アプリ（ステップ1設定）から helpParameter を作るときの入力。
+ * ステップ1でユーザーが決める項目をすべて必須にし、追加・変更時に
+ * 渡し漏れが型エラーになるようにするための型。計算層の
+ * {@link createPokedayHelpParameterWith} は部分指定（既定あり）を
+ * 許すが、アプリ側の構築は必ずこちらを通すこと。
+ */
+export type PokedayHelpParameterSettings = {
+    /** イベント名（上流 events の name、なしは "none"）。 */
+    event: StrengthParameter['event'];
+    /** フィールド（島）の index。 */
+    fieldIndex: StrengthParameter['fieldIndex'];
+    /** 好きなきのみのタイプ（ワカクサ本島・EX で意味を持つ）。 */
+    favoriteType: StrengthParameter['favoriteType'];
+    /** EX フィールドの効果。 */
+    expertEffect: StrengthParameter['expertEffect'];
+    /** フィールドボーナス（%）。 */
+    fieldBonus: StrengthParameter['fieldBonus'];
+    /** 起きている間のタップ頻度。 */
+    tapFrequencyAwake: StrengthParameter['tapFrequencyAwake'];
+    /** 寝ている間のタップ頻度。 */
+    tapFrequencyAsleep: StrengthParameter['tapFrequencyAsleep'];
+    /** グッドキャンプチケットを使うか。 */
+    isGoodCampTicketSet: StrengthParameter['isGoodCampTicketSet'];
+    /** 元気は常時満タンか。 */
+    isEnergyAlwaysFull: StrengthParameter['isEnergyAlwaysFull'];
+};
+
+/**
+ * ステップ1設定（全項目必須）から helpParameter を構築する、
+ * アプリ側の単一の経路。sleepScore は pokeday の前提として
+ * 内部で常に 100 に固定する（settings.ts のコメント参照）。
+ */
+export function createPokedayHelpParameterFromSettings(
+    settings: PokedayHelpParameterSettings,
+    helpBonusCount: number,
+): StrengthParameter {
+    return createPokedayHelpParameterWith({
+        helpBonusCount,
+        baseParameter: { ...settings, sleepScore: 100 },
     });
 }
 
@@ -949,6 +1092,149 @@ export function getMemberSkillStats(
             result.skillStrength2,
         ),
     };
+}
+
+/**
+ * きのみバースト系スキル（仲間のきのみを集めるスキル）かどうか。
+ * 上流 calculateBerryBurstStrength で評価されるスキル群：
+ * きのみバースト本体・ばけのかわ・りゅうせいぐん（ラティオス）と、
+ * げんきオールS（つきのひかり）のきのみ分（ラティアス／クレセリア系）。
+ * これらのスキルエナジーは全額がバースト由来（発動1回分の
+ * バースト値 × 発動回数。ばけのかわの大成功分もバースト値に
+ * 比例する）ため、1回分の内訳が分かれば評価の差し替えが
+ * 全額に比例して効く。
+ */
+export const berryBurstFamilySkillNames: ReadonlySet<string> = new Set([
+    "Berry Burst",
+    "Berry Burst (Disguise)",
+    "Berry Burst (Draco Meteor)",
+    "Energy for Everyone S (Lunar Blessing)",
+]);
+
+/** 解決したメインスキル名がきのみバースト系かどうか。 */
+export function isBerryBurstFamilySkill(skillName: string): boolean {
+    return berryBurstFamilySkillNames.has(skillName);
+}
+
+/**
+ * きのみバースト系の発動1回分の内訳（上流の自動編成チームでの
+ * 評価）。自分の分は変えず、仲間分の単価だけを差し替えるための
+ * 材料：自分の分の合計・仲間1匹あたりの個数・全体の合計。
+ * バースト系でないポケモンと、1回分が 0 のときは null。
+ *
+ * スキルレベルは上流 PokemonStrength.getSkillLevel（イベント・
+ * EX のレベル補正込み）を使い、上流 calculate 内の評価と
+ * 完全に同じ条件で内訳を取る。
+ */
+export type BerryBurstBreakdown = {
+    /** 自分の分のエナジー（発動1回分）。 */
+    selfTotal: number;
+    /** 仲間1匹あたりに集めるきのみの個数（4匹とも同じ）。 */
+    othersCount: number;
+    /** 発動1回分の合計（自分の分＋仲間4匹分）。 */
+    total: number;
+};
+
+export function getBerryBurstBreakdown(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+): BerryBurstBreakdown | null {
+    if (!isBerryBurstFamilySkill(resolveStrengthSkillName(boxItem))) {
+        return null;
+    }
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: 24,
+    });
+    const iv = strength.pokemonIv;
+    const bonus = getEventBonus(
+        parameter.event,
+        parameter.customEventBonus,
+    ).berryBurst;
+    const result = calculateBerryBurstStrength(
+        iv,
+        getBerryBurstTeam(iv, parameter),
+        parameter,
+        bonus,
+        strength.getSkillLevel(),
+    );
+    if (result.total <= 0) {
+        return null;
+    }
+    return {
+        selfTotal: result.members[0]?.total ?? 0,
+        othersCount: result.members[1]?.count ?? 0,
+        total: result.total,
+    };
+}
+
+/**
+ * そのポケモンのきのみ1個あたりのエナジー（24時間・渡された
+ * パラメータ。好きなきのみ2倍・フィールドボーナス込みの実単価）。
+ * {@link getSneakySnackingEnergy} と同じ逆算（混在モデルの
+ * berryStrength を、きのみになった回数ぶんの個数で割る）。
+ * 元気の前提やおてつだい回数が変わっても単価は変わらない
+ * （分子・分母が同じ比率で伸びる）ため、文脈ごとに取り直す
+ * 必要はない。きのみを集めないポケモンは 0。
+ */
+export function getBerryUnitPrice(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+): number {
+    const result = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: 24,
+    }).calculate();
+    const denominator =
+        result.berryCountPerNormalHelp * result.berryNormalHelpCount +
+        result.berryCountPerSneakySnacking * result.total.sneakySnacking;
+    return denominator > 0 ? result.berryTotalStrength / denominator : 0;
+}
+
+/**
+ * 本隊の実編成から berryBurstTeam を構築したパラメータを返す
+ * （上流 Team 実装の BerryBurst と同じ組み立て）：
+ * - members は所持者以外のメンバー（タイプ・レベル）。4匹に
+ *   満たない分はレベル0で埋める（上流 getBerryStrength は
+ *   レベル0を 0 として扱うため、実在しない枠は寄与しない）。
+ * - species は所持者と同じタイプの異なる idForm の数
+ *   （所持者を含む。上流 calculateSpecies と同じ数え方で、
+ *   おてつだいブーストの species と揃える）。
+ * バースト系以外のスキルでは上流は berryBurstTeam を読まない
+ * ため、全メンバーに一律に適用しても他の数字は変わらない。
+ */
+export function buildBerryBurstTeamParameter(
+    base: StrengthParameter,
+    team: PokemonBoxItem[],
+    holderIndex: number,
+): StrengthParameter {
+    const holder = team[holderIndex]!;
+    const members: BerryBurstTeam["members"] = team
+        .filter((_, index) => index !== holderIndex)
+        .map((member) => ({
+            type: member.iv.pokemon.type,
+            level: member.iv.level,
+        }));
+    while (members.length < 4) {
+        members.push({ type: holder.iv.pokemon.type, level: 0 });
+    }
+    const species = Math.min(
+        5,
+        new Set(
+            team
+                .filter(
+                    (member) =>
+                        member.iv.pokemon.type === holder.iv.pokemon.type,
+                )
+                .map((member) => member.iv.idForm),
+        ).size,
+    );
+    const berryBurstTeam: BerryBurstTeam & { auto: boolean } = {
+        auto: false,
+        species,
+        members,
+    };
+    return { ...base, berryBurstTeam };
 }
 
 /**

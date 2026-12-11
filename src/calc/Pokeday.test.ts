@@ -5,7 +5,9 @@ import {
     calculateMinimumWorkDaysDetail,
     calculateTeamWorkHours,
     createPokedayHelpParameter,
+    createPokedayHelpParameterFromSettings,
     createPokedayHelpParameterWith,
+    defaultIngredientBaselinePokemonConfig,
     filterEnabledIngredients,
     getAwakeAsleepWindow,
     getDailyIngredientDetailMap,
@@ -358,11 +360,21 @@ describe('Pokeday', () => {
                 }
             }
         }
+        // このテストの前提は「基準はサブスキルなし」。既定値が
+        // 2026-12-11 に M 系2つ ON へ変わったため、サブスキル
+        // なしの設定を明示して渡す（期待値は従来どおり）。
         const baselineDetailMaps = getIngredientBaselineDetailMaps(
             helpParameter,
             [...ingredientNames] as Parameters<
                 typeof getIngredientBaselineDetailMaps
             >[1],
+            {
+                level: 60,
+                ingredientFinderM: false,
+                ingredientFinderS: false,
+                helpingSpeedM: false,
+                helpingSpeedS: false,
+            },
         );
         const expected: Record<string, number> = {
             'しんりょくアボカドグラタン': 27178.451303476017,
@@ -396,6 +408,40 @@ describe('Pokeday', () => {
                 expect(energyPerDay).toBeCloseTo(expectedValue, 6);
             }
         }
+    });
+
+    test('基準ポケモンの既定設定は食材確率アップMとおてつだいスピードMが ON', () => {
+        // ユーザーの指定（2026-12-11）：M 系2つを既定でチェック
+        // した状態にする。S 系の既定は従来どおり OFF。
+        expect(defaultIngredientBaselinePokemonConfig.level).toBe(60);
+        expect(defaultIngredientBaselinePokemonConfig.ingredientFinderM).toBe(true);
+        expect(defaultIngredientBaselinePokemonConfig.helpingSpeedM).toBe(true);
+        expect(defaultIngredientBaselinePokemonConfig.ingredientFinderS).toBe(false);
+        expect(defaultIngredientBaselinePokemonConfig.helpingSpeedS).toBe(false);
+        // 既定（M 系 ON）の基準供給量は、サブスキルなしより
+        // 大きくなる（既定が計算に効いていることの確認）。
+        const helpParameter = createPokedayHelpParameter();
+        const ingredientNames = ['honey', 'corn', 'oil', 'cacao'] as Parameters<
+            typeof getIngredientBaselineDetailMaps
+        >[1];
+        const withDefault = getIngredientBaselineDetailMaps(
+            helpParameter,
+            ingredientNames,
+        );
+        const withoutSkills = getIngredientBaselineDetailMaps(
+            helpParameter,
+            ingredientNames,
+            {
+                level: 60,
+                ingredientFinderM: false,
+                ingredientFinderS: false,
+                helpingSpeedM: false,
+                helpingSpeedS: false,
+            },
+        );
+        expect(
+            withDefault['honey']?.['honey']?.total ?? 0,
+        ).toBeGreaterThan(withoutSkills['honey']?.['honey']?.total ?? 0);
     });
 
     test('new recipes: 3 added recipes compute baseline efficiency', () => {
@@ -484,11 +530,21 @@ describe('Pokeday', () => {
                 ingredientNames.add(ingredient.name);
             }
         }
+        // 期待値はサブスキルなしの基準で固定したもの。既定値が
+        // 2026-12-11 に M 系2つ ON へ変わったため、サブスキル
+        // なしの設定を明示して渡す。
         const baselineDetailMaps = getIngredientBaselineDetailMaps(
             helpParameter,
             [...ingredientNames] as Parameters<
                 typeof getIngredientBaselineDetailMaps
             >[1],
+            {
+                level: 60,
+                ingredientFinderM: false,
+                ingredientFinderS: false,
+                helpingSpeedM: false,
+                helpingSpeedS: false,
+            },
         );
         // 新食材の基準供給量が 0 でないこと（nuts: エルフーン AAA、
         // tail: メタモン AAC）。0 だと基準の LP が解けなくなる。
@@ -725,6 +781,79 @@ describe('時間モデル（起きている時間→寝ている時間）', () =
         expect(result?.memberShortfallByIngredient[0]?.[0]).toBeCloseTo(2.5, 9);
     });
 
+    test('上限なしモード：24時間超は翌日として起きている時間帯から繰り返す', () => {
+        // 200個：1日で197.5個、残り2.5個は翌日の起きている時間帯
+        // （10個/時）で集める → 24 + 0.25 = 24.25時間。
+        // 寝ている時間帯のレート（5個/時）で続けた場合（24.5時間）
+        // でも、平均レートで計算した場合（約24.30時間）でもなく、
+        // 「起きている時間帯から先に埋める」繰り返しになる。
+        const result = calculateTeamWorkHours(
+            [200],
+            [[155]],
+            [[42.5]],
+            15.5,
+            8.5,
+            { uncapped: true },
+        );
+        expect(result?.hoursByPokemon[0]).toBeCloseTo(24.25, 9);
+        expect(result?.totalDays).toBeCloseTo(24.25 / 24, 9);
+        expect(result?.shortfallByIngredient).toEqual([0]);
+        expect(result?.memberShortfallByIngredient).toEqual([[0]]);
+    });
+
+    test('上限なしモード：ちょうど2日分は48時間、端数は3日目の日中から', () => {
+        // 395個 = 197.5個 × 2日 → ちょうど48時間。
+        const twoDays = calculateTeamWorkHours(
+            [395],
+            [[155]],
+            [[42.5]],
+            15.5,
+            8.5,
+            { uncapped: true },
+        );
+        expect(twoDays?.hoursByPokemon[0]).toBeCloseTo(48, 9);
+        expect(twoDays?.totalDays).toBeCloseTo(2, 9);
+        // 400個：2日で395個、残り5個は3日目の起きている時間帯
+        // （10個/時）で0.5時間 → 48.5時間。
+        const more = calculateTeamWorkHours(
+            [400],
+            [[155]],
+            [[42.5]],
+            15.5,
+            8.5,
+            { uncapped: true },
+        );
+        expect(more?.hoursByPokemon[0]).toBeCloseTo(48.5, 9);
+        expect(more?.totalDays).toBeCloseTo(48.5 / 24, 9);
+    });
+
+    test('上限なしモードでも、誰も持って来られない食材は解けない', () => {
+        const result = calculateTeamWorkHours(
+            [10, 50],
+            [[155, 0]],
+            [[85, 0]],
+            15.5,
+            8.5,
+            { uncapped: true },
+        );
+        expect(result?.totalDays).toBeNull();
+        expect(result?.shortfallByIngredient).toEqual([0, 50]);
+    });
+
+    test('上限なしモードでも、24時間で足りる分は上限ありと一致する', () => {
+        const capped = calculateTeamWorkHours([100], [[155]], [[42.5]], 15.5, 8.5);
+        const uncapped = calculateTeamWorkHours(
+            [100],
+            [[155]],
+            [[42.5]],
+            15.5,
+            8.5,
+            { uncapped: true },
+        );
+        expect(uncapped?.hoursByPokemon).toEqual(capped?.hoursByPokemon);
+        expect(uncapped?.totalDays).toBeCloseTo(capped?.totalDays ?? -1, 9);
+    });
+
     test('LP の割り当てが偏っても、余裕のあるメンバーが肩代わりする', () => {
         // A（300個/日・寝ている時間帯は0）だけでは 350個に 24時間で
         // 届かないが、B（100個/日）が肩代わりすれば集め切れる。
@@ -866,5 +995,163 @@ describe('いつのまに育成のエナジー（getSneakySnackingEnergy）', ()
         const off = getSneakySnackingEnergy(item, parameterOff, 24);
         expect(off.berryEnergy).toBeCloseTo(on.berryEnergy, 6);
         expect(off.skillEnergy).toBeCloseTo(on.skillEnergy, 6);
+    });
+});
+
+describe('パラメータ構築の総点検（設定の渡し漏れ防止）', () => {
+    // アプリ側の単一経路に渡すステップ1設定（全項目非既定値）。
+    const settings = {
+        event: 'raikou entei suicune research 2nd week',
+        fieldIndex: 4,
+        favoriteType: ['grass', 'psychic', 'fighting'] as const,
+        expertEffect: 'skill' as const,
+        fieldBonus: 86,
+        tapFrequencyAwake: 60,
+        tapFrequencyAsleep: 120,
+        isGoodCampTicketSet: true,
+        isEnergyAlwaysFull: false,
+    };
+
+    test('ステップ1設定が全項目パラメータに届く', () => {
+        const param = createPokedayHelpParameterFromSettings(
+            {
+                ...settings,
+                favoriteType: [...settings.favoriteType],
+            },
+            2,
+        );
+        expect(param.event).toBe(settings.event);
+        expect(param.fieldIndex).toBe(settings.fieldIndex);
+        expect(param.expertEffect).toBe(settings.expertEffect);
+        expect(param.fieldBonus).toBe(settings.fieldBonus);
+        expect(param.tapFrequencyAwake).toBe(settings.tapFrequencyAwake);
+        expect(param.tapFrequencyAsleep).toBe(settings.tapFrequencyAsleep);
+        expect(param.isGoodCampTicketSet).toBe(settings.isGoodCampTicketSet);
+        expect(param.isEnergyAlwaysFull).toBe(settings.isEnergyAlwaysFull);
+        expect(param.helpBonusCount).toBe(2);
+        // pokeday の前提として固定する項目。
+        expect(param.period).toBe(24);
+        expect(param.sleepScore).toBe(100);
+        // ラピス（固定島）では好きなきのみは島側の値になるため、
+        // favoriteType は渡した値のまま保持される（計算側で島の
+        // 値が優先される。上流 getCurrentFavoriteBerries の仕様）。
+        expect(param.favoriteType).toEqual([...settings.favoriteType]);
+    });
+
+    test('イベントの好きなきのみ固定が favoriteType に反映される', () => {
+        // ワカクサ本島（fieldIndex 0）＋三犬リサーチ2週目は、
+        // 好きなきのみが [electric, fire, water] に固定される
+        // （上流 UI が normalizeStrengthParameter で行う正規化）。
+        const param = createPokedayHelpParameterFromSettings(
+            {
+                ...settings,
+                fieldIndex: 0,
+                favoriteType: ['normal', 'fire', 'water'],
+            },
+            0,
+        );
+        expect(param.favoriteType).toEqual(['electric', 'fire', 'water']);
+        // 上流に正規化済みの値を直接渡した計算と一致する。
+        const item = new PokemonBoxItem(new PokemonIv({
+            pokemonName: 'Raichu',
+            level: 60,
+            skillLevel: 7,
+            ingredient: 'AAA',
+        }));
+        const upstream = new PokemonStrength(item.iv, {
+            ...createStrengthParameter({}),
+            ...param,
+        }).calculate();
+        const stats = getMemberSkillStats(item, param, 0);
+        expect(stats.berryStrength).toBeCloseTo(upstream.berryTotalStrength, 6);
+        expect(stats.skillEnergy).toBeGreaterThan(0);
+        expect(upstream.skillStrength).toBeGreaterThan(0);
+    });
+
+    test('StrengthParameter の全項目が「明示」か「意図的に既定」のどちらかに分類されている', () => {
+        const param = createPokedayHelpParameterFromSettings(
+            {
+                ...settings,
+                favoriteType: [...settings.favoriteType],
+            },
+            0,
+        );
+        // pokeday が明示する項目（ステップ1設定＋ pokeday の前提）。
+        const explicitKeys = [
+            'period',
+            'sleepScore',
+            'helpBonusCount',
+            'event',
+            'fieldIndex',
+            'favoriteType',
+            'expertEffect',
+            'fieldBonus',
+            'tapFrequencyAwake',
+            'tapFrequencyAsleep',
+            'isGoodCampTicketSet',
+            'isEnergyAlwaysFull',
+        ];
+        // 意図的に上流の既定を継承する項目。理由：
+        // - e4eEnergy/e4eCount: 元気回復の想定（18×3/日）を上流
+        //   どおり継承する（ガイド明記）。元気シナリオ側では
+        //   別途 0 に上書きする。
+        // - recoveryBonusCount: 回復は元気維持枠で自前に数えるため
+        //   曲線側は 0 が前提。
+        // - level/evolved/maxSkillLevel: 個体の実値で計算する前提。
+        // - pityProc: 上流既定 true を継承（アダプタのコメント参照）。
+        // - totalFlags/addHelpingBonusEffect: totalStrength 用で、
+        //   pokeday は内訳を個別に読むため不使用。
+        // - recipeBonus/recipeLevel/recipeUsage: 食材の strength
+        //   換算用で、pokeday は個数しか使わないため不使用。
+        // - helperBoostLevel/helperBoostSpecies/teamMember:
+        //   おてつだいブーストの上流換算用。pokeday は本人分を 0
+        //   にし、チーム文脈で自前に数えるため不使用。
+        // - berryBurstTeam: きのみバーストの編成前提は上流の
+        //   既定チーム（auto）を継承する（判断保留・既知）。
+        // - berryZone: サイコブレイクのゾーン率は設定 UI がなく
+        //   上流既定 0 を継承する（判断保留・既知）。
+        // - customEventBonus: カスタムイベントの入力 UI がない
+        //   ため既定（空）を継承する。
+        // - latiTwins/ncp/ncpLevel/ncpSpin: 該当する前提の入力が
+        //   なく上流既定を継承する（判断保留・既知）。
+        const inheritedKeys = [
+            'e4eEnergy',
+            'e4eCount',
+            'recoveryBonusCount',
+            'level',
+            'evolved',
+            'maxSkillLevel',
+            'pityProc',
+            'totalFlags',
+            'addHelpingBonusEffect',
+            'recipeBonus',
+            'recipeLevel',
+            'recipeUsage',
+            'helperBoostLevel',
+            'helperBoostSpecies',
+            'teamMember',
+            'berryBurstTeam',
+            'berryZone',
+            'customEventBonus',
+            'latiTwins',
+            'ncp',
+            'ncpLevel',
+            'ncpSpin',
+        ];
+        // 上流に項目が増えたら、分類リストに無いキーが出て落ちる。
+        expect(Object.keys(param).sort()).toEqual(
+            [...explicitKeys, ...inheritedKeys].sort(),
+        );
+        // 継承項目は実際に上流の既定値と一致していること。
+        const upstreamDefaults = createStrengthParameter({});
+        for (const key of inheritedKeys) {
+            const actual = (param as unknown as Record<string, unknown>)[key];
+            const expected = (upstreamDefaults as unknown as Record<string, unknown>)[key];
+            if (expected instanceof PokemonIv) {
+                expect((actual as PokemonIv).serialize()).toEqual(expected.serialize());
+            } else {
+                expect(actual).toEqual(expected);
+            }
+        }
     });
 });

@@ -23,9 +23,12 @@ import {
 	type MainSkillName,
 } from "./upstream";
 import {
+	buildBerryBurstTeamParameter,
 	calculateMinimumWorkDaysDetail,
 	calculateTeamWorkHours,
 	getAwakeAsleepWindow,
+	getBerryBurstBreakdown,
+	getBerryUnitPrice,
 	getDailyIngredientAwakeDetailMap,
 	getDailyIngredientDetailMap,
 	getDailyIngredientDetailMapWithStrengthParameter,
@@ -37,6 +40,7 @@ import {
 	getMemberSkillStats,
 	getRecipeFinalEnergy,
 	getSneakySnackingEnergy,
+	isBerryBurstFamilySkill,
 	type PokedayIngredientDailyDetail,
 	type PokedayMemberScenarioData,
 	type PokedayMemberSkillStats,
@@ -1546,22 +1550,35 @@ export type BoxRecipeResult = {
 	team: PokemonBoxItem[];
 	/**
 	 * チーム合計の稼働日数（メンバー全員の必要時間の合計 ÷ 24時間）。
-	 * チームが空・24時間では集め切れないとき null。
+	 * チームが空のときと、誰も持って来られない食材があって
+	 * そもそも集め切れないときに null。それ以外は、24時間で
+	 * 集め切れない編成でも上限なしで解き直した値が入る
+	 * （exceedsDayLimit 参照）。
 	 */
 	totalDays: number | null;
 	/** 稼働効率（エナジー ÷ 稼働日数）。totalDays が null のとき null。 */
 	energyPerDay: number | null;
+	/**
+	 * 24時間では集め切れず、上限なし（メンバーが24時間を超えて
+	 * 働き続ける前提）で解き直した結果かどうか。true のとき
+	 * totalDays・energyPerDay・hoursByPokemon は24時間超の
+	 * 稼働を前提にした値で、shortfall は「24時間時点での不足」
+	 * を表す補助情報になる。
+	 */
+	exceedsDayLimit: boolean;
 	/** チームごとの稼働日数（team と同じ並び）。必要時間 ÷ 24時間。 */
 	workDaysByPokemon: number[];
 	/**
-	 * メンバーごとの必要時間（時間、0〜24。team と同じ並び）。
+	 * メンバーごとの必要時間（時間。team と同じ並び）。
 	 * 起きている時間から先に使うモデル（calculateTeamWorkHours）。
-	 * 0 のメンバーは「編成不要」。
+	 * 0 のメンバーは「編成不要」。exceedsDayLimit のときは
+	 * 24時間を超えることがある。
 	 */
 	hoursByPokemon: number[];
 	/**
 	 * チーム全体の不足（個数が 0 より大きい食材だけ、レシピの食材順）。
-	 * 24時間働いても集め切れない分。空なら集め切れる。
+	 * 24時間働いても集め切れない分（24時間時点の不足）。
+	 * 空なら24時間で集め切れる。
 	 */
 	shortfall: { name: IngredientName; count: number }[];
 	/**
@@ -1632,6 +1649,7 @@ function emptyBoxRecipeResult(
 		team,
 		totalDays: null,
 		energyPerDay: null,
+		exceedsDayLimit: false,
 		workDaysByPokemon: [],
 		hoursByPokemon: [],
 		shortfall: [],
@@ -1808,6 +1826,14 @@ export function calculateTeamSkillBonus(args: {
 	 * （＝従来の一方向計算と同じ）。
 	 */
 	activityWeights?: number[];
+	/**
+	 * メンバーごとのパラメータ（team と同じ並び）。スキル
+	 * コピーの単価をコピー先と違うレベルで計算し直すときに、
+	 * そのメンバーの文脈のパラメータ（本隊なら実編成の
+	 * berryBurstTeam を入れたもの）を使うために渡す。
+	 * 省略時は全員 helpParameter と同じ。
+	 */
+	memberParameters?: StrengthParameter[];
 }): { ingredientBonus: number[]; energyBonus: number } {
 	const { team, detailMaps, helpParameter, helpBonusCount, ingredientNames } =
 		args;
@@ -1838,8 +1864,12 @@ export function calculateTeamSkillBonus(args: {
 	}
 	const statsList =
 		args.memberStats ??
-		team.map((item) =>
-			getMemberSkillStats(item, helpParameter, helpBonusCount),
+		team.map((item, index) =>
+			getMemberSkillStats(
+				item,
+				args.memberParameters?.[index] ?? helpParameter,
+				helpBonusCount,
+			),
 		);
 	// スキルコピー用：コピー先のスキルを、指定したスキルレベルで
 	// 評価したときの「発動1回あたり」の単価（食材ベクトルと
@@ -1877,14 +1907,19 @@ export function calculateTeamSkillBonus(args: {
 		const variantItem = new PokemonBoxItem(
 			target.iv.clone({ skillLevel: level }),
 		);
+		// コピー先の文脈のパラメータで計算し直す（本隊なら
+		// 実編成の berryBurstTeam。きのみバーストを違うレベルで
+		// コピーした場合も、単価は実編成の仲間で評価される）。
+		const variantParameter =
+			args.memberParameters?.[targetIndex] ?? helpParameter;
 		const variantMap = getDailyIngredientDetailMapWithStrengthParameter(
 			variantItem,
-			helpParameter,
+			variantParameter,
 			helpBonusCount,
 		);
 		const variantStats = getMemberSkillStats(
 			variantItem,
-			helpParameter,
+			variantParameter,
 			helpBonusCount,
 		);
 		const activations = variantStats.skillCount;
@@ -2622,6 +2657,33 @@ function helpingBonusWeightsByCount(
 	});
 }
 
+/**
+ * 稼働時間 hours を「起きている時間帯の使用時間」と「寝ている
+ * 時間帯の使用時間」に分ける。24時間までは従来どおり、起きて
+ * いる時間帯から先に使う。24時間を超えた分は1日のパターンを
+ * 繰り返す（翌日も起きている時間帯から先に埋まる）ため、
+ * 満了した日数ぶんは各時間帯の長さそのものになる。
+ * 見出しの上限なしフォールバック（24時間超の稼働時間）でも
+ * 按分が破綻しないための一般化で、24時間以下では従来の
+ * min / max の計算と完全に一致する。
+ */
+function splitWindowUsage(
+	hours: number,
+	awakeHours: number,
+	asleepHours: number,
+): { awakeUsed: number; asleepUsed: number } {
+	const dayHours = awakeHours + asleepHours;
+	if (hours <= 0 || dayHours <= 0) {
+		return { awakeUsed: 0, asleepUsed: 0 };
+	}
+	const fullDays = Math.floor(hours / dayHours);
+	const rest = hours - fullDays * dayHours;
+	return {
+		awakeUsed: fullDays * awakeHours + Math.min(rest, awakeHours),
+		asleepUsed: fullDays * asleepHours + Math.max(0, rest - awakeHours),
+	};
+}
+
 export function calculateBoxRecipeResult(args: {
 	items: PokemonBoxItem[];
 	recipe: PokedayRecipe;
@@ -2679,6 +2741,19 @@ export function calculateBoxRecipeResult(args: {
 	// 反映する（詳細は反復計算のコメントと
 	// helpingBonusWeightsByCount を参照）。
 	const helpBonusCount = countTeamHelpingBonus(team);
+	// きのみバースト系は、チームが確定したこの文脈では上流の
+	// 自動編成チーム（仮編成）ではなく、実際の編成の仲間
+	// （タイプ・レベル・同タイプ数）で評価する。メンバーごとに
+	// 「そのメンバーから見た実編成」の berryBurstTeam を入れた
+	// パラメータを用意し、基礎値・起きている時間帯の値・
+	// スキルコピーの単価計算に流す。バースト系以外のスキル
+	// では上流は berryBurstTeam を読まないため、食材の個数・
+	// 発動回数・供給量は変わらない（変わるのはバースト持ちの
+	// スキルエナジーだけ）。チームの自動選択（selectRecipeTeam）
+	// は従来どおり仮編成の評価のまま。
+	const memberParameters = team.map((_, index) =>
+		buildBerryBurstTeamParameter(helpParameter, team, index),
+	);
 	let effectiveDetailMaps = detailMaps;
 	let effectiveAwakeMaps: BoxDetailMaps =
 		args.awakeDetailMaps ??
@@ -2705,8 +2780,16 @@ export function calculateBoxRecipeResult(args: {
 			return cached;
 		}
 		const item = team[memberIndex]!;
-		const scenario = getMemberScenarioData(item, helpParameter, count);
-		const awake = getMemberAwakeData(item, helpParameter, count);
+		const scenario = getMemberScenarioData(
+			item,
+			memberParameters[memberIndex]!,
+			count,
+		);
+		const awake = getMemberAwakeData(
+			item,
+			memberParameters[memberIndex]!,
+			count,
+		);
 		const data: MemberHelpBonusData = {
 			detailMap: scenario.detailMap,
 			awakeMap: awake.detailMap,
@@ -2750,8 +2833,12 @@ export function calculateBoxRecipeResult(args: {
 	let memberStats: PokedayMemberSkillStats[] =
 		appliedData !== null
 			? appliedData.map((data) => data.stats)
-			: team.map((item) =>
-					getMemberSkillStats(item, helpParameter, helpBonusCount),
+			: team.map((item, index) =>
+					getMemberSkillStats(
+						item,
+						memberParameters[index]!,
+						helpBonusCount,
+					),
 				);
 	// 時間モデル：起きている時間帯の供給量と、寝ている時間帯の
 	// 供給量（24時間 − 起きている時間帯）に分けて渡す。
@@ -2857,6 +2944,7 @@ export function calculateBoxRecipeResult(args: {
 		helpBonusCount,
 		ingredientNames,
 		memberStats,
+		memberParameters,
 	});
 	let hoursResult = solveHours(teamSkillBonusResult.ingredientBonus);
 	if (hoursResult === null) {
@@ -2927,6 +3015,7 @@ export function calculateBoxRecipeResult(args: {
 				ingredientNames,
 				memberStats,
 				activityWeights,
+				memberParameters,
 			});
 			// 緩和：今回と前回のボーナスの平均を今回の適用値にする。
 			const relaxedBonus = {
@@ -2990,9 +3079,48 @@ export function calculateBoxRecipeResult(args: {
 	const appliedTeamSkillBonus = teamSkillBonusVector.map((amount, j) =>
 		Math.min(amount, requirements[j] ?? 0),
 	);
+	// 24時間では集め切れない場合のフォールバック（ユーザー決定で
+	// 従来の「打ち切って不足だけ出す」扱いを改訂）：
+	// 反復まで含めた最終のボーナス・レートの組で、上限なしの
+	// 時間モデル（1日のパターンを繰り返す周期版）で解き直し、
+	// 稼働日数と効率を常に出す。基準（上限なし）と同じ土俵で
+	// 効率比較できるようにするため。
+	// - 上限ありで解ける編成は従来と完全に同じ計算のまま
+	//   （反復の軌跡にもフォールバックは入らない）。
+	// - チームボーナスは上限ありの反復で収束した値をそのまま
+	//   使う（稼働率は上限ありの時間から求めたもので、24時間
+	//   超のメンバーでも 1 にクランプされる従来の定義どおり）。
+	// - 誰も持って来られない食材がある場合は上限なしでも
+	//   解けないため、そのときだけ従来どおり null（「—」）。
+	// - 結果の shortfall は上限ありの解のもの（＝24時間時点の
+	//   不足）を補助情報として残し、memberShortfall は上限なし
+	//   の解のもの（解ければ全員ぶん空）を使う。
+	let exceedsDayLimit = false;
+	let effectiveHoursResult = hoursResult;
+	if (hoursResult.totalDays === null) {
+		const uncappedResult = calculateTeamWorkHours(
+			requirements.map((requirement, j) =>
+				Math.max(0, requirement - (teamSkillBonusVector[j] ?? 0)),
+			),
+			awakeRates,
+			asleepRates,
+			awakeHours,
+			asleepHours,
+			{ uncapped: true },
+		);
+		if (
+			uncappedResult !== null &&
+			uncappedResult.totalDays !== null &&
+			uncappedResult.totalDays > 0
+		) {
+			exceedsDayLimit = true;
+			effectiveHoursResult = uncappedResult;
+		}
+	}
 	const totalDays =
-		hoursResult.totalDays !== null && hoursResult.totalDays > 0
-			? hoursResult.totalDays
+		effectiveHoursResult.totalDays !== null &&
+		effectiveHoursResult.totalDays > 0
+			? effectiveHoursResult.totalDays
 			: null;
 	// 起きている時間帯ぶんの発動回数・エナジーは、おてつだい
 	// ボーナスの重なりモデルでは適用中の基礎データから取る
@@ -3001,13 +3129,17 @@ export function calculateBoxRecipeResult(args: {
 		const data = appliedData;
 		return data !== null
 			? data[index]!.awakeSkillCount
-			: getMemberAwakeSkillCount(item, helpParameter, helpBonusCount);
+			: getMemberAwakeSkillCount(
+					item,
+					memberParameters[index]!,
+					helpBonusCount,
+				);
 	};
 	const awakeEnergyOf = (item: PokemonBoxItem, index: number): number => {
 		const data = appliedData;
 		return data !== null
 			? data[index]!.awakeEnergy
-			: getMemberAwakeEnergy(item, helpParameter, helpBonusCount);
+			: getMemberAwakeEnergy(item, memberParameters[index]!, helpBonusCount);
 	};
 	// 本隊の鍋拡張クレジット：鍋拡張スキル持ちのメンバーが、
 	// 割り当てられた稼働時間（起きている時間帯→寝ている時間帯の
@@ -3026,9 +3158,12 @@ export function calculateBoxRecipeResult(args: {
 		}
 		const awakeCount = awakeSkillCountOf(item, index);
 		const asleepCount = Math.max(0, stats.skillCount - awakeCount);
-		const hours = hoursResult.hoursByPokemon[index] ?? 0;
-		const awakeUsed = Math.min(hours, awakeHours);
-		const asleepUsed = Math.max(0, hours - awakeHours);
+		const hours = effectiveHoursResult.hoursByPokemon[index] ?? 0;
+		const { awakeUsed, asleepUsed } = splitWindowUsage(
+			hours,
+			awakeHours,
+			asleepHours,
+		);
 		const activations =
 			(awakeHours > 0 ? (awakeCount / awakeHours) * awakeUsed : 0) +
 			(asleepHours > 0 ? (asleepCount / asleepHours) * asleepUsed : 0);
@@ -3057,7 +3192,7 @@ export function calculateBoxRecipeResult(args: {
 					amount,
 					awakeRate: awakeHours > 0 ? awakeCount / awakeHours : 0,
 					asleepRate: asleepHours > 0 ? asleepCount / asleepHours : 0,
-					hours: hoursResult.hoursByPokemon[index] ?? 0,
+					hours: effectiveHoursResult.hoursByPokemon[index] ?? 0,
 				},
 			];
 		},
@@ -3076,9 +3211,12 @@ export function calculateBoxRecipeResult(args: {
 		const fullEnergy = stats.berryStrength + stats.skillEnergy;
 		const awakeEnergy = awakeEnergyOf(item, index);
 		const asleepEnergy = Math.max(0, fullEnergy - awakeEnergy);
-		const hours = hoursResult.hoursByPokemon[index] ?? 0;
-		const awakeUsed = Math.min(hours, awakeHours);
-		const asleepUsed = Math.max(0, hours - awakeHours);
+		const hours = effectiveHoursResult.hoursByPokemon[index] ?? 0;
+		const { awakeUsed, asleepUsed } = splitWindowUsage(
+			hours,
+			awakeHours,
+			asleepHours,
+		);
 		return (
 			(awakeHours > 0 ? (awakeEnergy * awakeUsed) / awakeHours : 0) +
 			(asleepHours > 0 ? (asleepEnergy * asleepUsed) / asleepHours : 0)
@@ -3100,14 +3238,18 @@ export function calculateBoxRecipeResult(args: {
 		totalDays,
 		energyPerDay:
 			totalDays === null ? null : (finalEnergy * mealCount) / totalDays,
-		workDaysByPokemon: hoursResult.hoursByPokemon.map(
+		exceedsDayLimit,
+		workDaysByPokemon: effectiveHoursResult.hoursByPokemon.map(
 			(hours) => hours / dayHours,
 		),
-		hoursByPokemon: hoursResult.hoursByPokemon,
+		hoursByPokemon: effectiveHoursResult.hoursByPokemon,
+		// 不足は上限ありの解のもの（24時間時点の不足）。
+		// 上限なしで解き直した場合も補助情報として残す。
 		shortfall: toShortfallList(hoursResult.shortfallByIngredient),
-		memberShortfall: hoursResult.memberShortfallByIngredient.map(
-			toShortfallList,
-		),
+		memberShortfall:
+			effectiveHoursResult.memberShortfallByIngredient.map(
+				toShortfallList,
+			),
 		helpBonusCount,
 		teamSkillBonus: toShortfallList(appliedTeamSkillBonus),
 		energyByPokemon,
@@ -3914,6 +4056,131 @@ const GREAT_SUCCESS_BONUS_CAP = 70;
 const GREAT_SUCCESS_MULTIPLIER = 2;
 
 /**
+ * 蓄積関数 B(t) を渡して3食の経路をすべて数え、大成功
+ * エナジーの期待値と持ち越し B0 を返す決定論的な計算。
+ * 持ち越しは「1日の終わりの蓄積 − 夕食時点の蓄積」
+ * （蓄積は各発動源の稼働時間で止まるため、夕食より後に
+ * 増えた分だけが残る。夕食までに止まる源だけなら 0）。
+ * calculateChanceCrewResult と、自動編成のチャンス隊の
+ * 評価（selectRecipeCrews）で共有する。
+ */
+function enumerateChanceGain(args: {
+	accrualAt: (t: number) => number;
+	finalEnergy: number;
+	dayHours: number;
+}): { gain: number; carryover: number } {
+	const { accrualAt, finalEnergy, dayHours } = args;
+	const dinnerHour = CHANCE_MEAL_HOURS[CHANCE_MEAL_HOURS.length - 1]!;
+	const carryover = Math.max(
+		0,
+		accrualAt(dayHours) - accrualAt(dinnerHour),
+	);
+	let states = new Map<number, number>([
+		[
+			Math.min(
+				carryover + accrualAt(CHANCE_MEAL_HOURS[0]!),
+				GREAT_SUCCESS_BONUS_CAP,
+			),
+			1,
+		],
+	]);
+	let gain = 0;
+	for (let mealIndex = 0; mealIndex < CHANCE_MEAL_HOURS.length; mealIndex++) {
+		const intervalAccrual =
+			mealIndex + 1 < CHANCE_MEAL_HOURS.length
+				? accrualAt(CHANCE_MEAL_HOURS[mealIndex + 1]!) -
+					accrualAt(CHANCE_MEAL_HOURS[mealIndex]!)
+				: 0;
+		const next = new Map<number, number>();
+		const addState = (bonus: number, probability: number) => {
+			if (probability <= 0) {
+				return;
+			}
+			next.set(bonus, (next.get(bonus) ?? 0) + probability);
+		};
+		for (const [bonus, probability] of states) {
+			const successRate =
+				Math.min(
+					GREAT_SUCCESS_BASE_RATE + bonus,
+					GREAT_SUCCESS_BASE_RATE + GREAT_SUCCESS_BONUS_CAP,
+				) / 100;
+			gain +=
+				probability *
+				successRate *
+				finalEnergy *
+				(GREAT_SUCCESS_MULTIPLIER - 1);
+			// 大成功：蓄積はリセットされ、次の食事までに増えた分だけが残る。
+			addState(
+				Math.min(intervalAccrual, GREAT_SUCCESS_BONUS_CAP),
+				probability * successRate,
+			);
+			// 失敗：蓄積はそのまま残り、次の食事までの分が積み上がる。
+			addState(
+				Math.min(bonus + intervalAccrual, GREAT_SUCCESS_BONUS_CAP),
+				probability * (1 - successRate),
+			);
+		}
+		states = next;
+	}
+	return { gain, carryover };
+}
+
+/**
+ * チャンス発生源（本隊・鍋隊）の蓄積 B(t)：各源は自分の
+ * 稼働時間 [0, hours] の間だけ、時間帯ごとのレートで発動する。
+ * calculateChanceCrewResult 内の mainActivationsAt と同じ式。
+ */
+function chanceSourcesAccrualAt(
+	sources: readonly MainTeamChanceSource[],
+	t: number,
+	awakeHours: number,
+	asleepHours: number,
+): number {
+	return sources.reduce((sum, source) => {
+		const stopped = Math.min(t, source.hours);
+		return (
+			sum +
+			source.amount *
+				(source.awakeRate * Math.min(stopped, awakeHours) +
+					source.asleepRate * Math.max(0, stopped - awakeHours))
+		);
+	}, 0);
+}
+
+/**
+ * クルー全員が [0, T] を一緒に働くモデルで、区分線形の
+ * 累積量（起きている時間帯→寝ている時間帯）が目標に届く
+ * 時間 T を解く（0.01時間精度で切り上げ）。鍋・チャンス・
+ * 回復の各要員の解き方と同じ式。24時間でも届かなければ null。
+ */
+function solveCrewWindowHours(args: {
+	target: number;
+	atAwakeEnd: number;
+	atDayEnd: number;
+	awakeHours: number;
+	asleepHours: number;
+	dayHours: number;
+}): number | null {
+	const { target, atAwakeEnd, atDayEnd, awakeHours, asleepHours, dayHours } =
+		args;
+	if (target <= atAwakeEnd) {
+		const slope = awakeHours > 0 ? atAwakeEnd / awakeHours : 0;
+		const exact = slope > 0 ? target / slope : 0;
+		return Math.ceil((exact - 1e-9) * 100) / 100;
+	}
+	if (target <= atDayEnd) {
+		const slope =
+			asleepHours > 0 ? (atDayEnd - atAwakeEnd) / asleepHours : 0;
+		const exact =
+			slope > 0
+				? awakeHours + (target - atAwakeEnd) / slope
+				: dayHours;
+		return Math.ceil((exact - 1e-9) * 100) / 100;
+	}
+	return null;
+}
+
+/**
  * 料理チャンス要員の計算（参考値専用）。
  *
  * モデル（平日に統一。日曜の3倍・30%は扱わない）:
@@ -4012,7 +4279,6 @@ export function calculateChanceCrewResult(args: {
 		finalEnergy;
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 	const dayHours = awakeHours + asleepHours;
-	const dinnerHour = CHANCE_MEAL_HOURS[CHANCE_MEAL_HOURS.length - 1]!;
 	// 本隊のチャンス持ち：発動は割り当て時間 [0, hours] の間だけ、
 	// 時間帯ごとのレートで分布する（鍋クレジットと同じ前提）。
 	const mainSources = (args.mainTeamChance ?? []).filter(
@@ -4047,71 +4313,14 @@ export function calculateChanceCrewResult(args: {
 	);
 	/**
 	 * 蓄積関数 B(t) を渡して3食の経路をすべて数え、大成功
-	 * エナジーの期待値と持ち越し B0 を返す決定論的な計算。
-	 * 持ち越しは「1日の終わりの蓄積 − 夕食時点の蓄積」
-	 * （蓄積は各発動源の稼働時間で止まるため、夕食より後に
-	 * 増えた分だけが残る。夕食までに止まる源だけなら 0）。
+	 * エナジーの期待値と持ち越し B0 を返す決定論的な計算
+	 * （本体は enumerateChanceGain。自動編成のチャンス隊の
+	 * 評価でも同じ関数を使う）。
 	 */
 	const enumerateGain = (
 		accrualAt: (t: number) => number,
-	): { gain: number; carryover: number } => {
-		const carryover = Math.max(
-			0,
-			accrualAt(dayHours) - accrualAt(dinnerHour),
-		);
-		let states = new Map<number, number>([
-			[
-				Math.min(
-					carryover + accrualAt(CHANCE_MEAL_HOURS[0]!),
-					GREAT_SUCCESS_BONUS_CAP,
-				),
-				1,
-			],
-		]);
-		let gain = 0;
-		for (
-			let mealIndex = 0;
-			mealIndex < CHANCE_MEAL_HOURS.length;
-			mealIndex++
-		) {
-			const intervalAccrual =
-				mealIndex + 1 < CHANCE_MEAL_HOURS.length
-					? accrualAt(CHANCE_MEAL_HOURS[mealIndex + 1]!) -
-						accrualAt(CHANCE_MEAL_HOURS[mealIndex]!)
-					: 0;
-			const next = new Map<number, number>();
-			const addState = (bonus: number, probability: number) => {
-				if (probability <= 0) {
-					return;
-				}
-				next.set(bonus, (next.get(bonus) ?? 0) + probability);
-			};
-			for (const [bonus, probability] of states) {
-				const successRate =
-					Math.min(
-						GREAT_SUCCESS_BASE_RATE + bonus,
-						GREAT_SUCCESS_BASE_RATE + GREAT_SUCCESS_BONUS_CAP,
-					) / 100;
-				gain +=
-					probability *
-					successRate *
-					finalEnergy *
-					(GREAT_SUCCESS_MULTIPLIER - 1);
-				// 大成功：蓄積はリセットされ、次の食事までに増えた分だけが残る。
-				addState(
-					Math.min(intervalAccrual, GREAT_SUCCESS_BONUS_CAP),
-					probability * successRate,
-				);
-				// 失敗：蓄積はそのまま残り、次の食事までの分が積み上がる。
-				addState(
-					Math.min(bonus + intervalAccrual, GREAT_SUCCESS_BONUS_CAP),
-					probability * (1 - successRate),
-				);
-			}
-			states = next;
-		}
-		return { gain, carryover };
-	};
+	): { gain: number; carryover: number } =>
+		enumerateChanceGain({ accrualAt, finalEnergy, dayHours });
 	// mainOnly：本隊のチャンスだけがある場合。本隊にチャンス持ちが
 	// いない場合は base と完全一致させる（数え上げを通さない）。
 	const mainOnly =
@@ -4660,7 +4869,9 @@ export type VigorPotCreditMember = {
  * 場合」のもの。この枠組みは、元気の前提を3つのシナリオに分けて、
  * それぞれ「いくらかけて（回復要員の時間）維持するか」を切り出す
  * ための参考値で、見出しの数字・効率・供給・ボーナス・鍋／
- * チャンスの枠組みには一切入らない。自動編成の選択にも使わない。
+ * チャンスの枠組みには一切入らない。本隊の自動選択にも
+ * 使わない（回復要員の自動選択には、95維持の残りの必要
+ * 回復量が selectRecipeCrews の物差しとして使われる）。
  *
  * シナリオ（いずれも上限なしLP稼働日数＝24時間供給量マップへの
  * LP割り当てで比べる。チーム文脈スキルのボーナス差し引きも
@@ -5550,8 +5761,10 @@ export type FillerCrewResult = {
  *     この要員のエナジーとする。
  * - おてつだいボーナスは他の要員枠と同じく、クルー内の
  *   所持者数で数えて適用する（本隊の人数は持ち込まない）。
- *   独立した参考枠組みで、見出しの数字・供給・自動編成には
- *   一切入らない。
+ *   独立した参考枠組みで、見出しの数字・供給には一切
+ *   入らない（余り枠の要員の自動選択には、モードごとの
+ *   エナジーレートが selectRecipeCrews の物差しとして
+ *   使われる）。
  * - 対象ポケモンの制限は設けない（直接エナジーを稼ぐ役の
  *   ため、スキル種別では絞らない）。
  */
@@ -5747,6 +5960,542 @@ export function calculateFillerCrewResult(args: {
 	};
 }
 
+/** クルー候補1匹の発動レート（回/時）。クルー内のおてつだいボーナス人数ごとの値。 */
+export type AutoCrewCandidateRates = {
+	awakeRate: number;
+	asleepRate: number;
+};
+
+/**
+ * 自動編成（全隊）の候補プールの事前計算。
+ *
+ * 「自動編成」ボタンは全レシピぶんの隊を組み直すため、
+ * レシピに依存しない候補データ（各隊の対象スキル持ちの
+ * 発動レート・1回あたりの量・余り枠のエナジーレート）は
+ * ここで1回だけ計算し、レシピごとの選択（selectRecipeCrews）
+ * では単体＋ペアの組み合わせ評価を純粋な算術だけで行う
+ * （ボックス100体規模でも重くならないための構成）。
+ *
+ * 発動レートはクルー内のおてつだいボーナス人数（0〜2。
+ * クルーは最大2匹なので取りうるのはこの範囲）ごとに持つ。
+ * 各隊の結果関数の内部計算と同じ基礎値
+ * （getMemberSkillStats / getMemberAwakeSkillCount）から出す。
+ */
+export type AutoCrewCandidates = {
+	/** 鍋隊の候補（対象スキル持ち）。rates はインデックス＝クルー内おてボ人数。 */
+	pot: {
+		item: PokemonBoxItem;
+		/** 1回の発動の鍋拡張量。 */
+		amount: number;
+		rates: AutoCrewCandidateRates[];
+	}[];
+	/** チャンス隊の候補（料理チャンスS・ビルドアップ持ち）。 */
+	chance: {
+		item: PokemonBoxItem;
+		/** 1回の発動で上げる大成功確率（%ポイント）。 */
+		amount: number;
+		rates: AutoCrewCandidateRates[];
+	}[];
+	/** 回復隊の候補（他者を回復できるスキル持ち）。 */
+	vigor: {
+		item: PokemonBoxItem;
+		info: VigorRecoveryInfo;
+		rates: AutoCrewCandidateRates[];
+	}[];
+	/** 余り枠の候補（全ポケモン。モードごとの24時間ぶんの参考エナジー）。 */
+	filler: {
+		item: PokemonBoxItem;
+		sneakyEnergyPerDay: number;
+		drawEnergyPerDay: number;
+	}[];
+};
+
+export function prepareAutoCrewCandidates(args: {
+	items: readonly PokemonBoxItem[];
+	helpParameter: StrengthParameter;
+	/** 余り枠「抽選する」モードの隙間食材エナジーの倍率用（レシピ側の計算条件）。 */
+	dishParameter: StrengthParameter;
+}): AutoCrewCandidates {
+	const { items, helpParameter, dishParameter } = args;
+	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+	const dayHours = awakeHours + asleepHours;
+	// クルー内おてボ人数 0・1・2 のときの発動レート。
+	// 各隊の結果関数の memberData と同じ基礎値の取り方。
+	const ratesOf = (item: PokemonBoxItem): AutoCrewCandidateRates[] =>
+		[0, 1, 2].map((count) => {
+			const stats = getMemberSkillStats(item, helpParameter, count);
+			const awakeCount = getMemberAwakeSkillCount(
+				item,
+				helpParameter,
+				count,
+			);
+			const asleepCount = Math.max(0, stats.skillCount - awakeCount);
+			return {
+				awakeRate: awakeHours > 0 ? awakeCount / awakeHours : 0,
+				asleepRate: asleepHours > 0 ? asleepCount / asleepHours : 0,
+			};
+		});
+	const dishRate =
+		(1 + dishParameter.fieldBonus / 100) *
+		getEventBonus(dishParameter.event, dishParameter.customEventBonus)
+			.dish;
+	const pot: AutoCrewCandidates["pot"] = [];
+	const chance: AutoCrewCandidates["chance"] = [];
+	const vigor: AutoCrewCandidates["vigor"] = [];
+	const filler: AutoCrewCandidates["filler"] = [];
+	for (const item of items) {
+		const potAmount = getPotExpansionAmount(item);
+		if (potAmount !== null) {
+			pot.push({ item, amount: potAmount, rates: ratesOf(item) });
+		}
+		const chanceAmount = getChanceCrewAmount(item);
+		if (chanceAmount !== null) {
+			chance.push({ item, amount: chanceAmount, rates: ratesOf(item) });
+		}
+		const vigorInfo = getVigorRecoveryInfo(item);
+		if (vigorInfo !== null) {
+			vigor.push({ item, info: vigorInfo, rates: ratesOf(item) });
+		}
+		// 余り枠：対象制限なし。おてボ人数は単体で数えた値
+		// （自分が所持者なら1）で24時間ぶんのエナジーを出す。
+		const ownCount = countTeamHelpingBonus([item]);
+		const sneakyEnergyPerDay = getSneakySnackingEnergy(
+			item,
+			helpParameter,
+			dayHours,
+			ownCount,
+		).berryEnergy;
+		const stats = getMemberSkillStats(item, helpParameter, ownCount);
+		const detailMap = getDailyIngredientDetailMapWithStrengthParameter(
+			item,
+			helpParameter,
+			ownCount,
+		);
+		let ingredientEnergy = 0;
+		for (const [name, detail] of Object.entries(detailMap)) {
+			if (detail === undefined) {
+				continue;
+			}
+			ingredientEnergy +=
+				detail.total *
+				ingredientStrength[name as IngredientName] *
+				dishRate;
+		}
+		filler.push({
+			item,
+			sneakyEnergyPerDay,
+			drawEnergyPerDay:
+				stats.berryStrength + stats.skillEnergy + ingredientEnergy,
+		});
+	}
+	return { pot, chance, vigor, filler };
+}
+
+/** 単体＋ペアの組み合わせ（候補の並び順を保つ）。 */
+function crewCombinations<T>(candidates: readonly T[]): T[][] {
+	const combos: T[][] = [];
+	for (let i = 0; i < candidates.length; i++) {
+		combos.push([candidates[i]!]);
+	}
+	for (let i = 0; i < candidates.length; i++) {
+		for (let j = i + 1; j < candidates.length; j++) {
+			combos.push([candidates[i]!, candidates[j]!]);
+		}
+	}
+	return combos;
+}
+
+/** 発動レートの区分線形の累積（起きている時間帯から先に使う）。 */
+function crewActivationsAt(
+	rates: AutoCrewCandidateRates,
+	hours: number,
+	awakeHours: number,
+): number {
+	return (
+		rates.awakeRate * Math.min(hours, awakeHours) +
+		rates.asleepRate * Math.max(0, hours - awakeHours)
+	);
+}
+
+/**
+ * 自動編成：本隊が決まった後に、鍋隊・チャンス隊・回復隊・
+ * 余り枠を依存関係の順に自動で決める（「自動編成」ボタン用）。
+ *
+ * 選択基準（各隊の表示計算と同じ物差しで評価する）:
+ * 1. 鍋隊：本隊の鍋拡張クレジットを差し引いた残りの必要
+ *    発動回数を、最小ののべ人時（T × 人数）で届ける単体
+ *    またはペア。本隊クレジットだけで足りる場合は空。
+ *    24時間でも届かない組み合わせしかない場合は、不足
+ *    （残りの拡張量）が最小の組み合わせを選ぶ。
+ * 2. チャンス隊：本隊＋鍋隊の発生源を前提にした限界貢献
+ *    （増加期待値）÷ のべ人日（＝表示上の稼働効率）が最大の
+ *    単体またはペア。限界貢献が正にならない場合は空。
+ * 3. 回復隊：主シナリオ（95維持）で、本隊の回復出力 M と
+ *    鍋隊の回復クレジットを差し引いた残りの必要回復量を、
+ *    最小ののべ人日でまかなう単体またはペア。残りが0以下の
+ *    場合は空。24時間でも届かない場合は不足ポイントが
+ *    最小の組み合わせを選ぶ。
+ * 4. 余り枠：95維持シナリオの本隊日数と各隊の使用日数の
+ *    合計を5人日から引いた余り時間を、現在のモードの
+ *    24時間ぶんの参考エナジーが大きい順に最大2匹で埋める。
+ *    余り時間が無い場合・本隊の日数が出ない場合は空。
+ *
+ * 隊をまたいだ同じポケモンの重複は、手動選択と同様に許す
+ * （枠ごとに独立した想定）。組み合わせ評価は
+ * prepareAutoCrewCandidates の事前計算を使った算術のみで、
+ * 選んだ隊の表示上の数字は従来の結果関数がそのまま出す。
+ * 見出しの数字・本隊の自動選択には一切影響しない。
+ */
+export function selectRecipeCrews(args: {
+	candidates: AutoCrewCandidates;
+	/** 確定した本隊。 */
+	team: PokemonBoxItem[];
+	/** レシピ本来の食材（鍋隊の判定用。ON/OFF を見ない）。 */
+	recipe: PokedayRecipe;
+	/** 本隊の計算に使ったレシピ（回復隊の土台用）。 */
+	teamRecipe: PokedayRecipe;
+	/** レシピの最終エナジー（1食分）。 */
+	finalEnergy: number;
+	mealCount: 1 | 3;
+	helpParameter: StrengthParameter;
+	/** 確定した本隊の結果（鍋クレジット・チャンス発生源の出どころ）。 */
+	mainResult: BoxRecipeResult;
+	/** 鍋の基本容量（ステップ1の設定）。 */
+	potCapacity: number;
+	isGoodCampTicketSet: boolean;
+	/** チャンス隊の目標発動回数（レシピごとの保存値）。 */
+	chanceTargetActivations: number;
+	/** 余り枠の現在のモード（レシピごとの保存値）。 */
+	fillerMode: FillerCrewMode;
+	/** 元気維持のシナリオ計算のキャッシュ（呼び出し側で使い回す）。 */
+	vigorDataCache?: Map<string, PokedayMemberScenarioData>;
+}): {
+	potCrew: PokemonBoxItem[];
+	chanceCrew: PokemonBoxItem[];
+	vigorCrew: PokemonBoxItem[];
+	fillerCrew: PokemonBoxItem[];
+} {
+	const { candidates, team, helpParameter, mainResult } = args;
+	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+	const dayHours = awakeHours + asleepHours;
+	const windows = { awakeHours, asleepHours, dayHours };
+
+	// ---- 1. 鍋隊 ----
+	const potBase = calculatePotCrewResult({
+		recipe: args.recipe,
+		mealCount: args.mealCount,
+		baseCapacity: args.potCapacity,
+		isGoodCampTicketSet: args.isGoodCampTicketSet,
+		crew: [],
+		helpParameter,
+		mainTeamCredit: mainResult.potExpansionCredit,
+	});
+	let potCrew: PokemonBoxItem[] = [];
+	if (potBase.crewRequirement > 0 && candidates.pot.length > 0) {
+		let best: {
+			crew: PokemonBoxItem[];
+			feasible: boolean;
+			totalCrewHours: number;
+			remainingShortfall: number;
+		} | null = null;
+		for (const combo of crewCombinations(candidates.pot)) {
+			const count = countTeamHelpingBonus(combo.map((c) => c.item));
+			const rates = combo.map(
+				(c) => c.rates[Math.min(count, 2)] ?? c.rates[0]!,
+			);
+			const minAmount = Math.min(...combo.map((c) => c.amount));
+			const requiredActivations =
+				Math.ceil(
+					potBase.crewRequirement / args.mealCount / minAmount - 1e-9,
+				) * args.mealCount;
+			const combinedAt = (t: number) =>
+				rates.reduce(
+					(sum, rate) => sum + crewActivationsAt(rate, t, awakeHours),
+					0,
+				);
+			const hours = solveCrewWindowHours({
+				target: requiredActivations,
+				atAwakeEnd: combinedAt(awakeHours),
+				atDayEnd: combinedAt(dayHours),
+				...windows,
+			});
+			const expansionAtDayEnd = combo.reduce(
+				(sum, c, index) =>
+					sum +
+					c.amount *
+						crewActivationsAt(rates[index]!, dayHours, awakeHours),
+				0,
+			);
+			const candidate = {
+				crew: combo.map((c) => c.item),
+				feasible: hours !== null,
+				totalCrewHours:
+					hours !== null
+						? hours * combo.length
+						: Number.POSITIVE_INFINITY,
+				remainingShortfall:
+					hours !== null
+						? 0
+						: Math.max(
+								0,
+								requiredActivations * minAmount - expansionAtDayEnd,
+							),
+			};
+			if (
+				best === null ||
+				(candidate.feasible && !best.feasible) ||
+				(candidate.feasible &&
+					best.feasible &&
+					(candidate.totalCrewHours < best.totalCrewHours ||
+						(candidate.totalCrewHours === best.totalCrewHours &&
+							candidate.crew.length < best.crew.length))) ||
+				(!candidate.feasible &&
+					!best.feasible &&
+					(candidate.remainingShortfall < best.remainingShortfall ||
+						(candidate.remainingShortfall === best.remainingShortfall &&
+							candidate.crew.length < best.crew.length)))
+			) {
+				best = candidate;
+			}
+		}
+		potCrew = best?.crew ?? [];
+	}
+	const potResult =
+		potCrew.length > 0
+			? calculatePotCrewResult({
+					recipe: args.recipe,
+					mealCount: args.mealCount,
+					baseCapacity: args.potCapacity,
+					isGoodCampTicketSet: args.isGoodCampTicketSet,
+					crew: potCrew,
+					helpParameter,
+					mainTeamCredit: mainResult.potExpansionCredit,
+				})
+			: potBase;
+
+	// ---- 鍋隊 → 回復隊のクレジット（calculatePotVigorPair と同じ量） ----
+	let potRecoveryCredit = 0;
+	{
+		const potHours = potResult.members[0]?.hours ?? 0;
+		if (potHours > 0 && team.length > 0) {
+			const count = countTeamHelpingBonus(
+				potResult.members.map((member) => member.item),
+			);
+			for (const member of potResult.members) {
+				const info = getVigorRecoveryInfo(member.item);
+				if (info === null) {
+					continue;
+				}
+				const stats = getMemberSkillStats(
+					member.item,
+					helpParameter,
+					count,
+				);
+				const awakeCount = getMemberAwakeSkillCount(
+					member.item,
+					helpParameter,
+					count,
+				);
+				const asleepCount = Math.max(0, stats.skillCount - awakeCount);
+				const activations =
+					(awakeHours > 0 ? awakeCount / awakeHours : 0) *
+						Math.min(potHours, awakeHours) +
+					(asleepHours > 0 ? asleepCount / asleepHours : 0) *
+						Math.max(0, potHours - awakeHours);
+				if (activations > 0) {
+					potRecoveryCredit +=
+						vigorPointsPerActivation(info, team.length, "crew") *
+						activations;
+				}
+			}
+		}
+	}
+
+	// ---- 2. チャンス隊 ----
+	const chanceSources = [
+		...mainResult.mainTeamChanceSources,
+		...potResult.mysticalFireChanceSources,
+	];
+	const baseAccrualAt = (t: number) =>
+		chanceSourcesAccrualAt(chanceSources, t, awakeHours, asleepHours);
+	const baseGain = enumerateChanceGain({
+		accrualAt: baseAccrualAt,
+		finalEnergy: args.finalEnergy,
+		dayHours,
+	}).gain;
+	let chanceCrew: PokemonBoxItem[] = [];
+	let chanceUsedDays = 0;
+	{
+		const target = clampChanceTargetActivations(
+			args.chanceTargetActivations,
+		);
+		let best: {
+			crew: PokemonBoxItem[];
+			efficiency: number;
+			marginal: number;
+			usedDays: number;
+		} | null = null;
+		for (const combo of crewCombinations(candidates.chance)) {
+			const count = countTeamHelpingBonus(combo.map((c) => c.item));
+			const rates = combo.map(
+				(c) => c.rates[Math.min(count, 2)] ?? c.rates[0]!,
+			);
+			const combinedAt = (t: number) =>
+				rates.reduce(
+					(sum, rate) => sum + crewActivationsAt(rate, t, awakeHours),
+					0,
+				);
+			const solved = solveCrewWindowHours({
+				target,
+				atAwakeEnd: combinedAt(awakeHours),
+				atDayEnd: combinedAt(dayHours),
+				...windows,
+			});
+			const hours = solved ?? dayHours;
+			const crewAccrualAt = (t: number) => {
+				const stopped = Math.min(t, hours);
+				return combo.reduce(
+					(sum, c, index) =>
+						sum +
+						c.amount *
+							crewActivationsAt(rates[index]!, stopped, awakeHours),
+					0,
+				);
+			};
+			const gain = enumerateChanceGain({
+				accrualAt: (t) => baseAccrualAt(t) + crewAccrualAt(t),
+				finalEnergy: args.finalEnergy,
+				dayHours,
+			}).gain;
+			const marginal = gain - baseGain;
+			if (marginal <= 0 || hours <= 0) {
+				continue;
+			}
+			const usedDays = (hours * combo.length) / dayHours;
+			const efficiency = marginal / usedDays;
+			if (
+				best === null ||
+				efficiency > best.efficiency ||
+				(efficiency === best.efficiency &&
+					(marginal > best.marginal ||
+						(marginal === best.marginal &&
+							combo.length < best.crew.length)))
+			) {
+				best = {
+					crew: combo.map((c) => c.item),
+					efficiency,
+					marginal,
+					usedDays,
+				};
+			}
+		}
+		chanceCrew = best?.crew ?? [];
+		chanceUsedDays = best?.usedDays ?? 0;
+	}
+
+	// ---- 3. 回復隊 ----
+	const vigorBase = calculateVigorMaintenanceResult({
+		team,
+		recipe: args.teamRecipe,
+		mealCount: args.mealCount,
+		finalEnergy: args.finalEnergy,
+		helpParameter,
+		crew: [],
+		potCrewRecoveryCredit: {
+			total: potRecoveryCredit,
+			members: [],
+		},
+		dataCache: args.vigorDataCache,
+	});
+	let vigorCrew: PokemonBoxItem[] = [];
+	let vigorUsedDays = 0;
+	const remainder95 = vigorBase.maintain95.remainder;
+	if (remainder95 > 0 && candidates.vigor.length > 0 && team.length > 0) {
+		let best: {
+			crew: PokemonBoxItem[];
+			feasible: boolean;
+			crewDays: number;
+			remainingPoints: number;
+		} | null = null;
+		for (const combo of crewCombinations(candidates.vigor)) {
+			const count = countTeamHelpingBonus(combo.map((c) => c.item));
+			const rates = combo.map(
+				(c) => c.rates[Math.min(count, 2)] ?? c.rates[0]!,
+			);
+			const pointsAt = (t: number) =>
+				combo.reduce(
+					(sum, c, index) =>
+						sum +
+						vigorPointsPerActivation(c.info, team.length, "crew") *
+							crewActivationsAt(rates[index]!, t, awakeHours),
+					0,
+				);
+			const hours = solveCrewWindowHours({
+				target: remainder95,
+				atAwakeEnd: pointsAt(awakeHours),
+				atDayEnd: pointsAt(dayHours),
+				...windows,
+			});
+			const candidate = {
+				crew: combo.map((c) => c.item),
+				feasible: hours !== null,
+				crewDays:
+					hours !== null
+						? (hours * combo.length) / dayHours
+						: combo.length,
+				remainingPoints:
+					hours !== null
+						? 0
+						: Math.max(0, remainder95 - pointsAt(dayHours)),
+			};
+			if (
+				best === null ||
+				(candidate.feasible && !best.feasible) ||
+				(candidate.feasible &&
+					best.feasible &&
+					(candidate.crewDays < best.crewDays ||
+						(candidate.crewDays === best.crewDays &&
+							candidate.crew.length < best.crew.length))) ||
+				(!candidate.feasible &&
+					!best.feasible &&
+					(candidate.remainingPoints < best.remainingPoints ||
+						(candidate.remainingPoints === best.remainingPoints &&
+							candidate.crew.length < best.crew.length)))
+			) {
+				best = candidate;
+			}
+		}
+		vigorCrew = best?.crew ?? [];
+		vigorUsedDays = best?.crewDays ?? 0;
+	}
+
+	// ---- 4. 余り枠 ----
+	let fillerCrew: PokemonBoxItem[] = [];
+	const mainDays95 = vigorBase.maintain95.main.totalDays;
+	if (mainDays95 !== null) {
+		const potUsedDays =
+			potResult.members.reduce((sum, member) => sum + member.hours, 0) /
+			dayHours;
+		const usedDays =
+			mainDays95 + potUsedDays + chanceUsedDays + vigorUsedDays;
+		const leftoverDays = Math.max(0, 5 - usedDays);
+		if (leftoverDays > 0) {
+			const key =
+				args.fillerMode === "sneaky"
+					? "sneakyEnergyPerDay"
+					: "drawEnergyPerDay";
+			fillerCrew = candidates.filler
+				.filter((candidate) => candidate[key] > 0)
+				.slice()
+				.sort((a, b) => b[key] - a[key])
+				.slice(0, FILLER_TEAM_SIZE)
+				.map((candidate) => candidate.item);
+		}
+	}
+
+	return { potCrew, chanceCrew, vigorCrew, fillerCrew };
+}
+
 /** 合計表の行の区分。 */
 export type CombinedTableRole =
 	| "main"
@@ -5783,6 +6532,123 @@ export type CombinedTableRow = {
 	 */
 	ingredients: CollectedIngredient[];
 };
+
+/** 編成平均の重み付けプール：その日に稼働するポケモンと稼働時間。 */
+export type BerryBurstPoolEntry = {
+	item: PokemonBoxItem;
+	/** その文脈（シナリオ・枠）での割り当て稼働時間（時間）。 */
+	hours: number;
+};
+
+/**
+ * きのみバースト系所持者のスキルエナジーを、その日の「編成平均」
+ * で評価し直す倍率を返す。
+ *
+ * バースト1回分のうち自分の分は上流の自動編成計算のまま変えず、
+ * 仲間分の単価だけを「所持者本人を除く、その日の全稼働ポケモン
+ * のきのみ1個単価（きのみエナジー ÷ きのみ個数）を稼働時間で
+ * 重み付け平均した値」に差し替える。個数（自分の分・仲間分・
+ * species 由来の個数）は自動編成計算のまま。バースト系の
+ * スキルエナジーは全額が1回分のバースト値に比例するため、
+ * 倍率はそのままスキルエナジー全体に掛けられる。
+ *
+ * フォールバック：所持者以外に稼働ポケモンがいない（重みの
+ * 合計が 0）ときと、バースト系でないときは 1（従来の自動
+ * 編成の値をそのまま使う）。
+ */
+function berryBurstAverageScale(args: {
+	holder: PokemonBoxItem;
+	pool: BerryBurstPoolEntry[];
+	helpParameter: StrengthParameter;
+	unitPriceOf: (item: PokemonBoxItem) => number;
+}): number {
+	const breakdown = getBerryBurstBreakdown(args.holder, args.helpParameter);
+	if (breakdown === null || breakdown.othersCount <= 0) {
+		return 1;
+	}
+	let weightedPrice = 0;
+	let totalHours = 0;
+	for (const entry of args.pool) {
+		if (entry.item === args.holder || entry.hours <= 0) {
+			continue;
+		}
+		weightedPrice += args.unitPriceOf(entry.item) * entry.hours;
+		totalHours += entry.hours;
+	}
+	if (totalHours <= 0) {
+		return 1;
+	}
+	const averagePrice = weightedPrice / totalHours;
+	const replaced =
+		breakdown.selfTotal + breakdown.othersCount * 4 * averagePrice;
+	return replaced / breakdown.total;
+}
+
+/** きのみ1個単価の遅延キャッシュ（ポケモンごとに1回だけ計算する）。 */
+function berryUnitPriceCache(helpParameter: StrengthParameter) {
+	const cache = new Map<PokemonBoxItem, number>();
+	return (item: PokemonBoxItem): number => {
+		const cached = cache.get(item);
+		if (cached !== undefined) {
+			return cached;
+		}
+		const price = getBerryUnitPrice(item, helpParameter);
+		cache.set(item, price);
+		return price;
+	};
+}
+
+/**
+ * 余り枠の表示用：バースト所持者のスキルエナジーを、その日の
+ * 編成平均（合計表の主表＝95維持と同じ日の割り当て時間の
+ * プール）で評価し直した余り枠結果を返す。対象がいなければ
+ * 渡された結果をそのまま返す。「いつのまに育成」モードは
+ * スキルエナジーが 0 のため変わらない。
+ */
+export function adjustFillerCrewBerryBurst(args: {
+	filler: FillerCrewResult;
+	pool: BerryBurstPoolEntry[];
+	helpParameter: StrengthParameter;
+}): FillerCrewResult {
+	const unitPriceOf = berryUnitPriceCache(args.helpParameter);
+	let changed = false;
+	const members = args.filler.members.map((member) => {
+		if (
+			member.skillEnergy <= 0 ||
+			!isBerryBurstFamilySkill(resolveMainSkillName(member.item))
+		) {
+			return member;
+		}
+		const scale = berryBurstAverageScale({
+			holder: member.item,
+			pool: args.pool,
+			helpParameter: args.helpParameter,
+			unitPriceOf,
+		});
+		if (scale === 1) {
+			return member;
+		}
+		changed = true;
+		const skillEnergy = member.skillEnergy * scale;
+		return {
+			...member,
+			skillEnergy,
+			referenceEnergy:
+				member.referenceEnergy + (skillEnergy - member.skillEnergy),
+		};
+	});
+	if (!changed) {
+		return args.filler;
+	}
+	return {
+		...args.filler,
+		members,
+		totalReferenceEnergy: members.reduce(
+			(sum, member) => sum + member.referenceEnergy,
+			0,
+		),
+	};
+}
 
 /** 合計表のシナリオ（元気の前提）。 */
 export type CombinedScenario = "maintain95" | "maintain61" | "noRecovery";
@@ -5846,6 +6712,16 @@ export type CombinedScenarioTable = {
  *   発生源がスキルなので、本隊の「チームスキルボーナス」
  *   行としてスキル欄に寄せる（付与おてつだいのきのみ分を
  *   含む）。
+ * - きのみバースト系のスキルエナジーは、その日の「編成
+ *   平均」で評価し直す：バースト1回分の自分の分は上流の
+ *   自動編成計算のまま、仲間分の単価だけを「所持者本人を
+ *   除く、その日の全稼働ポケモンのきのみ1個単価を、その
+ *   シナリオの割り当て時間で重み付け平均した値」に差し
+ *   替える（個数は自動編成計算のまま）。本隊の所持者も
+ *   ここでは編成平均に直す（レシピ詳細の本隊表示は隊内の
+ *   実編成で評価した値で、合計表とは別になる）。所持者
+ *   以外に稼働ポケモンがいないシナリオでは、従来の自動
+ *   編成の値のまま。
  * - あまり食材エナジーは余り枠モード「抽選する」の隙間
  *   食材分で、余り枠のポケモンに帰属する。
  * - 「集めた食材」は表示専用の読み出しで、各行にその枠の
@@ -5882,6 +6758,8 @@ export function calculateCombinedTables(args: {
 	mealCount: 1 | 3;
 	/** 大成功期待値込みの料理エナジー合計（1日分）。 */
 	greatSuccessExpectedEnergy: number;
+	/** おてつだい条件（きのみ単価とバースト内訳の算出に使う）。 */
+	helpParameter: StrengthParameter;
 	vigor: VigorMaintenanceResult;
 	pot: PotCrewResult;
 	chance: ChanceCrewResult;
@@ -5889,6 +6767,7 @@ export function calculateCombinedTables(args: {
 	fillers: Record<CombinedScenario, FillerCrewResult>;
 }): CombinedScenarioTable[] {
 	const { team, finalEnergy, mealCount, chance } = args;
+	const unitPriceOf = berryUnitPriceCache(args.helpParameter);
 	const cookingBaseTotal = finalEnergy * mealCount;
 	const cookingExpectedTotal = args.greatSuccessExpectedEnergy;
 	// 本隊のチャンス持ちごとの配分ウェイト（確率上昇 × 発動回数）。
@@ -5932,6 +6811,51 @@ export function calculateCombinedTables(args: {
 	): CombinedScenarioTable => {
 		const rows: CombinedTableRow[] = [];
 		const mainDays = main.totalDays;
+		// きのみバースト系の編成平均のプール：そのシナリオの
+		// 割り当て時間で重み付けする（本隊はLP割り当て日数 ×
+		// 24時間、要員は各枠の稼働時間）。
+		const burstPool: BerryBurstPoolEntry[] = [
+			...team.map((item, index) => ({
+				item,
+				hours: (main.workDaysByPokemon[index] ?? 0) * 24,
+			})),
+			...args.pot.members.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...chance.members.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...vigorCrew.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...filler.members.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+		];
+		// バースト所持者のスキルエナジーを編成平均で評価し直す
+		// （本隊の行も、レシピ詳細の隊内実編成の値ではなく
+		// ここでは編成平均に直すのが合計表の仕様）。
+		const adjustSkill = (item: PokemonBoxItem, skill: number): number => {
+			if (
+				skill <= 0 ||
+				!isBerryBurstFamilySkill(resolveMainSkillName(item))
+			) {
+				return skill;
+			}
+			return (
+				skill *
+				berryBurstAverageScale({
+					holder: item,
+					pool: burstPool,
+					helpParameter: args.helpParameter,
+					unitPriceOf,
+				})
+			);
+		};
 		let cookingAttributed = 0;
 		team.forEach((item, index) => {
 			const days =
@@ -5949,7 +6873,10 @@ export function calculateCombinedTables(args: {
 					? (chance.mainChanceGain * weight) / mainChanceWeightTotal
 					: 0;
 			const berry = main.berryEnergyByPokemon[index] ?? 0;
-			const skill = main.skillEnergyByPokemon[index] ?? 0;
+			const skill = adjustSkill(
+				item,
+				main.skillEnergyByPokemon[index] ?? 0,
+			);
 			const total = berry + skill + cooking + gain;
 			rows.push({
 				role: "main",
@@ -5995,12 +6922,13 @@ export function calculateCombinedTables(args: {
 			ingredients: CollectedIngredient[],
 		) => {
 			const days = hours / 24;
-			const total = berry + skill + ingredient + gain;
+			const adjustedSkill = adjustSkill(item, skill);
+			const total = berry + adjustedSkill + ingredient + gain;
 			rows.push({
 				role,
 				item,
 				berryEnergy: berry,
-				skillEnergy: skill,
+				skillEnergy: adjustedSkill,
 				ingredientEnergy: ingredient,
 				cookingEnergy: 0,
 				chanceGain: gain,
