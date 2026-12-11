@@ -1134,6 +1134,10 @@ export type BerryBurstBreakdown = {
     othersCount: number;
     /** 発動1回分の合計（自分の分＋仲間4匹分）。 */
     total: number;
+    /** 自分のきのみの個数（発動1回分。表示用）。 */
+    selfBerryCount: number;
+    /** 集めるきのみの合計個数（発動1回分。自分分＋仲間4匹分。表示用）。 */
+    totalBerryCount: number;
 };
 
 export function getBerryBurstBreakdown(
@@ -1166,6 +1170,11 @@ export function getBerryBurstBreakdown(
         selfTotal: result.members[0]?.total ?? 0,
         othersCount: result.members[1]?.count ?? 0,
         total: result.total,
+        selfBerryCount: result.members[0]?.count ?? 0,
+        totalBerryCount: result.members.reduce(
+            (sum, member) => sum + member.count,
+            0,
+        ),
     };
 }
 
@@ -1491,7 +1500,7 @@ export function getMemberAwakeData(
 
 /**
  * いつのまに育成状態のメンバー1匹が、稼働 hours 時間で得る
- * エナジー（余り枠専用のモデル）。
+ * エナジー（すきま隊専用のモデル）。
  *
  * 前提：ポケモンの所持枠が埋まっていて、おてつだいは全部
  * きのみになる（食材は拾わない）。通常の強さ計算のきのみ
@@ -1517,7 +1526,7 @@ export function getMemberAwakeData(
  *   数える分（{@link referenceSkillEnergy}。きのみバースト系
  *   など）を、起きている／寝ている時間帯ごとに稼働時間で
  *   按分して上乗せする。食材換算系スキルは従来どおり 0。
- * - おてつだいボーナス人数は、呼び出し側（余り枠）が隊内の
+ * - おてつだいボーナス人数は、呼び出し側（すきま隊）が隊内の
  *   所持者数を数えて渡す（省略時は 0）。
  */
 export function getSneakySnackingEnergy(
