@@ -4,6 +4,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { PokemonIv, Nature, type IngredientName } from "../calc/upstream";
 import {
+	berryImageUrl,
+	BerryIconView,
 	DishImage,
 	INGREDIENT_SLOT_UNLOCK_LEVELS,
 	IngredientIconView,
@@ -250,5 +252,34 @@ describe("SubSkillBadge", () => {
 		expect(SUBSKILL_RARITY_STYLE.gold.background).toBe("#fbe778");
 		expect(SUBSKILL_RARITY_STYLE.blue.background).toBe("#d3e9f7");
 		expect(SUBSKILL_RARITY_STYLE.white.background).toBe("#f3f3f3");
+	});
+});
+
+describe("BerryIconView", () => {
+	test("タイプごとの同梱きのみ画像を表示し、読めなければ汎用SVGに落ちる", () => {
+		const { container } = render(<BerryIconView type="water" />);
+		const img = container.querySelector("img") as HTMLImageElement | null;
+		expect(img).not.toBeNull();
+		expect(img?.getAttribute("src")).toBe(berryImageUrl("oranberry.webp"));
+		expect(img?.getAttribute("src")).toContain("berries/oranberry.webp");
+		expect(container.querySelector("svg")).toBeNull();
+		// 読み込めなければタイプ色の汎用 SVG にフォールバックする。
+		fireEvent.error(img as HTMLImageElement);
+		expect(container.querySelector("svg")).not.toBeNull();
+	});
+
+	test("好物は背景色が付き、EX好物（2.4倍）は一段濃くなる", () => {
+		// MUI の sx は emotion のクラスで適用されるため、倍率に
+		// よってクラス（＝背景色・枠のスタイル）が変わることで
+		// 区別が付くことを確認する。
+		const { container, rerender } = render(<BerryIconView type="grass" />);
+		const plainClass = container.firstElementChild?.getAttribute("class");
+		rerender(<BerryIconView type="grass" strengthBonus={2} />);
+		const favoriteClass = container.firstElementChild?.getAttribute("class");
+		expect(favoriteClass).not.toBe(plainClass);
+		rerender(<BerryIconView type="grass" strengthBonus={2.4} />);
+		const expertClass = container.firstElementChild?.getAttribute("class");
+		expect(expertClass).not.toBe(favoriteClass);
+		expect(expertClass).not.toBe(plainClass);
 	});
 });

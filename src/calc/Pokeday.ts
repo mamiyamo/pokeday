@@ -14,6 +14,7 @@ import {
     PokemonBoxItem,
     PokemonIv,
     PokemonStrength,
+    type PokemonType,
     createStrengthParameter,
     type BerryBurstTeam,
     type EnergyResult,
@@ -1189,6 +1190,49 @@ export function getBerryUnitPrice(
         result.berryCountPerNormalHelp * result.berryNormalHelpCount +
         result.berryCountPerSneakySnacking * result.total.sneakySnacking;
     return denominator > 0 ? result.berryTotalStrength / denominator : 0;
+}
+
+/** きのみの表示情報（合計表のきのみ欄用）。 */
+export type BerryDisplayInfo = {
+    /** きのみのタイプ（そのポケモンのタイプと同じ）。 */
+    type: PokemonType;
+    /**
+     * おてつだい1回あたりのきのみ個数（上流 calculate() の
+     * berryCountPerNormalHelp）。きのみとくい・オールとくいは
+     * 基本2個、それ以外は基本1個で、きのみの数Sで +1 される。
+     */
+    countPerHelp: number;
+    /**
+     * 好物倍率（上流 PokemonStrength.berryStrengthBonus）：
+     * 好物でなければ 1、好物なら 2、EXフィールドの好物効果
+     * （expertEffect = "berry"）が効く好物なら 2.4。
+     */
+    strengthBonus: number;
+    /** そのフィールド設定で好物かどうか（上流 isFavoriteBerry）。 */
+    isFavorite: boolean;
+};
+
+/**
+ * きのみの表示情報を返す。好物判定・倍率は渡されたパラメータ
+ * （フィールド設定＝島・好きなきのみ・EX効果と、イベントの
+ * 好きなきのみ固定を含む）に従う。個数は元気の前提に依らない
+ * ため、文脈ごとに取り直す必要はない。
+ */
+export function getBerryDisplayInfo(
+    boxItem: PokemonBoxItem,
+    parameter: StrengthParameter,
+): BerryDisplayInfo {
+    const strength = new PokemonStrength(boxItem.iv, {
+        ...parameter,
+        period: 24,
+    });
+    const result = strength.calculate();
+    return {
+        type: boxItem.iv.pokemon.type,
+        countPerHelp: result.berryCountPerNormalHelp,
+        strengthBonus: strength.berryStrengthBonus,
+        isFavorite: strength.isFavoriteBerry,
+    };
 }
 
 /**

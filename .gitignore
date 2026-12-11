@@ -3,6 +3,7 @@ dist/
 .DS_Store
 tools/.icon-cache/
 tools/.dish-cache/
+tools/.berry-cache/
 public/version.json
 src/buildVersion.ts
 __pycache__/

@@ -553,6 +553,8 @@ npm run dev
   メインスキルは今後追加される可能性があるため、アイコン化していません。
 - 料理の画像は [ポケモンスリープ攻略・検証Wiki*](https://wikiwiki.jp/poke_sleep/)
   （料理/レシピの一覧）から取得し、リポジトリに同梱しています。
+- きのみの画像（全18種）も同じ Wiki（きのみ）から取得し、リポジトリに
+  同梱しています（tools/fetch-berry-icons.py で取得・変換）。
 - このツールには広告枠・アナリティクスは意図的に含めていません。
 
 © Pokémon / Nintendo / Creatures Inc. / GAME FREAK inc.

@@ -23,6 +23,7 @@ import {
 	createPokedayHelpParameterWith,
 	getAwakeAsleepWindow,
 	getBerryBurstBreakdown,
+	getBerryDisplayInfo,
 	getBerryUnitPrice,
 	getDailyIngredientAwakeDetailMap,
 	getDailyIngredientDetailMap,
@@ -4560,15 +4561,23 @@ describe("マジカルフレイムの扱い（鍋隊のみ・チャンスは鍋�
 		const table = tables[0]!;
 		const potRows = table.rows.filter((row) => row.role === "pot");
 		expect(potRows).toHaveLength(1);
-		// 鍋隊の行のチャンス増加 = potChanceGain の全量（持ち主は1匹）。
-		expect(potRows[0]?.chanceGain).toBeCloseTo(chance.potChanceGain, 6);
-		// チャンス要員の行には鍋隊分が混ざらない（限界貢献の範囲）。
+		// 鍋隊の行のチャンス増加はスキル欄に合算される
+		// （専用の列は廃止）：自分自身のスキルエナジー +
+		// potChanceGain の全量（持ち主は1匹）。
+		expect(potRows[0]?.skillEnergy).toBeCloseTo(
+			(pot.members[0]?.skillEnergy ?? 0) + chance.potChanceGain,
+			6,
+		);
+		// チャンス要員の行には鍋隊分が混ざらない（限界貢献の
+		// 範囲だけがスキル欄に合算される）。
 		const chanceRows = table.rows.filter((row) => row.role === "chance");
-		const chanceSum = chanceRows.reduce(
-			(sum, row) => sum + row.chanceGain,
+		const chanceGainSum = chanceRows.reduce(
+			(sum, row, index) =>
+				sum +
+				(row.skillEnergy - (chance.members[index]?.skillEnergy ?? 0)),
 			0,
 		);
-		expect(chanceSum).toBeCloseTo(chance.incrementalGain, 6);
+		expect(chanceGainSum).toBeCloseTo(chance.incrementalGain, 6);
 	});
 });
 
@@ -6177,17 +6186,30 @@ describe("合計表（calculateCombinedTables）", () => {
 		for (const row of [...potRows, ...chanceRows, ...vigorRows]) {
 			expect(row.cookingEnergy).toBe(0);
 		}
-		// チャンス増加は発生源で分かれる：本隊分は本隊の持ち主の
-		// 行にだけ、要員の限界貢献分はチャンス要員の行にだけ。
+		// チャンス増加は発生源で分かれてスキル欄に合算される
+		// （専用の列は廃止）：本隊分は本隊の持ち主のスキル欄に
+		// だけ、要員の限界貢献分はチャンス要員のスキル欄にだけ
+		// 入る。基準は「そのシナリオの自分自身のスキルエナジー
+		// ＋スキル（メンバ依存）の寄せ分」。
+		const main95 = vigor.maintain95.main;
+		const baseSkill = (index: number) =>
+			(main95.skillEnergyByPokemon[index] ?? 0) +
+			(main95.teamSkillBonusEnergyByPokemon[index] ?? 0);
 		const holderRow = mainRows.find((row) => row.item === mainItem);
-		expect(holderRow?.chanceGain).toBeCloseTo(chance.mainChanceGain, 6);
-		for (const row of mainRows) {
+		const holderIndex = mainRows.findIndex(
+			(row) => row.item === mainItem,
+		);
+		expect(holderRow?.skillEnergy).toBeCloseTo(
+			baseSkill(holderIndex) + chance.mainChanceGain,
+			6,
+		);
+		mainRows.forEach((row, index) => {
 			if (row.item !== mainItem) {
-				expect(row.chanceGain).toBe(0);
+				expect(row.skillEnergy).toBeCloseTo(baseSkill(index), 6);
 			}
-		}
-		expect(chanceRows[0]?.chanceGain).toBeCloseTo(
-			chance.incrementalGain,
+		});
+		expect(chanceRows[0]?.skillEnergy).toBeCloseTo(
+			(chance.members[0]?.skillEnergy ?? 0) + chance.incrementalGain,
 			6,
 		);
 		// 総エナジーは行の合計そのもの。大成功なしの総エナジーは
@@ -6259,15 +6281,29 @@ describe("合計表（calculateCombinedTables）", () => {
 			(expectedCooking * (main.workDaysByPokemon[1] ?? 0)) /
 			(main.totalDays ?? 1);
 		expect(mainRows[1]?.cookingEnergy).toBeGreaterThan(daysRatioCooking);
-		// 配分の総量・総エナジー・総合効率は日数比率だった頃と
-		// 一致する（変わるのは行ごとの配分だけ）。
+		// 配分の総量は日数比率だった頃と一致する（変わるのは
+		// 行ごとの配分だけ）。総エナジー・総合効率は、あまり
+		// 食材を全行で数えるようになった分だけ従来値
+		// （総エナジー 57413.36590089072・総合効率
+		// 39056.50527456309）から増えている：差分は本隊の
+		// あまり食材（必要数を超えて集まった分。倍率なし＝
+		// dishParameter 未指定）の合計と一致する。
 		const cookingSum = mainRows.reduce(
 			(sum, row) => sum + row.cookingEnergy,
 			0,
 		);
 		expect(cookingSum).toBeCloseTo(expectedCooking, 6);
-		expect(table.totalEnergy).toBeCloseTo(57413.36590089072, 3);
-		expect(table.combinedEfficiency).toBeCloseTo(39056.50527456309, 3);
+		const surplusSum = table.rows.reduce(
+			(sum, row) => sum + row.ingredientEnergy,
+			0,
+		);
+		expect(surplusSum).toBeGreaterThan(0);
+		expect(table.totalEnergy).toBeCloseTo(
+			57413.36590089072 + surplusSum,
+			3,
+		);
+		expect(table.totalEnergy).toBeCloseTo(57967.36406202675, 3);
+		expect(table.combinedEfficiency).toBeCloseTo(39433.37278203267, 3);
 	});
 
 	test("料理按分：スキル（メンバ依存）の付与分は発生源の届けた分として数える", () => {
@@ -6537,6 +6573,216 @@ describe("合計表（calculateCombinedTables）", () => {
 		expect(table.totalEnergy).toBeCloseTo(rowTotal, 9);
 	});
 
+	test("きのみ表示情報：好物・個数・スキル名が実データどおり付く", () => {
+		// ラピスラズリ湖畔（fieldIndex 4。好きなきのみは
+		// くさ・エスパー・かくとうで固定）をおてつだい条件に
+		// する。
+		const lapisParameter = createPokedayHelpParameterWith({
+			helpBonusCount: 0,
+			baseParameter: { event: "none", fieldIndex: 4 },
+		});
+		const items = makeBox();
+		const vigor = calculateVigorMaintenanceResult({
+			team: items,
+			recipe: waffle,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter: lapisParameter,
+			crew: [],
+		});
+		const table = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount: 1,
+			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter: lapisParameter,
+			vigor,
+			pot: calculatePotCrewResult({
+				recipe: waffle,
+				mealCount: 1,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew: [],
+				helpParameter: lapisParameter,
+			}),
+			chance: calculateChanceCrewResult({
+				finalEnergy,
+				crew: [],
+				targetActivations: 3,
+				helpParameter: lapisParameter,
+			}),
+			fillers: fillersOf(noFiller()),
+		})[0]!;
+		const mainRows = table.rows.filter((row) => row.role === "main");
+		// 行のきのみ表示情報は、上流の計算結果と一致する。
+		mainRows.forEach((row) => {
+			const strength = new PokemonStrength(row.item.iv, {
+				...lapisParameter,
+				period: 24,
+			});
+			expect(row.berryType).toBe(row.item.iv.pokemon.type);
+			expect(row.berryCountPerHelp).toBe(
+				strength.calculate().berryCountPerNormalHelp,
+			);
+			expect(row.berryStrengthBonus).toBe(strength.berryStrengthBonus);
+		});
+		// フシギバナ（くさ・食材とくい）：好物で2倍、個数は1個。
+		// スキル名も行に付く。
+		const venusaurRow = mainRows[0]!;
+		expect(venusaurRow.berryType).toBe("grass");
+		expect(venusaurRow.berryStrengthBonus).toBe(2);
+		expect(venusaurRow.berryCountPerHelp).toBe(1);
+		expect(venusaurRow.skillName).toBe("Ingredient Magnet S");
+		// キテルグマ（かくとう）：好物で2倍。
+		expect(mainRows[1]?.berryStrengthBonus).toBe(2);
+		// アブソル（あく）：好物ではないので1倍。
+		expect(mainRows[3]?.berryStrengthBonus).toBe(1);
+		// 個数の規則：きのみとくいは基本2個、きのみの数Sで+1。
+		const raichu = makeItem("Raichu");
+		expect(getBerryDisplayInfo(raichu, lapisParameter).countPerHelp).toBe(2);
+		const raichuBfs = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Raichu",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv25: new SubSkill("Berry Finding S"),
+				}),
+			}),
+		);
+		expect(
+			getBerryDisplayInfo(raichuBfs, lapisParameter).countPerHelp,
+		).toBe(3);
+		// EXフィールドの好物効果（きのみ2.4倍）が効くと2.4倍。
+		const exParameter = createPokedayHelpParameterWith({
+			helpBonusCount: 0,
+			baseParameter: {
+				event: "none",
+				fieldIndex: 8,
+				favoriteType: ["water", "fairy", "flying"],
+				expertEffect: "berry",
+			},
+		});
+		const blastoiseInfo = getBerryDisplayInfo(
+			makeItem("Blastoise"),
+			exParameter,
+		);
+		expect(blastoiseInfo.isFavorite).toBe(true);
+		expect(blastoiseInfo.strengthBonus).toBe(2.4);
+	});
+
+	test("あまり食材は全行が対象で、本隊は充当量と二重計上にならない", () => {
+		const items = makeBox();
+		const pot = calculatePotCrewResult({
+			recipe: recipeByName("いあいぎりすき焼きカレー"),
+			mealCount: 1,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [makeItem("Magnezone"), makeItem("Magneton")],
+			helpParameter,
+		});
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [dedenne6()],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const vigor = calculateVigorMaintenanceResult({
+			team: items,
+			recipe: waffle,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [gardevoir6()],
+		});
+		// dishParameter はこの describe の parameter（フィールド
+		// ボーナス0・イベントなし）で料理倍率は1。
+		const build = (dishParameter?: typeof parameter) =>
+			calculateCombinedTables({
+				team: items,
+				finalEnergy,
+				mealCount: 1,
+				greatSuccessExpectedEnergy: expectedCooking,
+				helpParameter,
+				dishParameter,
+				vigor,
+				pot,
+				chance,
+				fillers: fillersOf(noFiller()),
+			})[0]!;
+		const table = build(parameter);
+		const main = vigor.maintain95.main;
+		const mainRows = table.rows.filter((row) => row.role === "main");
+		// 本隊：あまり食材（倍率1）＋料理按分の重み（充当量 ×
+		// 食材エナジー）＝ 集めた量（全食材）× 食材エナジー。
+		// この編成には付与分がないため、「集めた量」は
+		// ingredientTotalsByPokemon そのもの。料理側と二重に
+		// 数えていないことの確認になる。
+		mainRows.forEach((row, index) => {
+			const gatheredBase = (
+				main.ingredientTotalsByPokemon[index] ?? []
+			).reduce(
+				(sum, entry) => sum + entry.count * ingredientStrength[entry.name],
+				0,
+			);
+			expect(
+				row.ingredientEnergy +
+					(main.deliveredIngredientEnergyByPokemon[index] ?? 0),
+			).toBeCloseTo(gatheredBase, 4);
+		});
+		// 本隊のうち少なくとも1匹は必要数を超えて集めている。
+		expect(
+			mainRows.some((row) => row.ingredientEnergy > 0),
+		).toBe(true);
+		// 他隊（鍋・チャンス・回復）の行：集めた食材は料理に
+		// 使われないため全量があまり食材になる（集めた食材 ×
+		// 食材エナジー × 料理倍率1）。
+		const crewMembers = [
+			...pot.members,
+			...chance.members,
+			...vigor.maintain95.crew,
+		];
+		const crewRows = table.rows.filter((row) => row.role !== "main");
+		expect(crewRows).toHaveLength(crewMembers.length);
+		crewRows.forEach((row, index) => {
+			const expected = (crewMembers[index]?.ingredients ?? []).reduce(
+				(sum, entry) => sum + entry.count * ingredientStrength[entry.name],
+				0,
+			);
+			expect(row.ingredientEnergy).toBeCloseTo(expected, 6);
+			expect(row.ingredientEnergy).toBeGreaterThan(0);
+		});
+		// 料理倍率が掛かる：フィールドボーナス100%の
+		// dishParameter では、あまり食材だけが2倍になる。
+		const doubled = build({ ...parameter, fieldBonus: 100 });
+		doubled.rows.forEach((row, index) => {
+			expect(row.ingredientEnergy).toBeCloseTo(
+				(table.rows[index]?.ingredientEnergy ?? 0) * 2,
+				6,
+			);
+			expect(row.cookingEnergy).toBeCloseTo(
+				table.rows[index]?.cookingEnergy ?? 0,
+				9,
+			);
+		});
+		// 総エナジーの増加分はあまり食材の追加分と一致する
+		// （従来値＝あまり食材を除いた行合計）。
+		const withoutSurplus = table.rows.reduce(
+			(sum, row) => sum + (row.total - row.ingredientEnergy),
+			0,
+		);
+		const surplusTotal = table.rows.reduce(
+			(sum, row) => sum + row.ingredientEnergy,
+			0,
+		);
+		expect(surplusTotal).toBeGreaterThan(0);
+		expect(table.totalEnergy).toBeCloseTo(
+			withoutSurplus + surplusTotal,
+			9,
+		);
+	});
+
 	test("回復の差額は合計に加算されない（回復要員の行は自身の生産だけ）", () => {
 		const items = makeBox();
 		const pot = calculatePotCrewResult({
@@ -6588,8 +6834,9 @@ describe("合計表（calculateCombinedTables）", () => {
 		// 95維持ではサーナイト1匹では到達不能で、24時間働いた
 		// ものとして1日数える。
 		expect(vigorRow?.days).toBeCloseTo(1, 9);
-		// 総エナジーの差は回復要員の行の生産（きのみ＋スキル）
-		// だけ。浮く日数×効率のような回復の差額は入らない。
+		// 総エナジーの差は回復要員の行の生産（きのみ＋スキル＋
+		// あまり食材）だけ。浮く日数×効率のような回復の差額は
+		// 入らない。
 		expect((withCrew.totalEnergy ?? 0) - (withoutCrew.totalEnergy ?? 0))
 			.toBeCloseTo(vigorRow?.total ?? 0, 6);
 		expect((withCrew.totalDays ?? 0) - (withoutCrew.totalDays ?? 0))
