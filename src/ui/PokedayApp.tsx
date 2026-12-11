@@ -271,15 +271,15 @@ type RecipeRow = {
 	/** チーム全体の不足（不足がある食材だけ）。 */
 	boxShortfall: ShortfallEntry[];
 	/**
-	 * チーム文脈スキル（おてつだいサポートS・おてつだいブースト）で
-	 * 差し引かれた食材（差し引いた食材だけ）。
+	 * スキル（メンバ依存）（おてつだいサポートS・おてつだい
+	 * ブーストなど）で差し引かれた食材（差し引いた食材だけ）。
 	 */
 	boxTeamSkillBonus: { name: IngredientName; label: string; count: number }[];
 	/** 参考エナジーの合計（きのみ＋スキル）。チームが無いとき null。 */
 	boxTotalEnergy: number | null;
 	/** 1日あたりの参考エナジー。合計稼働日数が出ないとき null。 */
 	boxReferenceEnergyPerDay: number | null;
-	/** チーム文脈スキルのボーナスエナジー（合計の内数）。 */
+	/** スキル（メンバ依存）のエナジー（合計の内数）。 */
 	boxTeamSkillBonusEnergy: number;
 	/** 手動チームかどうか（false なら自動選択）。 */
 	isManual: boolean;
@@ -1831,46 +1831,36 @@ function CombinedScenarioTableView({
 						</TableRow>
 					</TableHead>
 					<TableBody>
-						{table.rows.map((tableRow, index) => (
+						{table.rows.map((tableRow) => (
 							<TableRow
-								key={
-									tableRow.item === null
-										? `bonus-${index}`
-										: `${tableRow.role}-${tableRow.item.id}-${tableRow.item.iv.idForm}`
-								}
+								key={`${tableRow.role}-${tableRow.item.id}-${tableRow.item.iv.idForm}`}
 							>
 								<TableCell>
-									{tableRow.item === null ? (
-										<Typography variant="body2">
-											チームスキルボーナス
-										</Typography>
-									) : (
-										<Box
-											sx={{
-												display: "flex",
-												alignItems: "center",
-												gap: 0.5,
-											}}
-										>
-											<PokemonIconView
-												idForm={tableRow.item.iv.idForm}
-												size={28}
-												label={boxItemLabel(tableRow.item)}
-											/>
-											<Box>
-												<Typography variant="body2">
-													{boxItemLabel(tableRow.item)} Lv
-													{tableRow.item.iv.level}
-												</Typography>
-												<Typography
-													variant="caption"
-													color="text.secondary"
-												>
-													{COMBINED_ROLE_LABELS[tableRow.role]}
-												</Typography>
-											</Box>
+									<Box
+										sx={{
+											display: "flex",
+											alignItems: "center",
+											gap: 0.5,
+										}}
+									>
+										<PokemonIconView
+											idForm={tableRow.item.iv.idForm}
+											size={28}
+											label={boxItemLabel(tableRow.item)}
+										/>
+										<Box>
+											<Typography variant="body2">
+												{boxItemLabel(tableRow.item)} Lv
+												{tableRow.item.iv.level}
+											</Typography>
+											<Typography
+												variant="caption"
+												color="text.secondary"
+											>
+												{COMBINED_ROLE_LABELS[tableRow.role]}
+											</Typography>
 										</Box>
-									)}
+									</Box>
 								</TableCell>
 								<TableCell align="right">
 									{cell(tableRow.berryEnergy)}
@@ -1954,14 +1944,10 @@ function CombinedScenarioTableView({
 						集めた食材（参考・本隊の必要数には影響しません）
 					</Typography>
 					{table.rows
-						.filter(
-							(tableRow) =>
-								tableRow.item !== null &&
-								tableRow.ingredients.length > 0,
-						)
+						.filter((tableRow) => tableRow.ingredients.length > 0)
 						.map((tableRow) => (
 							<Box
-								key={`ingredients-${tableRow.role}-${tableRow.item!.id}-${tableRow.item!.iv.idForm}`}
+								key={`ingredients-${tableRow.role}-${tableRow.item.id}-${tableRow.item.iv.idForm}`}
 								sx={{
 									display: "flex",
 									alignItems: "center",
@@ -1978,12 +1964,12 @@ function CombinedScenarioTableView({
 									}}
 								>
 									<PokemonIconView
-										idForm={tableRow.item!.iv.idForm}
+										idForm={tableRow.item.iv.idForm}
 										size={24}
-										label={boxItemLabel(tableRow.item!)}
+										label={boxItemLabel(tableRow.item)}
 									/>
 									<Typography variant="body2">
-										{boxItemLabel(tableRow.item!)}（
+										{boxItemLabel(tableRow.item)}（
 										{COMBINED_ROLE_LABELS[tableRow.role]}）
 									</Typography>
 								</Box>
@@ -2400,7 +2386,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 								row.boxTotalDays !== null &&
 								`（1日あたり ${formatNumber(row.boxReferenceEnergyPerDay + row.chance.mainChanceGain / row.boxTotalDays)}）`}
 							{row.boxTeamSkillBonusEnergy > 0 &&
-								`・スキルボーナス +${formatNumber(row.boxTeamSkillBonusEnergy)}`}
+								`・スキル（メンバ依存） +${formatNumber(row.boxTeamSkillBonusEnergy)}`}
 							{row.chance.mainChanceGain > 0 &&
 								`・うち料理チャンス +${formatNumber(row.chance.mainChanceGain)}`}
 						</Typography>
