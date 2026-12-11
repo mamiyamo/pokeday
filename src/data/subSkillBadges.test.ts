@@ -43,6 +43,8 @@ describe("getSubSkillBadge", () => {
 		expect(getSubSkillBadge("Skill Trigger M")?.short).toBe("スキ確M");
 		expect(getSubSkillBadge("Skill Level Up M")?.short).toBe("スキlvM");
 		expect(getSubSkillBadge("Ingredient Finder M")?.short).toBe("食確M");
+		expect(getSubSkillBadge("Helping Speed M")?.short).toBe("スピM");
+		expect(getSubSkillBadge("Helping Speed S")?.short).toBe("スピS");
 	});
 
 	test("未知の名前は null", () => {

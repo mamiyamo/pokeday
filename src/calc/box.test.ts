@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	berryJuiceRate,
+	calculateBerryBurstStrength,
 	createStrengthParameter,
 	Energy,
+	getEventBonus,
 	getSkillValue,
 	ingredientStrength,
 	Nature,
@@ -14,9 +16,14 @@ import {
 	type IngredientName,
 } from "./upstream";
 import {
+	buildBerryBurstTeamParameter,
 	calculateMinimumWorkDaysDetail,
+	createPokedayHelpParameter,
+	createPokedayHelpParameterFromSettings,
 	createPokedayHelpParameterWith,
 	getAwakeAsleepWindow,
+	getBerryBurstBreakdown,
+	getBerryUnitPrice,
 	getDailyIngredientAwakeDetailMap,
 	getDailyIngredientDetailMap,
 	getDailyIngredientDetailMapWithStrengthParameter,
@@ -35,6 +42,7 @@ import {
 	POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
 	POKEDAY_POT_TEAMS_STORAGE_KEY,
 	POKEDAY_VIGOR_TEAMS_STORAGE_KEY,
+	adjustFillerCrewBerryBurst,
 	boxEntryToFormValues,
 	buildBoxEntryIv,
 	calculateBoxRecipeResult,
@@ -73,6 +81,7 @@ import {
 	migratePotTeams,
 	migrateVigorTeams,
 	parseBoxImportText,
+	prepareAutoCrewCandidates,
 	pruneAutoTeams,
 	pruneChanceTeams,
 	pruneFillerTeams,
@@ -94,6 +103,7 @@ import {
 	saveManualTeams,
 	savePotTeams,
 	saveVigorTeams,
+	selectRecipeCrews,
 	selectRecipeTeam,
 	serializeBoxEntries,
 	setIngredientEnabled,
@@ -276,15 +286,25 @@ describe("calculateBoxRecipeResult", () => {
 			"Toxicroak",
 			"Absol",
 		]);
-		// 新しい時間モデル（2026-12-05）：1匹の上限は24時間。
+		// 時間モデル（2026-12-05〜）：まず1匹24時間の上限で解く。
 		// このボックスでは LP の割り当てが全員1日を超える
-		// （後述の配線チェック参照）ため、全員24時間でも集め切れず、
-		// 合計稼働日数・効率は出ない（不足だけが表示される）。
-		expect(result.totalDays).toBeNull();
-		expect(result.energyPerDay).toBeNull();
-		expect(result.hoursByPokemon).toEqual([24, 24, 24, 24]);
-		expect(result.workDaysByPokemon).toEqual([1, 1, 1, 1]);
-		// 不足＝必要数 − 全員が24時間で集める量。
+		// （後述の配線チェック参照）ため24時間では集め切れない。
+		// 2026-12-11 の改訂で、集め切れない場合は上限なし
+		// （24時間を超えて働き続ける前提）で解き直し、合計
+		// 稼働日数・効率も常に出すようになった。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.totalDays).toBeCloseTo(4.410023285284808, 9);
+		// 効率は1食分（1.4700077617616014日・27910.736981981892）と
+		// 同じになる（必要数も日数も食数に比例するため）。
+		expect(result.energyPerDay).toBeCloseTo(27910.7369819819, 6);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(28.17412264425304, 6);
+		expect(result.hoursByPokemon[1]).toBeCloseTo(24.060334599874707, 6);
+		expect(result.hoursByPokemon[2]).toBeCloseTo(29.216120585562113, 6);
+		expect(result.hoursByPokemon[3]).toBeCloseTo(24.389981017145537, 6);
+		expect(result.workDaysByPokemon[0]).toBeCloseTo(1.1739217768438766, 9);
+		expect(result.workDaysByPokemon[2]).toBeCloseTo(1.2173383577317547, 9);
+		// 不足は「24時間時点」の補助情報として残る
+		// （＝必要数 − 全員が24時間で集める量）。
 		expect(result.shortfall.map((entry) => entry.name)).toEqual([
 			"honey",
 			"corn",
@@ -295,12 +315,9 @@ describe("calculateBoxRecipeResult", () => {
 		expect(result.shortfall[1]?.count).toBeCloseTo(0.313647626074399, 6);
 		expect(result.shortfall[2]?.count).toBeCloseTo(14.975512371972684, 6);
 		expect(result.shortfall[3]?.count).toBeCloseTo(1.100803166256462, 6);
-		// メンバーごとの不足（ハチミツはフシギバナだけが担当）。
-		expect(result.memberShortfall[0]?.[0]?.name).toBe("honey");
-		expect(result.memberShortfall[0]?.[0]?.count).toBeCloseTo(
-			16.889611344895286,
-			6,
-		);
+		// メンバーごとの不足は上限なしの解のものになるため、
+		// 解き切れる今回は全員ぶん空になる。
+		expect(result.memberShortfall).toEqual([[], [], [], []]);
 	});
 
 	test("1食分なら24時間に収まり、合計稼働日数と効率が出る", () => {
@@ -347,8 +364,11 @@ describe("calculateBoxRecipeResult", () => {
 		// LP の割り当て自体は従来モデルと同じ（合計4.41日・全員1日超）。
 		expect(direct?.totalDays).toBeCloseTo(4.410023285284809, 9);
 		expect(direct?.workDaysByPokemon[0]).toBeCloseTo(1.173921776843877, 9);
-		// 時間モデルでは1匹24時間が上限のため集め切れない。
-		expect(result.totalDays).toBeNull();
+		// 24時間の上限では集め切れないため、上限なしで解き直した
+		// 合計稼働日数が出る（このフィクスチャでは LP の日数と
+		// 一致する。時間帯ごとのレートが比例関係にあるため）。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.totalDays).toBeCloseTo(4.410023285284808, 9);
 	});
 
 	test("空のボックスは null を返す", () => {
@@ -367,9 +387,10 @@ describe("calculateBoxRecipeResult", () => {
 	test("明示チームは自動選択を使わず、そのまま使う", () => {
 		const items = makeBox();
 		// フシギバナ＋アブソルの2匹だけの手動チーム。
-		// LP の割り当ては全てフシギバナに行くが、再配分でアブソルも
-		// カカオ担当として24時間働く。それでもコーン・オイルは
-		// ほぼ集まらない（フシギバナのわずかな分だけ）。
+		// LP の割り当ては全てフシギバナに行く（上限ありの解では
+		// 再配分でアブソルもカカオ担当として24時間働く）。それでも
+		// コーン・オイルはほぼ集まらない（フシギバナのわずかな
+		// 分だけ）。
 		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
 		const manualTeam = [byName.get("Venusaur")!, byName.get("Absol")!];
 		const result = calculateBoxRecipeResult({
@@ -384,10 +405,16 @@ describe("calculateBoxRecipeResult", () => {
 			"Venusaur",
 			"Absol",
 		]);
-		// 24時間では集め切れないので合計稼働日数・効率は出ない。
-		expect(result.totalDays).toBeNull();
-		expect(result.energyPerDay).toBeNull();
-		expect(result.hoursByPokemon).toEqual([24, 24]);
+		// 24時間では集め切れないため、上限なしで解き直した
+		// 合計稼働日数・効率が出る。結果の稼働時間は上限なしの
+		// 解のもの（合計日数を最小化する割り当てなので、
+		// アブソルは0時間になる）。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.totalDays).toBeCloseTo(139.43016120835193, 9);
+		expect(result.energyPerDay).toBeCloseTo(882.7860409346426, 6);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(3346.3238690004464, 4);
+		expect(result.hoursByPokemon[1]).toBe(0);
+		// 不足は24時間時点の補助情報（従来どおり）。
 		expect(result.shortfall.map((entry) => entry.name)).toEqual([
 			"honey",
 			"corn",
@@ -396,10 +423,9 @@ describe("calculateBoxRecipeResult", () => {
 		]);
 		expect(result.shortfall[1]?.count).toBeCloseTo(83.39754785283165, 6);
 		expect(result.shortfall[3]?.count).toBeCloseTo(1.100803166256462, 6);
-		// 不足は全てフシギバナの分として表示される（アブソルは担当分を
-		// 集め切っている）。
-		expect(result.memberShortfall[0]).toHaveLength(4);
-		expect(result.memberShortfall[1]).toEqual([]);
+		// メンバーごとの不足は上限なしの解のもの（解き切れる
+		// ため全員ぶん空）。
+		expect(result.memberShortfall).toEqual([[], []]);
 		// 割り当て（LP）自体は従来どおり 139.43日（全てフシギバナ）。
 		const requirements = recipe.ingredients.map(
 			(ingredient) => ingredient.count * 3,
@@ -552,9 +578,10 @@ describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間�
 		r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
 
 	test("所持者が最後まで働く編成では従来方式（全時間フル人数）と一致する", () => {
-		// 所持者のフシギバナが24時間働き続けるため、他のメンバーが
-		// 途中で抜けてもボーナス人数は全区間で1のままになり、
-		// 重なりモデルの数字は従来方式と一致する。
+		// 所持者のフシギバナが他のメンバーよりはるかに長く
+		// 働き続けるため、他のメンバーの稼働区間ではボーナス
+		// 人数は全区間で1のままになり、重なりモデルの数字は
+		// 従来方式と一致する。
 		const team = [
 			withBonus("Venusaur"),
 			makeItem("Bewear"),
@@ -569,10 +596,22 @@ describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間�
 			team,
 		});
 		expect(result.helpBonusCount).toBe(1);
-		expect(result.hoursByPokemon[0]).toBeCloseTo(24, 6);
-		expect(result.hoursByPokemon[2]).toBeCloseTo(24, 6);
+		// 24時間では集め切れず、上限なしで解き直される
+		// （フシギバナが突出して長く働く編成）。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(2258.7686115752963, 6);
+		expect(result.hoursByPokemon[0]).toBeGreaterThan(
+			result.hoursByPokemon[1] ?? 0,
+		);
+		expect(result.hoursByPokemon[0]).toBeGreaterThan(
+			result.hoursByPokemon[2] ?? 0,
+		);
+		// 上限ありの解（24時間時点の不足）は従来方式の値と
+		// 一致する（重なりが効かずフル人数のまま計算される）。
 		expect(shortfallSum(result)).toBeCloseTo(79.73759036872198, 6);
-		expect(result.totalEnergy).toBeCloseTo(24254.96490108814, 6);
+		// 参考エナジーは上限なしの稼働時間で按分されるため、
+		// 従来（全員24時間前提の 24254.96…）より大きくなる。
+		expect(result.totalEnergy).toBeCloseTo(774181.0057515219, 4);
 	});
 
 	test("0時間しか働かない所持者のボーナスは消える", () => {
@@ -760,9 +799,14 @@ describe("calculateBoxRecipeResult（チーム文脈スキル）", () => {
 			mealCount: 3,
 			team,
 		});
-		// エンペルトは実際に働き（0時間ではない）、ボーナスが付く。
-		expect(result.hoursByPokemon[4]).toBeGreaterThan(0);
+		// ボーナスが付く（上限ありの反復ではエンペルトも実際に
+		// 働いて発生源になる）。
 		expect(result.teamSkillBonus.length).toBeGreaterThan(0);
+		// 結果の稼働時間は上限なしの解のものになる。合計日数を
+		// 最小化する割り当てではエンペルトに担当が付かず
+		// 0時間になる（寄与はスキルボーナス側に出る）。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.hoursByPokemon[4]).toBe(0);
 		const shortfallSum = (r: typeof result) =>
 			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
 		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
@@ -944,8 +988,12 @@ describe("calculateBoxRecipeResult（チーム文脈スキル）", () => {
 			mealCount: 3,
 		});
 		expect(result.teamSkillBonus).toEqual([]);
-		expect(result.totalDays).toBeNull();
-		expect(result.hoursByPokemon).toEqual([24, 24, 24, 24]);
+		// 24時間では集め切れないため上限なしで解き直される
+		// （2026-12-11 の改訂。旧仕様では totalDays は null で
+		// 稼働時間は全員24時間だった）。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.totalDays).toBeCloseTo(4.410023285284808, 9);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(28.17412264425304, 6);
 	});
 
 	test("決定的：同じ入力では同じ結果になる", () => {
@@ -1131,7 +1179,8 @@ describe("calculateBoxRecipeResult（チーム文脈スキル：反復モデル�
 
 	test("対象スキルが居ないチームでは従来と完全に同じ結果になる", () => {
 		// ボーナス対象スキルが居なければ反復自体が走らず、
-		// 既知の固定値（従来計算）と一致する。
+		// 既知の固定値と一致する（固定値は2026-12-11 の
+		// 上限なしフォールバック改訂後のもの）。
 		const result = calculateBoxRecipeResult({
 			items: makeBox(),
 			recipe: waffle,
@@ -1141,8 +1190,9 @@ describe("calculateBoxRecipeResult（チーム文脈スキル：反復モデル�
 		});
 		expect(result.teamSkillBonus).toEqual([]);
 		expect(result.teamSkillBonusEnergy).toBe(0);
-		expect(result.totalDays).toBeNull();
-		expect(result.hoursByPokemon).toEqual([24, 24, 24, 24]);
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.totalDays).toBeCloseTo(4.410023285284808, 9);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(28.17412264425304, 6);
 		expect(
 			result.shortfall.find((entry) => entry.name === "honey")?.count,
 		).toBeCloseTo(16.889611344895286, 6);
@@ -1818,7 +1868,10 @@ describe("calculateBoxRecipeResult（参考エナジー）", () => {
 		expect(bonus.energyBonus).toBe(0);
 	});
 
-	test("集め切れないチームでも合計だけは出て、1日あたりは出ない", () => {
+	test("24時間で集め切れないチームでも、日数・効率・1日あたりまで出る", () => {
+		// 2026-12-11 の改訂で、24時間で集め切れない編成は
+		// 上限なしで解き直すようになった（旧仕様では合計だけが
+		// 出て、1日あたりは出なかった）。
 		const result = calculateBoxRecipeResult({
 			items: makeBox(),
 			recipe,
@@ -1826,18 +1879,24 @@ describe("calculateBoxRecipeResult（参考エナジー）", () => {
 			helpParameter,
 			mealCount: 3,
 		});
-		expect(result.totalDays).toBeNull();
-		expect(result.energyPerDay).toBeNull();
-		expect(result.referenceEnergyPerDay).toBeNull();
-		expect(result.totalEnergy).not.toBeNull();
-		expect(Number.isFinite(result.totalEnergy ?? Number.NaN)).toBe(true);
-		expect(result.totalEnergy ?? 0).toBeGreaterThan(0);
-		// 全員24時間働くので、各メンバーは24時間分のエナジーそのもの。
+		expect(result.exceedsDayLimit).toBe(true);
+		expect(result.totalDays).toBeCloseTo(4.410023285284808, 9);
+		expect(result.energyPerDay).toBeCloseTo(27910.7369819819, 6);
+		expect(result.referenceEnergyPerDay).toBeCloseTo(8354.694594383, 6);
+		expect(result.totalEnergy).toBeCloseTo(36844.39770267214, 6);
+		// 各メンバーの参考エナジーは、上限なしの稼働時間ぶんを
+		// 1日のパターン（起きている時間帯→寝ている時間帯）の
+		// 繰り返しで按分した値。
+		expect(result.energyByPokemon[0]).toBeCloseTo(8641.707083556008, 6);
+		expect(result.energyByPokemon[1]).toBeCloseTo(7756.990982429432, 6);
+		expect(result.energyByPokemon[2]).toBeCloseTo(9616.195542452198, 6);
+		expect(result.energyByPokemon[3]).toBeCloseTo(10829.504094234506, 6);
+		// 全員が24時間を超えて働くため、24時間分（従来の値）より
+		// 大きくなる。
 		result.team.forEach((item, index) => {
 			const full = upstreamEnergy(item, 24);
-			expect(result.energyByPokemon[index]).toBeCloseTo(
-				full.berry + full.adjustedSkill,
-				4,
+			expect(result.energyByPokemon[index]).toBeGreaterThan(
+				(full.berry + full.adjustedSkill) * 0.99,
 			);
 		});
 	});
@@ -2211,8 +2270,10 @@ describe("updateBoxEntry（編集）", () => {
 	test("レベルを下げると1日供給量が減り、不足が増える", () => {
 		const entries = makeBox().map((item) => ({ item, enabled: true }));
 		const before = boxResult(entries);
-		// 時間モデルでは、このボックスは3食分を24時間で集め切れない。
-		expect(before.totalDays).toBeNull();
+		// このボックスは3食分を24時間で集め切れないため、
+		// 日数は上限なしで解き直した値になる（旧仕様では null）。
+		expect(before.exceedsDayLimit).toBe(true);
+		expect(before.totalDays).toBeCloseTo(4.410023285284808, 9);
 		const shortfallSum = (r: typeof before) =>
 			r.shortfall.reduce((sum, entry) => sum + entry.count, 0);
 		expect(shortfallSum(before)).toBeCloseTo(33.27957450919883, 6);
@@ -2235,7 +2296,8 @@ describe("updateBoxEntry（編集）", () => {
 			entries[2]!,
 			entries[3]!,
 		]);
-		expect(after.totalDays).toBeNull();
+		// レベルを下げても上限なしでは解けるため、日数は増える。
+		expect(after.totalDays).toBeGreaterThan(before.totalDays ?? 0);
 		expect(shortfallSum(after)).toBeGreaterThan(shortfallSum(before));
 	});
 
@@ -2499,10 +2561,16 @@ describe("ingredient enabled（集める／持ち越し）", () => {
 			helpParameter,
 			mealCount: 3,
 		});
-		// どちらの場合も3食分は24時間で集め切れないが、ハチミツを
-		// 持ち越しにすると、その分だけ不足が減る。
-		expect(allOn.totalDays).toBeNull();
-		expect(honeyOff.totalDays).toBeNull();
+		// どちらの場合も3食分は24時間で集め切れない（日数は
+		// 上限なしで解き直した値になる。旧仕様では null）が、
+		// ハチミツを持ち越しにすると、その分だけ不足が減り、
+		// 日数も減る。
+		expect(allOn.exceedsDayLimit).toBe(true);
+		expect(allOn.totalDays).toBeCloseTo(4.410023285284808, 9);
+		expect(honeyOff.totalDays).not.toBeNull();
+		expect(honeyOff.totalDays ?? Number.POSITIVE_INFINITY).toBeLessThan(
+			allOn.totalDays ?? 0,
+		);
 		expect(honeyOff.shortfall.map((entry) => entry.name)).toEqual([
 			"corn",
 			"oil",
@@ -2863,7 +2931,9 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 
 		// 3食分ではカカオ担当が24時間でも届かない（63個 ÷ 25個/日）。
 		// 他の食材は残りのメンバーが肩代わりして集め切るため、
-		// 不足はカカオ 38個（63 − 25）だけになる。
+		// 24時間時点の不足はカカオ 38個（63 − 25）だけになる。
+		// 日数・効率は上限なしで解き直した値が出る
+		// （合計 4.8日。旧仕様では null だった）。
 		const threeMeals = calculateBoxRecipeResult({
 			items,
 			recipe,
@@ -2873,8 +2943,9 @@ describe("selectRecipeTeam のカバレッジ（食材の種類）", () => {
 			detailMaps,
 			awakeDetailMaps,
 		});
-		expect(threeMeals.totalDays).toBeNull();
-		expect(threeMeals.energyPerDay).toBeNull();
+		expect(threeMeals.exceedsDayLimit).toBe(true);
+		expect(threeMeals.totalDays).toBeCloseTo(4.8, 9);
+		expect(threeMeals.energyPerDay).not.toBeNull();
 		expect(threeMeals.shortfall).toHaveLength(1);
 		expect(threeMeals.shortfall[0]?.name).toBe("cacao");
 		expect(threeMeals.shortfall[0]?.count).toBeCloseTo(38, 6);
@@ -4475,6 +4546,7 @@ describe("マジカルフレイムの扱い（鍋隊のみ・チャンスは鍋�
 			finalEnergy,
 			mealCount: 3,
 			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
+			helpParameter,
 			vigor,
 			pot,
 			chance,
@@ -5656,6 +5728,164 @@ describe("余り枠（calculateFillerCrewResult）", () => {
 		expect(after.teamSkillBonus).toEqual(before.teamSkillBonus);
 		expect(after.totalEnergy).toBe(before.totalEnergy);
 	});
+
+	test("フィールドボーナスがきのみ・スキルエナジーにも上流どおり掛かる（ラピス・86%・ジュカイン）", () => {
+		// 検証フィクスチャ：ラピスラズリ湖畔（fieldIndex 4）・
+		// フィールドボーナス86・ジュカイン Lv70・性格 Naive・
+		// サブスキル おてボ/きのみS/おてスピS/所持M・スキルLv6。
+		const sceptile = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Sceptile",
+				level: 70,
+				skillLevel: 6,
+				ingredient: "AAA",
+				nature: new Nature("Naive"),
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+					lv25: new SubSkill("Berry Finding S"),
+					lv50: new SubSkill("Helping Speed S"),
+					// 上流 SubSkillList の枠は lv70（第4枠）。
+					lv70: new SubSkill("Inventory Up M"),
+				}),
+			}),
+		);
+		const fieldParameter = createPokedayHelpParameterWith({
+			helpBonusCount: 1,
+			baseParameter: { fieldIndex: 4, fieldBonus: 86 },
+		});
+		expect(fieldParameter.fieldBonus).toBe(86);
+		// 上流を同じパラメータで直接計算した値。
+		const upstream = new PokemonStrength(sceptile.iv, {
+			...fieldParameter,
+			period: 24,
+			helpBonusCount: 1,
+		}).calculate();
+		// 参考エナジー（getMemberSkillStats）は上流の値と一致する。
+		const stats = getMemberSkillStats(sceptile, fieldParameter, 1);
+		expect(stats.berryStrength).toBeCloseTo(upstream.berryTotalStrength, 6);
+		expect(stats.skillEnergy).toBeCloseTo(
+			referenceSkillEnergy(
+				"Berry Burst",
+				upstream.skillStrength,
+				upstream.skillStrength2,
+			),
+			6,
+		);
+		// 目安：きのみ ≈127,960（フィールドボーナスなしでは約34,000）。
+		expect(stats.berryStrength).toBeGreaterThan(120_000);
+		expect(stats.berryStrength).toBeLessThan(135_000);
+		// フィールドボーナスは個数・回数には効かない（上流は
+		// エナジー値への乗算のみ）。供給量マップは不変。
+		const noBonusParameter = createPokedayHelpParameterWith({
+			helpBonusCount: 1,
+			baseParameter: { fieldIndex: 4, fieldBonus: 0 },
+		});
+		const statsNoBonus = getMemberSkillStats(sceptile, noBonusParameter, 1);
+		expect(stats.helpCount).toBeCloseTo(statsNoBonus.helpCount, 9);
+		expect(stats.skillCount).toBeCloseTo(statsNoBonus.skillCount, 9);
+		expect(
+			getDailyIngredientDetailMapWithStrengthParameter(
+				sceptile,
+				fieldParameter,
+				1,
+			),
+		).toEqual(
+			getDailyIngredientDetailMapWithStrengthParameter(
+				sceptile,
+				noBonusParameter,
+				1,
+			),
+		);
+		// 余り枠 draw：24時間フル稼働なら きのみ・スキルは
+		// 参考エナジーの値そのまま（按分なし）。
+		const draw = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [sceptile],
+			helpParameter: fieldParameter,
+			mode: "draw",
+			dishParameter: createStrengthParameter({
+				fieldBonus: 0,
+				event: "none",
+			}),
+		});
+		expect(draw.members[0]?.berryEnergy).toBeCloseTo(stats.berryStrength, 4);
+		expect(draw.members[0]?.skillEnergy).toBeCloseTo(stats.skillEnergy, 4);
+		// 余り枠 sneaky：きのみ単価は berryStrength から逆算する
+		// ので、フィールドボーナス込みの単価になる（上流の内訳
+		// から再構成した期待値と一致する）。
+		const sneaky = getSneakySnackingEnergy(sceptile, fieldParameter, 24, 1);
+		const unit =
+			upstream.berryStrength /
+			(upstream.berryCountPerNormalHelp * upstream.berryNormalHelpCount +
+				upstream.berryCountPerSneakySnacking *
+					upstream.total.sneakySnacking);
+		const expectedSneaky =
+			upstream.total.all * upstream.berryCountPerNormalHelp * unit;
+		expect(sneaky.berryEnergy).toBeCloseTo(expectedSneaky, 4);
+		expect(sneaky.berryEnergy).toBeGreaterThan(stats.berryStrength);
+		const fillerSneaky = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [sceptile],
+			helpParameter: fieldParameter,
+			mode: "sneaky",
+		});
+		expect(fillerSneaky.members[0]?.referenceEnergy).toBeCloseTo(
+			sneaky.berryEnergy,
+			4,
+		);
+	});
+
+	test("パリティ：アプリ構築パラメータ（非既定のステップ1設定）が上流直接計算と一致する（きのみとくい）", () => {
+		// きのみとくいの代表としてライチュウ。ステップ1設定は
+		// アプリの単一経路（全項目必須）で構築し、フィールド
+		// ボーナス・島・イベントをすべて非既定値にする。
+		// 設定の渡し漏れが再発すると上流直接計算とずれて落ちる。
+		const raichu = makeItem("Raichu", 60);
+		const param = createPokedayHelpParameterFromSettings(
+			{
+				event: "latios and the soul dew 2nd week",
+				fieldIndex: 4,
+				favoriteType: ["grass", "psychic", "fighting"],
+				expertEffect: "berry",
+				fieldBonus: 86,
+				tapFrequencyAwake: 1,
+				tapFrequencyAsleep: 1,
+				isGoodCampTicketSet: false,
+				isEnergyAlwaysFull: true,
+			},
+			0,
+		);
+		const upstream = new PokemonStrength(raichu.iv, {
+			...param,
+			period: 24,
+			helpBonusCount: 0,
+		}).calculate();
+		const stats = getMemberSkillStats(raichu, param, 0);
+		expect(stats.berryStrength).toBeCloseTo(upstream.berryTotalStrength, 6);
+		expect(stats.skillEnergy).toBeCloseTo(
+			referenceSkillEnergy(
+				"Charge Strength S",
+				upstream.skillStrength,
+				upstream.skillStrength2,
+			),
+			6,
+		);
+		expect(stats.berryStrength).toBeGreaterThan(0);
+		expect(stats.skillEnergy).toBeGreaterThan(0);
+		// 余り枠 draw の きのみ・スキルも同じ値になる。
+		const draw = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [raichu],
+			helpParameter: param,
+			mode: "draw",
+			dishParameter: createStrengthParameter({
+				fieldBonus: 0,
+				event: "none",
+			}),
+		});
+		expect(draw.members[0]?.berryEnergy).toBeCloseTo(stats.berryStrength, 4);
+		expect(draw.members[0]?.skillEnergy).toBeCloseTo(stats.skillEnergy, 4);
+	});
 });
 
 describe("要員枠のおてつだいボーナス（隊内の人数で適用）", () => {
@@ -5915,6 +6145,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			finalEnergy,
 			mealCount: 1,
 			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter,
 			vigor,
 			pot,
 			chance,
@@ -6012,6 +6243,7 @@ describe("合計表（calculateCombinedTables）", () => {
 				finalEnergy,
 				mealCount: 1,
 				greatSuccessExpectedEnergy: expectedCooking,
+				helpParameter,
 				vigor,
 				pot,
 				chance,
@@ -6036,6 +6268,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			finalEnergy,
 			mealCount: 1,
 			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter,
 			vigor: vigorWithCrew,
 			pot,
 			chance,
@@ -6084,6 +6317,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			finalEnergy,
 			mealCount: 3,
 			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
+			helpParameter,
 			vigor,
 			pot,
 			chance,
@@ -6145,6 +6379,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			finalEnergy,
 			mealCount: 3,
 			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
+			helpParameter,
 			vigor,
 			pot,
 			chance,
@@ -6163,6 +6398,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			finalEnergy,
 			mealCount: 1,
 			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter,
 			vigor: calculateVigorMaintenanceResult({
 				team: items,
 				recipe: waffle,
@@ -6203,6 +6439,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			finalEnergy,
 			mealCount: 1,
 			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter,
 			vigor,
 			pot: calculatePotCrewResult({
 				recipe: waffle,
@@ -6299,6 +6536,7 @@ describe("合計表の集めた食材（表示専用）", () => {
 			finalEnergy,
 			mealCount: 1,
 			greatSuccessExpectedEnergy: finalEnergy * 1.1,
+			helpParameter,
 			vigor,
 			pot,
 			chance,
@@ -6404,5 +6642,770 @@ describe("合計表の集めた食材（表示専用）", () => {
 			(halfTop?.count ?? 0) / 2,
 			6,
 		);
+	});
+});
+
+describe("selectRecipeCrews（自動編成の全隊選択）", () => {
+	const parameter = createStrengthParameter({
+		recipeLevel: 30,
+		recipeBonus: 25,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+	const recipe = recipeByName("みつあつめチョコワッフル");
+	const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
+
+	function makeDedenne(): PokemonBoxItem {
+		return new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Dedenne",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+	}
+
+	/** 候補が揃ったボックス（本隊4匹＋各隊の候補）。 */
+	function richBox(): PokemonBoxItem[] {
+		return [
+			...makeBox(),
+			makeItem("Magnezone"),
+			makeItem("Magneton"),
+			makeDedenne(),
+			makeItem("Gardevoir"),
+			makeItem("Minun"),
+		];
+	}
+
+	function selectFor(args: {
+		items: PokemonBoxItem[];
+		team: PokemonBoxItem[];
+		mealCount: 1 | 3;
+		potCapacity?: number;
+		chanceTargetActivations?: number;
+		fillerMode?: "sneaky" | "draw";
+	}) {
+		const mainResult = calculateBoxRecipeResult({
+			items: args.items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: args.mealCount,
+			team: args.team,
+		});
+		const candidates = prepareAutoCrewCandidates({
+			items: args.items,
+			helpParameter,
+			dishParameter: parameter,
+		});
+		const selection = selectRecipeCrews({
+			candidates,
+			team: args.team,
+			recipe,
+			teamRecipe: recipe,
+			finalEnergy,
+			mealCount: args.mealCount,
+			helpParameter,
+			mainResult,
+			potCapacity: args.potCapacity ?? 81,
+			isGoodCampTicketSet: false,
+			chanceTargetActivations: args.chanceTargetActivations ?? 3,
+			fillerMode: args.fillerMode ?? "sneaky",
+		});
+		return { mainResult, candidates, selection };
+	}
+
+	const names = (crew: PokemonBoxItem[]) =>
+		crew.map((item) => item.iv.pokemonName);
+	/** 単体＋ペアの全組み合わせ（選択側と同じ列挙順）。 */
+	function combos<T>(list: readonly T[]): T[][] {
+		const result: T[][] = list.map((entry) => [entry]);
+		for (let i = 0; i < list.length; i++) {
+			for (let j = i + 1; j < list.length; j++) {
+				result.push([list[i]!, list[j]!]);
+			}
+		}
+		return result;
+	}
+
+	test("各隊が基準どおりに埋まり、実関数の勝者と一致する", () => {
+		const items = richBox();
+		const team = makeBox();
+		const { mainResult, selection } = selectFor({
+			items,
+			team,
+			mealCount: 3,
+		});
+
+		// 鍋隊：全組み合わせを実関数で評価し、選択基準
+		// （到達可能なら最小ののべ人時、無理なら不足最小）
+		// の勝者と一致する。
+		const potCandidates = items.filter(isPotCrewCandidate);
+		const potScored = combos(potCandidates).map((crew) => {
+			const result = calculatePotCrewResult({
+				recipe,
+				mealCount: 3,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew,
+				helpParameter,
+				mainTeamCredit: mainResult.potExpansionCredit,
+			});
+			return { crew, result };
+		});
+		const potBest = potScored.reduce((best, entry) =>
+			(entry.result.feasible && !best.result.feasible) ||
+			(entry.result.feasible &&
+				best.result.feasible &&
+				(entry.result.totalCrewHours ?? 0) <
+					(best.result.totalCrewHours ?? 0)) ||
+			(!entry.result.feasible &&
+				!best.result.feasible &&
+				entry.result.remainingShortfall <
+					best.result.remainingShortfall)
+				? entry
+				: best,
+		);
+		expect(names(selection.potCrew)).toEqual(names(potBest.crew));
+		expect(selection.potCrew.length).toBeGreaterThan(0);
+
+		// チャンス隊：デデンネ（唯一の候補）が選ばれ、実関数の
+		// 稼働効率が正で最大になる。
+		expect(names(selection.chanceCrew)).toEqual(["Dedenne"]);
+		const chanceResult = calculateChanceCrewResult({
+			finalEnergy,
+			crew: selection.chanceCrew,
+			targetActivations: 3,
+			helpParameter,
+			mainTeamChance: mainResult.mainTeamChanceSources,
+			potTeamChance: calculatePotCrewResult({
+				recipe,
+				mealCount: 3,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew: selection.potCrew,
+				helpParameter,
+				mainTeamCredit: mainResult.potExpansionCredit,
+			}).mysticalFireChanceSources,
+		});
+		expect(chanceResult.incrementalGain).toBeGreaterThan(0);
+		expect(chanceResult.gainPerWorkDay).toBeGreaterThan(0);
+
+		// 回復隊：全組み合わせを実関数で評価した勝者と一致する
+		// （この編成では95維持に届かず、不足最小のペアになる）。
+		const vigorCandidates = items.filter(isVigorCrewCandidate);
+		const vigorScored = combos(vigorCandidates).map((crew) => {
+			const result = calculateVigorMaintenanceResult({
+				team,
+				recipe,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew,
+			});
+			return { crew, floor: result.maintain95 };
+		});
+		const vigorBest = vigorScored.reduce((best, entry) =>
+			(entry.floor.crewFeasible && !best.floor.crewFeasible) ||
+			(entry.floor.crewFeasible &&
+				best.floor.crewFeasible &&
+				(entry.floor.crewDays ?? 0) < (best.floor.crewDays ?? 0)) ||
+			(!entry.floor.crewFeasible &&
+				!best.floor.crewFeasible &&
+				entry.floor.crewRemainingPoints <
+					best.floor.crewRemainingPoints)
+				? entry
+				: best,
+		);
+		expect(names(selection.vigorCrew)).toEqual(names(vigorBest.crew));
+		expect(vigorBest.floor.crewFeasible).toBe(false);
+		// ペアは単体よりも不足が小さい（不足最小の選択）。
+		const singleBest = vigorScored
+			.filter((entry) => entry.crew.length === 1)
+			.reduce((min, entry) =>
+				entry.floor.crewRemainingPoints < min
+					? entry.floor.crewRemainingPoints
+					: min,
+				Number.POSITIVE_INFINITY,
+			);
+		expect(vigorBest.floor.crewRemainingPoints).toBeLessThan(singleBest);
+
+		// 余り枠：本隊＋各隊の使用日数が5人日を超えるため空。
+		expect(selection.fillerCrew).toEqual([]);
+	});
+
+	test("鍋の必要量が無い場合は鍋隊が空になり、余り枠はレート順に埋まる", () => {
+		const items = richBox();
+		const { candidates, selection } = selectFor({
+			items,
+			team: makeBox(),
+			mealCount: 1,
+			potCapacity: 200,
+			chanceTargetActivations: 1,
+		});
+		// 容量200では鍋拡張が不要 → 鍋隊は空。
+		expect(selection.potCrew).toEqual([]);
+		expect(names(selection.chanceCrew)).toEqual(["Dedenne"]);
+		// 余り枠：いつのまに育成の24時間エナジーが大きい順の2匹。
+		const top2 = candidates.filler
+			.slice()
+			.sort((a, b) => b.sneakyEnergyPerDay - a.sneakyEnergyPerDay)
+			.slice(0, 2)
+			.map((candidate) => candidate.item.iv.pokemonName);
+		expect(names(selection.fillerCrew)).toEqual(top2);
+		expect(selection.fillerCrew).toHaveLength(2);
+	});
+
+	test("回復の残りが0以下の場合は回復隊が空になる", () => {
+		// げんきオールS Lv6 のサーナイト2匹が本隊にいれば、
+		// 本隊の回復出力だけで95維持の必要量をまかなえる。
+		const gardevoir = () =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName: "Gardevoir",
+					level: 60,
+					skillLevel: 6,
+					ingredient: "AAA",
+				}),
+			);
+		const items = [gardevoir(), gardevoir(), makeItem("Minun")];
+		const { selection } = selectFor({
+			items,
+			team: items.slice(0, 2),
+			mealCount: 3,
+		});
+		const vigorBase = calculateVigorMaintenanceResult({
+			team: items.slice(0, 2),
+			recipe,
+			mealCount: 3,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		expect(vigorBase.maintain95.remainder).toBe(0);
+		expect(selection.vigorCrew).toEqual([]);
+	});
+
+	test("鍋隊のマイナスの回復クレジットが回復隊の残りを減らす", () => {
+		// 鍋候補はマイナスだけにする（鍋隊＝マイナス単体）。
+		const items = [...makeBox(), makeItem("Minun"), makeItem("Gardevoir")];
+		const { selection } = selectFor({
+			items,
+			team: makeBox(),
+			mealCount: 3,
+		});
+		expect(names(selection.potCrew)).toEqual(["Minun"]);
+		// 相互クレジットの実計算（calculatePotVigorPair）で、
+		// 鍋隊のマイナスから回復クレジットが出て、95維持の
+		// 残りがクレジットなしより減る。
+		const pair = calculatePotVigorPair({
+			pot: {
+				recipe,
+				mealCount: 3,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew: selection.potCrew,
+				helpParameter,
+				mainTeamCredit: 0,
+			},
+			vigor: {
+				team: makeBox(),
+				recipe,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew: [],
+			},
+		});
+		expect(pair.vigorResult.potCrewRecoveryCredit).toBeGreaterThan(0);
+		const noCredit = calculateVigorMaintenanceResult({
+			team: makeBox(),
+			recipe,
+			mealCount: 3,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		expect(pair.vigorResult.maintain95.remainder).toBeLessThan(
+			noCredit.maintain95.remainder,
+		);
+		// 回復隊はクレジット込みの残りを前提に選ばれる：
+		// クレジット込みの残りで全組み合わせを実関数評価した
+		// 勝者と一致する（この編成では95維持に届かず、不足
+		// 最小のマイナス＋サーナイトのペアになる）。
+		const creditedScored = combos(
+			items.filter(isVigorCrewCandidate),
+		).map((crew) => {
+			const result = calculateVigorMaintenanceResult({
+				team: makeBox(),
+				recipe,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew,
+				potCrewRecoveryCredit: {
+					total: pair.vigorResult.potCrewRecoveryCredit,
+					members: pair.vigorResult.potCrewRecoveryMembers,
+				},
+			});
+			return { crew, floor: result.maintain95 };
+		});
+		const creditedBest = creditedScored.reduce((best, entry) =>
+			(entry.floor.crewFeasible && !best.floor.crewFeasible) ||
+			(entry.floor.crewFeasible &&
+				best.floor.crewFeasible &&
+				(entry.floor.crewDays ?? 0) < (best.floor.crewDays ?? 0)) ||
+			(!entry.floor.crewFeasible &&
+				!best.floor.crewFeasible &&
+				entry.floor.crewRemainingPoints <
+					best.floor.crewRemainingPoints)
+				? entry
+				: best,
+		);
+		expect(names(selection.vigorCrew)).toEqual(names(creditedBest.crew));
+		expect(selection.vigorCrew.length).toBeGreaterThan(0);
+	});
+
+	test("候補がいない隊は空になる", () => {
+		const { selection } = selectFor({
+			items: makeBox(),
+			team: makeBox(),
+			mealCount: 3,
+		});
+		expect(selection.potCrew).toEqual([]);
+		expect(selection.chanceCrew).toEqual([]);
+		expect(selection.vigorCrew).toEqual([]);
+	});
+});
+
+describe("きのみバースト系の実編成評価", () => {
+	const helpParameter = createPokedayHelpParameter();
+	const dishParameter = createStrengthParameter({
+		recipeLevel: 70,
+		fieldBonus: 0,
+		event: "none",
+		isEnergyAlwaysFull: true,
+		sleepScore: 100,
+	});
+	// ジュカイン（きのみバースト持ち・たまご供給）＋カレーの
+	// 材料供給役4匹。仲間は Lv30 にして、自動編成チーム
+	// （全員が所持者と同じ Lv60 で組まれる）との差を出す。
+	const burstTeam = () => [
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Sceptile",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		),
+		makeItem("Venusaur", 30),
+		makeItem("Golem", 30),
+		makeItem("Arbok", 30),
+		makeItem("Gengar", 30),
+	];
+	const bulkUpCurry = () => recipeByName("ビルドアップマメカレー");
+	// 時間モデルの按分（splitWindowUsage と同じ周期式）で、
+	// 24時間の基礎値と起きている時間帯の値から稼働時間ぶんの
+	// 参考エナジーを再構成する。
+	const prorateEnergy = (
+		item: PokemonBoxItem,
+		parameter: typeof helpParameter,
+		hours: number,
+	): number => {
+		const stats = getMemberSkillStats(item, parameter, 0);
+		const awake = getMemberAwakeEnergy(item, parameter, 0);
+		const full = stats.berryStrength + stats.skillEnergy;
+		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+		const dayHours = awakeHours + asleepHours;
+		const fullDays = Math.floor(hours / dayHours);
+		const rest = hours - fullDays * dayHours;
+		const awakeUsed =
+			fullDays * awakeHours + Math.min(rest, awakeHours);
+		const asleepUsed =
+			fullDays * asleepHours + Math.max(0, rest - awakeHours);
+		return (
+			(awake * awakeUsed) / awakeHours +
+			((full - awake) * asleepUsed) / asleepHours
+		);
+	};
+
+	test("本隊では実編成で評価され、上流の実編成計算と一致する", () => {
+		const team = burstTeam();
+		const sceptile = team[0]!;
+		const result = calculateBoxRecipeResult({
+			items: team,
+			recipe: bulkUpCurry(),
+			parameter: dishParameter,
+			helpParameter,
+			mealCount: 1,
+			team,
+		});
+		const hours = result.hoursByPokemon[0]!;
+		expect(hours).toBeGreaterThan(0);
+		const realParameter = buildBerryBurstTeamParameter(
+			helpParameter,
+			team,
+			0,
+		);
+		// 参考エナジーは実編成パラメータで按分した値と一致する。
+		expect(result.energyByPokemon[0]).toBeCloseTo(
+			prorateEnergy(sceptile, realParameter, hours),
+			6,
+		);
+		// 自動編成（仮編成）の値とは異なる。
+		expect(
+			Math.abs(
+				result.energyByPokemon[0]! -
+					prorateEnergy(sceptile, helpParameter, hours),
+			),
+		).toBeGreaterThan(1);
+		// 実編成のスキルエナジーは、上流 calculateBerryBurstStrength
+		// に実編成チームを渡した1回分 × 発動回数と一致する。
+		const stats = getMemberSkillStats(sceptile, realParameter, 0);
+		const direct = calculateBerryBurstStrength(
+			sceptile.iv,
+			realParameter.berryBurstTeam,
+			realParameter,
+			getEventBonus("none", helpParameter.customEventBonus).berryBurst,
+			6,
+		);
+		expect(stats.skillEnergy).toBeCloseTo(
+			direct.total * stats.skillCount,
+			6,
+		);
+		// 食材の個数・発動回数・おてつだい回数は仮編成と変わらない。
+		const autoStats = getMemberSkillStats(sceptile, helpParameter, 0);
+		expect(stats.skillCount).toBeCloseTo(autoStats.skillCount, 9);
+		expect(stats.helpCount).toBeCloseTo(autoStats.helpCount, 9);
+	});
+
+	test("スキルコピーで違うレベルでコピーしたバーストも実編成で評価される", () => {
+		const mime = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Mr. Mime",
+				level: 60,
+				skillLevel: 2,
+				ingredient: "AAA",
+			}),
+		);
+		const sceptile = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Sceptile",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+		const team = [mime, sceptile];
+		const recipe = bulkUpCurry();
+		const detailMaps = new Map(
+			team.map((item) => [
+				item.id,
+				getDailyIngredientDetailMap(item, { parameter: helpParameter }),
+			]),
+		);
+		const ingredientNames = recipe.ingredients.map(
+			(ingredient) => ingredient.name,
+		);
+		const memberParameters = team.map((_, index) =>
+			buildBerryBurstTeamParameter(helpParameter, team, index),
+		);
+		const withReal = calculateTeamSkillBonus({
+			team,
+			detailMaps,
+			helpParameter,
+			helpBonusCount: 0,
+			ingredientNames,
+			memberParameters,
+		});
+		const withAuto = calculateTeamSkillBonus({
+			team,
+			detailMaps,
+			helpParameter,
+			helpBonusCount: 0,
+			ingredientNames,
+		});
+		// 期待値：コピー側の発動回数 × コピー先をコピー側の
+		// レベル（2）で実編成評価した1回あたりのエナジー。
+		const variant = new PokemonBoxItem(
+			sceptile.iv.clone({ skillLevel: 2 }),
+		);
+		const variantStats = getMemberSkillStats(
+			variant,
+			memberParameters[1]!,
+			0,
+		);
+		const mimeStats = getMemberSkillStats(mime, helpParameter, 0);
+		const expected =
+			mimeStats.skillCount *
+			(variantStats.skillEnergy / variantStats.skillCount);
+		expect(withReal.energyBonus).toBeCloseTo(expected, 6);
+		// 実編成の単価が流れない（自動編成のままの）計算とは異なる。
+		expect(
+			Math.abs(withReal.energyBonus - withAuto.energyBonus),
+		).toBeGreaterThan(1);
+	});
+
+	test("合計表ではその日の編成平均で評価し直される", () => {
+		const team = burstTeam();
+		const sceptile = team[0]!;
+		const recipe = bulkUpCurry();
+		const finalEnergy = getRecipeFinalEnergy(recipe, dishParameter);
+		const vigor = calculateVigorMaintenanceResult({
+			team,
+			recipe,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [
+				new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Gardevoir",
+						level: 60,
+						skillLevel: 6,
+						ingredient: "AAA",
+					}),
+				),
+			],
+		});
+		const pot = calculatePotCrewResult({
+			recipe,
+			mealCount: 1,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [makeItem("Magnezone"), makeItem("Magneton")],
+			helpParameter,
+		});
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [
+				new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Dedenne",
+						level: 60,
+						skillLevel: 6,
+						ingredient: "AAA",
+					}),
+				),
+			],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const filler = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [makeItem("Raichu")],
+			helpParameter,
+			mode: "draw",
+		});
+		const tables = calculateCombinedTables({
+			team,
+			finalEnergy,
+			mealCount: 1,
+			greatSuccessExpectedEnergy: finalEnergy * 1.1,
+			helpParameter,
+			vigor,
+			pot,
+			chance,
+			fillers: {
+				maintain95: filler,
+				maintain61: filler,
+				noRecovery: filler,
+			},
+		});
+		const table = tables[0]!;
+		const row = table.rows.find((entry) => entry.item === sceptile)!;
+		const base = vigor.maintain95.main.skillEnergyByPokemon[0]!;
+		expect(base).toBeGreaterThan(0);
+		// 期待倍率：本人を除くその日の全稼働ポケモンの
+		// きのみ1個単価を、95維持の割り当て時間で重み付け
+		// 平均し、仲間分の単価だけを差し替える。
+		const breakdown = getBerryBurstBreakdown(sceptile, helpParameter)!;
+		const pool = [
+			...team.map((item, index) => ({
+				item,
+				hours:
+					(vigor.maintain95.main.workDaysByPokemon[index] ?? 0) *
+					24,
+			})),
+			...pot.members.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...chance.members.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...vigor.maintain95.crew.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...filler.members.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+		];
+		let weighted = 0;
+		let totalHours = 0;
+		for (const entry of pool) {
+			if (entry.item === sceptile || entry.hours <= 0) {
+				continue;
+			}
+			weighted += getBerryUnitPrice(entry.item, helpParameter) * entry.hours;
+			totalHours += entry.hours;
+		}
+		expect(totalHours).toBeGreaterThan(0);
+		const scale =
+			(breakdown.selfTotal +
+				breakdown.othersCount * 4 * (weighted / totalHours)) /
+			breakdown.total;
+		expect(Math.abs(scale - 1)).toBeGreaterThan(0.01);
+		expect(row.skillEnergy).toBeCloseTo(base * scale, 6);
+		// バースト系でない行（余り枠のライチュウ）は変わらない。
+		const fillerRow = table.rows.find(
+			(entry) => entry.role === "filler",
+		)!;
+		expect(fillerRow.skillEnergy).toBeCloseTo(
+			filler.members[0]!.skillEnergy,
+			9,
+		);
+	});
+
+	test("合計表：所持者以外が稼働しない日は従来の自動編成の値のまま", () => {
+		const sceptile = burstTeam()[0]!;
+		const absol = makeItem("Absol");
+		const team = [sceptile, absol];
+		// たまごだけのレシピにすれば、アブソル（カカオ供給）は
+		// LP割り当てが 0 になり、その日の稼働はジュカインだけ。
+		const baseRecipe = bulkUpCurry();
+		const recipe = {
+			...baseRecipe,
+			ingredients: [{ name: "egg" as IngredientName, count: 8 }],
+		};
+		const finalEnergy = getRecipeFinalEnergy(baseRecipe, dishParameter);
+		const vigor = calculateVigorMaintenanceResult({
+			team,
+			recipe,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		expect(
+			vigor.maintain95.main.workDaysByPokemon[0],
+		).toBeGreaterThan(0);
+		expect(vigor.maintain95.main.workDaysByPokemon[1] ?? 0).toBe(0);
+		const pot = calculatePotCrewResult({
+			recipe: baseRecipe,
+			mealCount: 1,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [],
+			helpParameter,
+		});
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const filler = calculateFillerCrewResult({
+			remainingDays: 0,
+			crew: [],
+			helpParameter,
+		});
+		const tables = calculateCombinedTables({
+			team,
+			finalEnergy,
+			mealCount: 1,
+			greatSuccessExpectedEnergy: finalEnergy * 1.1,
+			helpParameter,
+			vigor,
+			pot,
+			chance,
+			fillers: {
+				maintain95: filler,
+				maintain61: filler,
+				noRecovery: filler,
+			},
+		});
+		const row = tables[0]!.rows.find((entry) => entry.item === sceptile)!;
+		// フォールバック：編成平均に直さず、自動編成の値のまま。
+		expect(row.skillEnergy).toBeCloseTo(
+			vigor.maintain95.main.skillEnergyByPokemon[0]!,
+			9,
+		);
+	});
+
+	test("余り枠の表示は編成平均で評価し直され、プールが本人だけなら従来のまま", () => {
+		const sceptile = burstTeam()[0]!;
+		const filler = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [sceptile],
+			helpParameter,
+			mode: "draw",
+		});
+		const before = filler.members[0]!;
+		expect(before.skillEnergy).toBeGreaterThan(0);
+		const others = [makeItem("Venusaur"), makeItem("Golem")];
+		const pool = [
+			{ item: others[0]!, hours: 24 },
+			{ item: others[1]!, hours: 12 },
+			{ item: sceptile, hours: before.hours },
+		];
+		const adjusted = adjustFillerCrewBerryBurst({
+			filler,
+			pool,
+			helpParameter,
+		});
+		const breakdown = getBerryBurstBreakdown(sceptile, helpParameter)!;
+		const average =
+			(getBerryUnitPrice(others[0]!, helpParameter) * 24 +
+				getBerryUnitPrice(others[1]!, helpParameter) * 12) /
+			36;
+		const scale =
+			(breakdown.selfTotal + breakdown.othersCount * 4 * average) /
+			breakdown.total;
+		expect(adjusted.members[0]!.skillEnergy).toBeCloseTo(
+			before.skillEnergy * scale,
+			6,
+		);
+		expect(adjusted.members[0]!.referenceEnergy).toBeCloseTo(
+			before.referenceEnergy + before.skillEnergy * (scale - 1),
+			6,
+		);
+		expect(adjusted.totalReferenceEnergy).toBeCloseTo(
+			adjusted.members[0]!.referenceEnergy,
+			6,
+		);
+		// フォールバック：プールが所持者だけなら同じ結果を返す。
+		expect(
+			adjustFillerCrewBerryBurst({
+				filler,
+				pool: [{ item: sceptile, hours: 24 }],
+				helpParameter,
+			}),
+		).toBe(filler);
+		// 「いつのまに育成」はスキルエナジーが無いため変わらない。
+		const sneaky = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [sceptile],
+			helpParameter,
+			mode: "sneaky",
+		});
+		expect(
+			adjustFillerCrewBerryBurst({
+				filler: sneaky,
+				pool,
+				helpParameter,
+			}),
+		).toBe(sneaky);
 	});
 });

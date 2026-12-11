@@ -16,12 +16,17 @@ import PokemonIv from "../../upstream/src/util/PokemonIv";
 export { default as PokemonIv } from "../../upstream/src/util/PokemonIv";
 export type { IngredientType } from "../../upstream/src/util/PokemonIv";
 export {
+	calculateBerryBurstStrength,
 	default as PokemonStrength,
+	getBerryBurstTeam,
 	recipeLevelBonus,
 } from "../../upstream/src/util/PokemonStrength";
 export {
 	createStrengthParameter,
 	noFavoriteFieldIndex,
+	normalizeStrengthParameter,
+	type BerryBurstTeam,
+	type BerryBurstTeamMember,
 	type ExpertEffects,
 	type StrengthParameter,
 } from "../../upstream/src/util/StrengthParameter";

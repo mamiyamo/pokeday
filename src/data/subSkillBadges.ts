@@ -25,8 +25,8 @@ export const SUBSKILL_SHORT_LABELS: Readonly<Record<string, string>> = {
 	"Inventory Up L": "所持L",
 	"Inventory Up M": "所持M",
 	"Inventory Up S": "所持S",
-	"Helping Speed M": "おて速M",
-	"Helping Speed S": "おて速S",
+	"Helping Speed M": "スピM",
+	"Helping Speed S": "スピS",
 };
 
 export interface SubSkillBadgeInfo {
