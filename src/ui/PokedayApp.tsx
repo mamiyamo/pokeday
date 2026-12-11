@@ -2038,6 +2038,58 @@ function CombinedSkillProductionView({
 	);
 }
 
+/** 色文字列（#hex / rgb() / rgba()）を [r, g, b, a] に分解する。 */
+function parseCssColor(
+	color: string,
+): [number, number, number, number] | null {
+	const hex = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+	if (hex !== null) {
+		const digits =
+			hex[1]!.length === 3
+				? [...hex[1]!].map((ch) => ch + ch).join("")
+				: hex[1]!;
+		return [
+			parseInt(digits.slice(0, 2), 16),
+			parseInt(digits.slice(2, 4), 16),
+			parseInt(digits.slice(4, 6), 16),
+			1,
+		];
+	}
+	const rgb = color
+		.trim()
+		.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/);
+	if (rgb !== null) {
+		return [
+			Number(rgb[1]),
+			Number(rgb[2]),
+			Number(rgb[3]),
+			rgb[4] === undefined ? 1 : Number(rgb[4]),
+		];
+	}
+	return null;
+}
+
+/**
+ * 不透明な背景色の上に半透明の色を重ねた見た目を、不透明な
+ * 色のまま返す。横スクロールで固定する列のセルは、後ろを
+ * スクロールするセルが透けないよう不透明な背景が必要な
+ * ため、行の色味（ヘッダーの帯・ゼブラ・合計行）を面の色へ
+ * 混ぜて再現する。
+ */
+function opaqueTint(base: string, overlay: string, overlayAlpha: number): string {
+	const baseColor = parseCssColor(base);
+	const overlayColor = parseCssColor(overlay);
+	if (baseColor === null || overlayColor === null) {
+		return base;
+	}
+	// overlayAlpha は MUI の alpha() と同じ「重ねる色の最終的な
+	// 不透明度」として扱う（元の色の alpha は無視する）。
+	const a = overlayAlpha;
+	const mix = (index: 0 | 1 | 2): number =>
+		Math.round(overlayColor[index] * a + baseColor[index] * (1 - a));
+	return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+}
+
 /** 合計表1つぶんの描画（ポケモン × 項目）。 */
 function CombinedScenarioTableView({
 	table,
@@ -2092,24 +2144,80 @@ function CombinedScenarioTableView({
 			<Box sx={{ overflowX: "auto" }}>
 				<Table
 					size="small"
-					sx={(theme) => ({
-						// 数字は等幅で桁を揃える。
-						fontVariantNumeric: "tabular-nums",
-						"& thead th": {
-							fontWeight: 700,
-							whiteSpace: "nowrap",
-							backgroundColor: alpha(
-								theme.palette.primary.main,
-								theme.palette.mode === "dark" ? 0.2 : 0.07,
-							),
-						},
-						"& tbody tr:nth-of-type(even)": {
-							backgroundColor: alpha(
-								theme.palette.text.primary,
-								0.025,
-							),
-						},
-					})}
+					sx={(theme) => {
+						// 左端のポケモン列は、横スクロール時に左端へ
+						// 固定する。固定セルの背景は、後ろをスクロール
+						// するセルが透けないよう不透明色にし、行ごとの
+						// 色味（ヘッダーの帯・ゼブラ・合計行の色）を
+						// 面の色（background.paper）へ混ぜて再現する。
+						const paper = theme.palette.background.paper;
+						const headerTint =
+							theme.palette.mode === "dark" ? 0.2 : 0.07;
+						const totalTint =
+							theme.palette.mode === "dark" ? 0.22 : 0.09;
+						// 固定列の右端に落とす薄い影（固定されて
+						// いることが視覚的に分かるように）。
+						const stickyShadow = `inset -10px 0 10px -10px ${
+							theme.palette.mode === "dark"
+								? "rgba(0, 0, 0, 0.7)"
+								: "rgba(0, 0, 0, 0.35)"
+						}`;
+						return {
+							// 数字は等幅で桁を揃える。
+							fontVariantNumeric: "tabular-nums",
+							"& thead th": {
+								fontWeight: 700,
+								whiteSpace: "nowrap",
+								backgroundColor: alpha(
+									theme.palette.primary.main,
+									headerTint,
+								),
+							},
+							"& tbody tr:nth-of-type(even)": {
+								backgroundColor: alpha(
+									theme.palette.text.primary,
+									0.025,
+								),
+							},
+							"& thead th:first-of-type": {
+								position: "sticky",
+								left: 0,
+								zIndex: 2,
+								backgroundColor: opaqueTint(
+									paper,
+									theme.palette.primary.main,
+									headerTint,
+								),
+								boxShadow: stickyShadow,
+							},
+							"& tbody td:first-of-type": {
+								position: "sticky",
+								left: 0,
+								zIndex: 1,
+								backgroundColor: paper,
+								boxShadow: stickyShadow,
+							},
+							"& tbody tr:nth-of-type(even) td:first-of-type": {
+								backgroundColor: opaqueTint(
+									paper,
+									theme.palette.text.primary,
+									0.025,
+								),
+							},
+							// 合計行（tbody の最終行）の固定セルは、
+							// 合計行と同じプライマリの色味にする。
+							// ゼブラ用のルールより詳細度が上になる
+							// よう :last-child も重ねている。
+							"& tbody tr:last-of-type:last-child td:first-of-type":
+								{
+									backgroundColor: opaqueTint(
+										paper,
+										theme.palette.primary.main,
+										totalTint,
+									),
+								},
+						};
+					}}
 				>
 					<TableHead>
 						<TableRow>
