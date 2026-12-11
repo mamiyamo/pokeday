@@ -732,6 +732,54 @@ describe("PokedayApp", () => {
 		).not.toBeNull();
 	});
 
+	test("合計表のポケモン列は横スクロール時に左端へ固定される", async () => {
+		const make = (pokemonName: string, skillLevel = 1) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel,
+					ingredient: "AAA",
+				}),
+			);
+		const boxItems = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(name) => make(name),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(boxItems.map((item) => ({ item, enabled: true }))),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					...boxItems.map((item) => item.serialize()),
+					null,
+				],
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		const table = summaryBlock.querySelector("table")!;
+		// ヘッダーのポケモン列セルが固定表示（sticky・left 0）に
+		// なっている。
+		const headerStyle = window.getComputedStyle(
+			table.querySelector("thead th")!,
+		);
+		expect(headerStyle.position).toBe("sticky");
+		expect(headerStyle.left).toMatch(/^0(px)?$/);
+		// 本体行のポケモン列セルも固定表示になっている。
+		const bodyStyle = window.getComputedStyle(
+			table.querySelector("tbody td")!,
+		);
+		expect(bodyStyle.position).toBe("sticky");
+		expect(bodyStyle.left).toMatch(/^0(px)?$/);
+	});
+
 	test("本隊に回復持ちがいると回復出力の合計と内訳が出る", async () => {
 		const gardevoir = new PokemonBoxItem(
 			new PokemonIv({
