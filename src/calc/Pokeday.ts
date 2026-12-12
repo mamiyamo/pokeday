@@ -222,11 +222,25 @@ function enumerateCombinations(
  *
  * Each pokemon works in parallel, and the objective is the sum of active days across the team.
  * `ratesByPokemon[i][j]` is the daily amount pokemon `i` can contribute to ingredient `j`.
+ *
+ * `options.maxDaysPerPokemon` を渡すと、1匹の割り当て日数に
+ * 上限を付けて解く（自動編成の「1匹の稼働上限」オプション用。
+ * 上限内で集め切れないときは null）。省略時は従来どおり
+ * 上限なしで、結果は完全に一致する。
  */
 export function calculateMinimumWorkDaysDetail(
     requirements: number[],
     ratesByPokemon: number[][],
+    options?: { maxDaysPerPokemon?: number },
 ): MinimumWorkDaysResult | null {
+    const cap = options?.maxDaysPerPokemon;
+    if (cap !== undefined && Number.isFinite(cap)) {
+        return calculateMinimumWorkDaysDetailCapped(
+            requirements,
+            ratesByPokemon,
+            cap,
+        );
+    }
     const pokemonCount = ratesByPokemon.length;
     const ingredientCount = requirements.length;
     if (pokemonCount === 0 || ingredientCount === 0) {
@@ -286,6 +300,100 @@ export function calculateMinimumWorkDaysDetail(
         }
     }
 
+    return best;
+}
+
+/**
+ * 1匹の割り当て日数に上限を付けたLP（自動編成のオプション用）。
+ *
+ * 頂点列挙に上限行を足すと組合せが大きく増えるため、
+ * 「上限に張り付く部分集合を固定して、残りを上限なしLPで
+ * 解く」方式で解く。最適解で上限に張り付いている集合を
+ * 固定した部分問題の解が上限を超える場合は、その解と
+ * 最適解の凸結合で上限に張り付くメンバーを増やした別の
+ * 最適解が作れるため、部分集合を全て試せば最適解に届く。
+ * 上限なし解が既に上限以下ならそのまま返す高速パス付き
+ * （大半の評価はこちらで済む）。
+ */
+function calculateMinimumWorkDaysDetailCapped(
+    requirements: number[],
+    ratesByPokemon: number[][],
+    cap: number,
+): MinimumWorkDaysResult | null {
+    const pokemonCount = ratesByPokemon.length;
+    const ingredientCount = requirements.length;
+    if (pokemonCount === 0 || ingredientCount === 0 || cap < 0) {
+        return null;
+    }
+    const uncapped = calculateMinimumWorkDaysDetail(requirements, ratesByPokemon);
+    if (uncapped === null) {
+        // 上限なしでも集め切れないなら上限つきでも無理。
+        return null;
+    }
+    if (uncapped.workDaysByPokemon.every((days) => days <= cap + LP_EPSILON)) {
+        const workDaysByPokemon = uncapped.workDaysByPokemon.map((days) =>
+            Math.min(cap, Math.max(0, days)),
+        );
+        return {
+            totalDays: workDaysByPokemon.reduce((sum, days) => sum + days, 0),
+            workDaysByPokemon,
+        };
+    }
+    let best: MinimumWorkDaysResult | null = null;
+    const subsetCount = 1 << pokemonCount;
+    for (let mask = 1; mask < subsetCount; mask++) {
+        const pinned: number[] = [];
+        const free: number[] = [];
+        for (let i = 0; i < pokemonCount; i++) {
+            if ((mask & (1 << i)) !== 0) {
+                pinned.push(i);
+            } else {
+                free.push(i);
+            }
+        }
+        const remaining = requirements.map((requirement, j) => {
+            let supplied = 0;
+            for (const i of pinned) {
+                supplied += cap * (ratesByPokemon[i][j] ?? 0);
+            }
+            return requirement - supplied;
+        });
+        let freeDays: number[];
+        if (remaining.every((value) => value <= LP_EPSILON)) {
+            freeDays = free.map(() => 0);
+        } else if (free.length === 0) {
+            continue;
+        } else {
+            const sub = calculateMinimumWorkDaysDetail(
+                remaining.map((value) => Math.max(0, value)),
+                free.map((i) => ratesByPokemon[i]),
+            );
+            if (
+                sub === null ||
+                sub.workDaysByPokemon.some((days) => days > cap + LP_EPSILON)
+            ) {
+                continue;
+            }
+            freeDays = sub.workDaysByPokemon;
+        }
+        const workDaysByPokemon = new Array<number>(pokemonCount).fill(0);
+        for (const i of pinned) {
+            workDaysByPokemon[i] = cap;
+        }
+        free.forEach((pokemonIndex, index) => {
+            workDaysByPokemon[pokemonIndex] = Math.min(
+                cap,
+                Math.max(0, freeDays[index] ?? 0),
+            );
+        });
+        const totalDays = workDaysByPokemon.reduce(
+            (sum, days) => sum + days,
+            0,
+        );
+        if (best === null || totalDays < best.totalDays - LP_EPSILON) {
+            best = { totalDays, workDaysByPokemon };
+        }
+    }
     return best;
 }
 

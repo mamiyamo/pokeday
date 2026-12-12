@@ -34,6 +34,39 @@ describe('Pokeday', () => {
         expect(totalDays).toBeCloseTo(2.3333333333);
     });
 
+    test('work days cap limits each pokemon assignment', () => {
+        const requirements = [19, 19];
+        const rates = [
+            [10, 0],
+            [9, 9],
+            [0, 10],
+        ];
+        const uncapped = calculateMinimumWorkDaysDetail(requirements, rates);
+        expect(uncapped?.workDaysByPokemon[1]).toBeCloseTo(19 / 9);
+        const capped = calculateMinimumWorkDaysDetail(requirements, rates, {
+            maxDaysPerPokemon: 1.5,
+        });
+        expect(capped?.workDaysByPokemon[0]).toBeCloseTo(0.55);
+        expect(capped?.workDaysByPokemon[1]).toBeCloseTo(1.5);
+        expect(capped?.workDaysByPokemon[2]).toBeCloseTo(0.55);
+        expect(capped?.totalDays).toBeCloseTo(2.6);
+        // 上限が効かない場合は上限なしと完全に一致する。
+        const notBinding = calculateMinimumWorkDaysDetail(requirements, rates, {
+            maxDaysPerPokemon: 3,
+        });
+        expect(notBinding).toEqual(uncapped);
+    });
+
+    test('work days cap returns null when ingredients cannot be gathered', () => {
+        const rates = [[1], [50]];
+        expect(calculateMinimumWorkDaysDetail([100], rates)).not.toBeNull();
+        expect(
+            calculateMinimumWorkDaysDetail([100], rates, {
+                maxDaysPerPokemon: 1.5,
+            }),
+        ).toBeNull();
+    });
+
     test('Hyper Cutter distributes skill ingredients across four fixed ingredients', () => {
         const boxItem = new PokemonBoxItem(new PokemonIv({
             pokemonName: 'Mawile',

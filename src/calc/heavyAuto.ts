@@ -1,5 +1,6 @@
-// 重い自動編成：1料理分の全隊編成を、95%維持シナリオの
-// 合算効率（合計表の combinedEfficiency）で探索する。
+// 自動編成（480回試行／2400回試行）：1料理分の全隊編成を、
+// 95%維持シナリオの合算効率（合計表の combinedEfficiency）で
+// 探索する。
 //
 // 位置づけ：表示料理全部の「自動編成」（軽い方）は従来どおりで、
 // こちらは合計表セクションから1料理ずつ回す探索。結果は
@@ -16,9 +17,13 @@
 // 手法：候補の事前スクリーニングで各隊の候補プールを絞り、
 // 現在の編成と軽い自動編成の結果を初期解として、全隊横断の
 // 1匹入れ替え・人数変更・チャンス目標回数の変更に対する
-// 山登りを行う。評価回数の予算で止めるため決定的で
-// （同じ入力で同じ結果）、分割実行して進捗を返し、
-// 中止もできる。
+// 山登りを行う（480回試行）。2400回試行は、まず480回試行と
+// 同じ山登りを行い、その最良解を出発点に焼きなまし法
+// （温度を下げながら悪化する手も確率的に受け入れる）で
+// 局所最適を抜けて、最後に山登りで仕上げる長時間版。
+// 焼きなましの乱数は固定シードで、評価回数の予算で止める
+// ため決定的（同じ入力で同じ結果）。分割実行して進捗を
+// 返し、中止もできる。
 import {
 	applySurplusWorkCredit,
 	calculateBoxRecipeResult,
@@ -41,7 +46,11 @@ import {
 	getRecipeFinalEnergy,
 	type PokedayMemberScenarioData,
 } from "./Pokeday";
-import type { PokemonBoxItem, StrengthParameter } from "./upstream";
+import type {
+	IngredientName,
+	PokemonBoxItem,
+	StrengthParameter,
+} from "./upstream";
 import type { PokedayRecipe } from "../data/pokedayRecipes";
 
 /** 探索の変数：全隊の編成＋チャンス目標回数。 */
@@ -58,6 +67,12 @@ export type HeavyComposition = {
 	vigor: PokemonBoxItem[];
 	/** すきま隊（最大2匹、モードは自動）。 */
 	filler: PokemonBoxItem[];
+	/**
+	 * 備蓄する食材（集めなくてよい種類）。オプションの
+	 * 備蓄種類数が0のときは空。探索中は種類数ぶんを
+	 * 常に保持し、入れ替えの手で組み合わせを動かす。
+	 */
+	stockpiledIngredients?: IngredientName[];
 };
 
 export type HeavyRole = "main" | "pot" | "chance" | "vigor" | "filler";
@@ -69,6 +84,129 @@ const ROLE_CAPS: Record<HeavyRole, number> = {
 	vigor: 2,
 	filler: 2,
 };
+
+/**
+ * 自動編成のオプション（480回試行・2400回試行共通）。
+ * 実行開始時点の値でスナップショットし、探索中は固定する。
+ */
+export type HeavyAutoOptions = {
+	/**
+	 * 本隊1匹の割り当て日数の上限（日）。null は上限なし
+	 * （従来）。上限つきで集め切れない候補は不足扱いになる。
+	 */
+	workDaysCap: number | null;
+	/**
+	 * 備蓄する食材の種類数。null は「スイッチ通り（従来）」で、
+	 * 料理画面の集める／持ち越しスイッチのまま計算する。
+	 * 数値のときは、料理に必要な全食材の中から合計その
+	 * 種類数ぶんを「集めなくてよい」ものとして計算し、
+	 * どの種類を備蓄するかは探索が全食材から選び直す
+	 * （手動スイッチの持ち越しは数えない。0種類は全食材を
+	 * 集める前提）。レシピの食材種類数を超えた分は切り捨てる。
+	 */
+	stockpileCount: number | null;
+};
+
+/** オプションの既定値（従来の挙動と完全に同じ）。 */
+export const DEFAULT_HEAVY_AUTO_OPTIONS: HeavyAutoOptions = {
+	workDaysCap: null,
+	stockpileCount: null,
+};
+
+/** オプションの保存キー（全体設定。プロファイルとは独立）。 */
+export const HEAVY_AUTO_OPTIONS_STORAGE_KEY = "PokedayHeavyAutoOptions";
+
+/** 選択できる稼働上限（日）。null は上限なし。 */
+export const HEAVY_AUTO_WORK_DAYS_CAPS: readonly (number | null)[] = [
+	null,
+	1.5,
+	2,
+];
+
+/** オプションを正規化する（壊れた値は既定に寄せる）。 */
+export function normalizeHeavyAutoOptions(
+	options: Partial<HeavyAutoOptions> | undefined,
+): HeavyAutoOptions {
+	const cap = options?.workDaysCap;
+	const count = options?.stockpileCount;
+	return {
+		workDaysCap:
+			cap === 1.5 || cap === 2 ? cap : null,
+		stockpileCount:
+			typeof count === "number" && Number.isFinite(count)
+				? Math.max(0, Math.floor(count))
+				: null,
+	};
+}
+
+/** 保存済みオプションを読み込む。無い・壊れている場合は既定。 */
+export function loadHeavyAutoOptions(): HeavyAutoOptions {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return { ...DEFAULT_HEAVY_AUTO_OPTIONS };
+		}
+		const raw = globalThis.localStorage.getItem(
+			HEAVY_AUTO_OPTIONS_STORAGE_KEY,
+		);
+		if (raw === null) {
+			return { ...DEFAULT_HEAVY_AUTO_OPTIONS };
+		}
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null) {
+			return { ...DEFAULT_HEAVY_AUTO_OPTIONS };
+		}
+		return normalizeHeavyAutoOptions(
+			parsed as Partial<HeavyAutoOptions>,
+		);
+	} catch {
+		return { ...DEFAULT_HEAVY_AUTO_OPTIONS };
+	}
+}
+
+/** オプションを保存する（保存できない環境では諦める）。 */
+export function saveHeavyAutoOptions(options: HeavyAutoOptions): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			HEAVY_AUTO_OPTIONS_STORAGE_KEY,
+			JSON.stringify(normalizeHeavyAutoOptions(options)),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
+
+/**
+ * 備蓄の初期組み合わせ：必要個数の多い食材から種類数ぶん
+ * （同点はレシピの並び順）。表示はレシピの並び順にそろえる。
+ * 探索の入れ替えで、より良い組み合わせがあれば移る。
+ */
+export function initialStockpiledIngredients(
+	recipe: PokedayRecipe,
+	stockpileCount: number,
+): IngredientName[] {
+	const count = Math.min(
+		Math.max(0, Math.floor(stockpileCount)),
+		recipe.ingredients.length,
+	);
+	if (count === 0) {
+		return [];
+	}
+	const heaviest = recipe.ingredients
+		.map((ingredient, index) => ({ ingredient, index }))
+		.sort(
+			(a, b) =>
+				b.ingredient.count - a.ingredient.count || a.index - b.index,
+		)
+		.slice(0, count)
+		.map((entry) => entry.ingredient.name);
+	const chosen = new Set(heaviest);
+	return recipe.ingredients
+		.map((ingredient) => ingredient.name)
+		.filter((name) => chosen.has(name));
+}
 
 /** 評価の入力（開始時点のスナップショット）。 */
 export type HeavyAutoContext = {
@@ -91,6 +229,8 @@ export type HeavyAutoContext = {
 	 * 生産・マイナス稼働を評価に含める）。
 	 */
 	nightCrew?: readonly PokemonBoxItem[];
+	/** 自動編成のオプション（開始時点のスナップショット）。 */
+	options?: HeavyAutoOptions;
 	/** 大成功率（%）。省略時は10。 */
 	greatSuccessRatePercent?: number;
 	/** 1日供給量マップ（省略時はここで計算する）。 */
@@ -147,6 +287,9 @@ export function normalizeHeavyComposition(
 		chanceTarget: clampChanceTargetActivations(composition.chanceTarget),
 		vigor: dedupe(composition.vigor, ROLE_CAPS.vigor),
 		filler: dedupe(composition.filler, ROLE_CAPS.filler),
+		stockpiledIngredients: [
+			...new Set(composition.stockpiledIngredients ?? []),
+		],
 	};
 }
 
@@ -163,6 +306,10 @@ export function heavyCompositionKey(composition: HeavyComposition): string {
 		`${part(composition.chance)}@${composition.chanceTarget}`,
 		part(composition.vigor),
 		part(composition.filler),
+		// 備蓄が空のときは何も足さない（従来のキーと完全一致）。
+		...((composition.stockpiledIngredients ?? []).length > 0
+			? [[...(composition.stockpiledIngredients ?? [])].sort().join(",")]
+			: []),
 	].join("|");
 }
 
@@ -236,9 +383,53 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 		crew: context.nightCrew ?? [],
 		helpParameter: context.helpParameter,
 	});
+	// オプション（開始時点のスナップショット）。備蓄が数値指定の
+	// ときは料理に必要な全食材が候補で、種類数は全食材の
+	// 種類数で頭打ちする。null（スイッチ通り）では備蓄なし。
+	const options = normalizeHeavyAutoOptions(context.options);
+	const stockpileCandidates = context.recipe.ingredients.map(
+		(ingredient) => ingredient.name,
+	);
+	const stockpileCount =
+		options.stockpileCount === null
+			? 0
+			: Math.min(
+				options.stockpileCount,
+				stockpileCandidates.length,
+			);
 
 	const evaluate = (raw: HeavyComposition): HeavyEvaluation => {
-		const composition = normalizeHeavyComposition(raw);
+		const normalized = normalizeHeavyComposition(raw);
+		// 備蓄は全食材の中から、種類数ぶんまで。
+		// 並びはレシピの順にそろえる（表示とキーの安定のため）。
+		const stockpiledSet = new Set(
+			normalized.stockpiledIngredients ?? [],
+		);
+		const stockpiledIngredients = stockpileCandidates
+			.filter((name) => stockpiledSet.has(name))
+			.slice(0, stockpileCount);
+		const composition: HeavyComposition = {
+			...normalized,
+			stockpiledIngredients,
+		};
+		// 備蓄食材は集めなくてよいものとして本隊の必要量から
+		// 外す。料理エナジー（finalEnergy）と鍋隊の必要量は
+		// レシピ本来のまま。備蓄食材を他隊が集めた分は、
+		// 持ち越しスイッチと同じくレシピ外あまりとして
+		// 鍋の隙間エナジーになる（合計表の recipeIngredients
+		// からも外すため）。
+		const stockpiled = new Set(stockpiledIngredients);
+		// 数値指定のときは手動スイッチを見ず、全食材から備蓄分を
+		// 引いたものが集める対象（0種類なら全食材）。
+		const effectiveRecipe: PokedayRecipe =
+			options.stockpileCount === null
+				? context.teamRecipe
+				: {
+					...context.recipe,
+					ingredients: context.recipe.ingredients.filter(
+						(ingredient) => !stockpiled.has(ingredient.name),
+					),
+				};
 		const key = heavyCompositionKey(composition);
 		const cached = cache.get(key);
 		if (cached !== undefined) {
@@ -247,7 +438,7 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 		evaluations += 1;
 		const mainResult = calculateBoxRecipeResult({
 			items: context.items,
-			recipe: context.teamRecipe,
+			recipe: effectiveRecipe,
 			parameter: context.parameter,
 			helpParameter: context.helpParameter,
 			mealCount: context.mealCount,
@@ -257,13 +448,16 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 		});
 		const vigorArgs = {
 			team: composition.main,
-			recipe: context.teamRecipe,
+			recipe: effectiveRecipe,
 			mealCount: context.mealCount,
 			finalEnergy,
 			helpParameter: context.helpParameter,
 			crew: composition.vigor,
 			dataCache: vigorDataCache,
 			maintain95Only: true,
+			// 1匹の稼働上限（オプション）。結果タブの表もこの
+			// 評価の表をそのまま出すため、評価と表示は一致する。
+			mainWorkDaysCap: options.workDaysCap ?? undefined,
 		};
 		const { potResult, vigorResult: vigorBase } = calculatePotVigorPair({
 			pot: {
@@ -322,7 +516,7 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			team: composition.main,
 			finalEnergy,
 			mealCount: context.mealCount,
-			recipeIngredients: context.teamRecipe.ingredients,
+			recipeIngredients: effectiveRecipe.ingredients,
 			greatSuccessExpectedEnergy,
 			helpParameter: context.helpParameter,
 			dishParameter: context.parameter,
@@ -467,7 +661,13 @@ export function screenHeavyCandidates(args: {
 
 	// 本隊：レシピ食材の供給スコア＋食材ごとの上位＋
 	// スキル（メンバ依存）持ち・おてつだいボーナス持ちを拾う。
-	const requirements = context.teamRecipe.ingredients.map((ingredient) => ({
+	// 備蓄が数値指定のときは全食材が集める対象になり得るため、
+	// 候補の絞り込みも全食材基準にする。
+	const screeningRecipe =
+		normalizeHeavyAutoOptions(context.options).stockpileCount === null
+			? context.teamRecipe
+			: context.recipe;
+	const requirements = screeningRecipe.ingredients.map((ingredient) => ({
 		name: ingredient.name,
 		count: ingredient.count * context.mealCount,
 	}));
@@ -589,15 +789,40 @@ export type HeavySearchResult = {
 	cancelled: boolean;
 	/** スクリーニング後の候補プールの大きさ。 */
 	poolSizes: Record<HeavyRole, number>;
+	/** 探索に使ったオプション（備蓄種類数は実効値）。 */
+	options: HeavyAutoOptions;
 };
 
 /**
- * 既定の評価予算。実測（代表フィクスチャ・デスクトップ）では
- * 評価1回が約7msで、480回で約3.4秒。iPhone ではその数倍
- * かかる想定だが、バックグラウンド分割実行で現在の編成を
- * 眺めながら待てる形にする。
+ * 既定の評価予算（480回試行）。実測（代表フィクスチャ・
+ * デスクトップ）では評価1回が約7msで、480回で約3.4秒。
+ * iPhone ではその数倍かかる想定だが、バックグラウンド
+ * 分割実行で現在の編成を眺めながら待てる形にする。
  */
 export const HEAVY_AUTO_DEFAULT_BUDGET = 480;
+
+/** 焼きなまし版（2400回試行）の評価予算。 */
+export const HEAVY_AUTO_ANNEALING_BUDGET = 2400;
+
+/** 合計表セクションの自動編成の種類（山登りのみ／焼きなまし追加）。 */
+export type HeavyAutoVariant = "hill" | "anneal";
+
+/** 種類ごとの表示名・評価予算・焼きなましの有無（UIと共通）。 */
+export const HEAVY_AUTO_VARIANTS: Record<
+	HeavyAutoVariant,
+	{ label: string; budget: number; annealing: boolean }
+> = {
+	hill: {
+		label: "自動編成（480回試行）",
+		budget: HEAVY_AUTO_DEFAULT_BUDGET,
+		annealing: false,
+	},
+	anneal: {
+		label: "自動編成（2400回試行）",
+		budget: HEAVY_AUTO_ANNEALING_BUDGET,
+		annealing: true,
+	},
+};
 
 /**
  * 山登り探索。初期解（現在の編成・軽い自動編成）から始め、
@@ -606,11 +831,18 @@ export const HEAVY_AUTO_DEFAULT_BUDGET = 480;
  * 決定的で、予算は評価回数で数えるため、同じ入力では
  * 同じ結果になる。分割実行：一定回数の評価ごとに
  * yieldControl で制御を返し、進捗を通知する。
+ *
+ * annealing が true のとき（2400回試行）は、まず予算480回で
+ * 上記と同じ山登りを行い（480回試行の結果を下回らない）、
+ * 残りの予算で焼きなまし＋山登りの仕上げを繰り返す。
+ * 焼きなましの乱数は固定シードのため決定的。
  */
 export async function searchHeavyAuto(args: {
 	context: HeavyAutoContext;
 	initials: HeavyComposition[];
 	budget?: number;
+	/** 焼きなまし法を加えるか（2400回試行）。省略時は山登りのみ。 */
+	annealing?: boolean;
 	onProgress?: (progress: HeavySearchProgress) => void;
 	shouldCancel?: () => boolean;
 	/** 分割実行の譲り先（省略時は setTimeout 0）。 */
@@ -621,7 +853,35 @@ export async function searchHeavyAuto(args: {
 		args.yieldControl ??
 		(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 	const evaluator = createHeavyEvaluator(args.context);
-	const initials = args.initials.map(normalizeHeavyComposition);
+	// 備蓄の組み合わせも探索の変数。種類数はオプションで
+	// 固定し、初期解は必要個数の多い食材から始めて、
+	// 入れ替えの手で組み合わせを動かす。
+	const searchOptions = normalizeHeavyAutoOptions(args.context.options);
+	const stockpileCandidates = args.context.recipe.ingredients.map(
+		(ingredient) => ingredient.name,
+	);
+	const stockpileCount =
+		searchOptions.stockpileCount === null
+			? 0
+			: Math.min(
+				searchOptions.stockpileCount,
+				stockpileCandidates.length,
+			);
+	const initialStockpile = initialStockpiledIngredients(
+		args.context.recipe,
+		stockpileCount,
+	);
+	const initials = args.initials.map((initial) => {
+		const normalized = normalizeHeavyComposition(initial);
+		const valid = stockpileCandidates.filter((name) =>
+			(normalized.stockpiledIngredients ?? []).includes(name),
+		);
+		return {
+			...normalized,
+			stockpiledIngredients:
+				valid.length === stockpileCount ? valid : initialStockpile,
+		};
+	});
 	const pools = screenHeavyCandidates({
 		context: args.context,
 		initials,
@@ -694,6 +954,26 @@ export async function searchHeavyAuto(args: {
 				}
 			}
 		}
+		// 備蓄する食材の入れ替え（種類数は固定）。
+		if (stockpileCount > 0) {
+			const stockpiled = composition.stockpiledIngredients ?? [];
+			const stockpiledSet = new Set(stockpiled);
+			for (const out of stockpiled) {
+				for (const into of stockpileCandidates) {
+					if (stockpiledSet.has(into)) {
+						continue;
+					}
+					yield {
+						...composition,
+						stockpiledIngredients: stockpileCandidates.filter(
+							(name) =>
+								name === into ||
+								(name !== out && stockpiledSet.has(name)),
+						),
+					};
+				}
+			}
+		}
 		for (const role of ["pot", "chance", "vigor", "filler", "main"] as HeavyRole[]) {
 			const members = composition[role];
 			const memberKeys = new Set(members.map((item) => item.serialize()));
@@ -726,12 +1006,15 @@ export async function searchHeavyAuto(args: {
 		}
 	};
 
-	const hillClimb = async (start: HeavyEvaluation): Promise<void> => {
+	const hillClimb = async (
+		start: HeavyEvaluation,
+		cap: number,
+	): Promise<void> => {
 		let current = start;
 		for (;;) {
 			let improved: HeavyEvaluation | null = null;
 			for (const neighbor of neighborsOf(current.composition)) {
-				if (evaluator.evaluations >= budget) {
+				if (evaluator.evaluations >= cap) {
 					return;
 				}
 				const evaluation = evaluator.evaluate(neighbor);
@@ -756,16 +1039,228 @@ export async function searchHeavyAuto(args: {
 		}
 	};
 
+	/**
+	 * 焼きなましのスコア（大きいほど良い）。合算効率を主とし、
+	 * 硬い制約の不足にペナルティを課す。食材を集め切れない
+	 * 編成は合算効率が出ないため、総エナジーを割り引いた値で
+	 * 代用して、崖にならず緩やかに不利になるようにする
+	 * （最良解の判定自体は compareHeavyEvaluations の
+	 * 辞書式比較で行うため、制約を満たす解があれば
+	 * 満たさない解が結果になることはない）。
+	 */
+	const annealScore = (evaluation: HeavyEvaluation): number => {
+		const base =
+			evaluation.efficiency ?? evaluation.table.totalEnergy / 20;
+		return (
+			base -
+			300 * evaluation.potShortfall -
+			50 * evaluation.vigorShortfall
+		);
+	};
+
+	// 固定シードの擬似乱数（mulberry32）。同じ入力では
+	// 手の選び方も受け入れ判定も同じ列になる。
+	let rngState = 0x9e3779b9;
+	const rng = (): number => {
+		rngState = (rngState + 0x6d2b79f5) | 0;
+		let t = rngState;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+	const pickIndex = (length: number): number =>
+		Math.min(length - 1, Math.floor(rng() * length));
+
+	/** ランダムな近傍を1つ作る（山登りと同じ近傍の種類）。 */
+	const randomNeighbor = (
+		composition: HeavyComposition,
+	): HeavyComposition => {
+		// 備蓄する食材の入れ替え（種類数は固定）。備蓄なしの
+		// ときは乱数を消費しない（従来の手の列と一致させる）。
+		if (
+			stockpileCount > 0 &&
+			stockpileCount < stockpileCandidates.length &&
+			rng() < 0.08
+		) {
+			const stockpiled = composition.stockpiledIngredients ?? [];
+			const stockpiledSet = new Set(stockpiled);
+			const outside = stockpileCandidates.filter(
+				(name) => !stockpiledSet.has(name),
+			);
+			if (stockpiled.length > 0 && outside.length > 0) {
+				const out = stockpiled[pickIndex(stockpiled.length)]!;
+				const into = outside[pickIndex(outside.length)]!;
+				return {
+					...composition,
+					stockpiledIngredients: stockpileCandidates.filter(
+						(name) =>
+							name === into || (name !== out && stockpiledSet.has(name)),
+					),
+				};
+			}
+		}
+		// チャンス目標回数の変更（チャンス隊がいるときだけ）。
+		if (composition.chance.length > 0 && rng() < 0.12) {
+			const delta = pickIndex(11) - 5;
+			const target = clampChanceTargetActivations(
+				composition.chanceTarget + (delta === 0 ? 1 : delta),
+			);
+			return { ...composition, chanceTarget: target };
+		}
+		// 隊の選択：本隊は近傍が多く効きも大きいので重めに。
+		const roleRoll = rng();
+		const role: HeavyRole =
+			roleRoll < 0.4
+				? "main"
+				: roleRoll < 0.52
+					? "pot"
+					: roleRoll < 0.64
+						? "chance"
+						: roleRoll < 0.8
+							? "vigor"
+							: "filler";
+		const members = composition[role];
+		const memberKeys = new Set(members.map((item) => item.serialize()));
+		const candidates = pools[role].filter(
+			(item) => !memberKeys.has(item.serialize()),
+		);
+		const moveRoll = rng();
+		// 削除（本隊は最低1匹残す）。
+		const minMembers = role === "main" ? 1 : 0;
+		if (moveRoll < 0.2 && members.length > minMembers) {
+			const index = pickIndex(members.length);
+			return {
+				...composition,
+				[role]: members.filter((_, i) => i !== index),
+			};
+		}
+		// 追加（上限未満で候補があるとき）。
+		if (
+			moveRoll < 0.4 &&
+			members.length < ROLE_CAPS[role] &&
+			candidates.length > 0
+		) {
+			return {
+				...composition,
+				[role]: [...members, candidates[pickIndex(candidates.length)]!],
+			};
+		}
+		// 入れ替え（候補が無い・空の隊では何もしない）。
+		if (members.length === 0 || candidates.length === 0) {
+			return composition;
+		}
+		const next = members.slice();
+		next[pickIndex(members.length)] =
+			candidates[pickIndex(candidates.length)]!;
+		return { ...composition, [role]: next };
+	};
+
+	/**
+	 * 焼きなまし1回分：最良解から始め、温度を幾何級数的に
+	 * 下げながら steps 手を試す。悪化する手は
+	 * exp(Δスコア / 温度) の確率で受け入れる。初期温度は
+	 * 合算効率の約1.2%（合算効率10万なら約1200）で、
+	 * 数百〜数千の悪化を序盤は受け入れやすく、終盤は
+	 * ほぼ山登りになる。サイクルごとに初期温度を半分にする。
+	 * steps は手の回数で数える（キャッシュヒットの手も
+	 * 数えるため、実評価回数が予算を超えることはない）。
+	 */
+	const anneal = async (steps: number, cycle: number): Promise<void> => {
+		let current = best;
+		let currentScore = annealScore(current);
+		const baseEfficiency = Math.max(10000, best.efficiency ?? 50000);
+		const startTemperature =
+			baseEfficiency * 0.012 * Math.pow(0.5, cycle);
+		const endTemperature = baseEfficiency * 0.0001;
+		for (let step = 0; step < steps; step++) {
+			if (evaluator.evaluations >= budget) {
+				return;
+			}
+			let neighbor = randomNeighbor(current.composition);
+			// たまに2手同時に動かして、1手では越えられない
+			// 谷を越える。
+			if (rng() < 0.15) {
+				neighbor = randomNeighbor(neighbor);
+			}
+			const evaluation = evaluator.evaluate(neighbor);
+			if (compareHeavyEvaluations(evaluation, best) > 0) {
+				best = evaluation;
+			}
+			const score = annealScore(evaluation);
+			const delta = score - currentScore;
+			const temperature =
+				startTemperature *
+				Math.pow(
+					endTemperature / startTemperature,
+					steps <= 1 ? 1 : step / (steps - 1),
+				);
+			if (delta >= 0 || rng() < Math.exp(delta / temperature)) {
+				current = evaluation;
+				currentScore = score;
+			}
+			if (await maybeYield(best)) {
+				return;
+			}
+		}
+	};
+
+	/**
+	 * 焼きなまし＋山登り仕上げの繰り返し。残り予算のうち
+	 * 仕上げ用に最大480回を残して焼きなましに使い、仕上げで
+	 * 予算が余れば初期温度を下げて次のサイクルへ進む。
+	 */
+	const annealCycles = async (): Promise<void> => {
+		for (let cycle = 0; cycle < 6; cycle++) {
+			if (cancelled || evaluator.evaluations >= budget) {
+				return;
+			}
+			const before = evaluator.evaluations;
+			const remaining = budget - before;
+			const reserve = Math.min(
+				HEAVY_AUTO_DEFAULT_BUDGET,
+				Math.ceil(remaining * 0.25),
+			);
+			const steps = remaining - reserve;
+			if (steps <= 0) {
+				break;
+			}
+			await anneal(steps, cycle);
+			if (cancelled) {
+				return;
+			}
+			await hillClimb(best, budget);
+			// キャッシュヒットばかりで評価が進まない場合は
+			// これ以上回しても同じなので止める。
+			if (evaluator.evaluations - before < 10) {
+				break;
+			}
+		}
+		if (!cancelled && evaluator.evaluations < budget) {
+			await hillClimb(best, budget);
+		}
+	};
+
+	// 焼きなまし版でも、最初の山登りは480回試行とまったく
+	// 同じ手順・同じ上限で行う（結果が480回試行を下回らない
+	// ことを保証するため）。
+	const hillCap =
+		args.annealing === true
+			? Math.min(budget, HEAVY_AUTO_DEFAULT_BUDGET)
+			: budget;
 	for (const start of sortedInitials) {
-		if (cancelled || evaluator.evaluations >= budget) {
+		if (cancelled || evaluator.evaluations >= hillCap) {
 			break;
 		}
-		await hillClimb(start);
+		await hillClimb(start, hillCap);
 	}
 	// 予算が余っていれば、最良解からもう一度登る
 	// （別の初期解からの到達で近傍が変わる場合の取りこぼし防止）。
-	if (!cancelled && evaluator.evaluations < budget) {
-		await hillClimb(best);
+	if (!cancelled && evaluator.evaluations < hillCap) {
+		await hillClimb(best, hillCap);
+	}
+
+	if (args.annealing === true && !cancelled) {
+		await annealCycles();
 	}
 	args.onProgress?.({
 		evaluations: evaluator.evaluations,
@@ -779,5 +1274,10 @@ export async function searchHeavyAuto(args: {
 		budget,
 		cancelled,
 		poolSizes,
+		options: {
+			...searchOptions,
+			stockpileCount:
+				searchOptions.stockpileCount === null ? null : stockpileCount,
+		},
 	};
 }

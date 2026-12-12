@@ -1,5 +1,7 @@
+import DarkModeIcon from "@mui/icons-material/DarkMode";
 import EditIcon from "@mui/icons-material/Edit";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import LightModeIcon from "@mui/icons-material/LightMode";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import StarBorderIcon from "@mui/icons-material/StarBorder";
@@ -39,7 +41,13 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Toolbar from "@mui/material/Toolbar";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { alpha } from "@mui/material/styles";
+import CssBaseline from "@mui/material/CssBaseline";
+import {
+	alpha,
+	createTheme,
+	responsiveFontSizes,
+	ThemeProvider,
+} from "@mui/material/styles";
 import React from "react";
 import {
 	calculateMinimumWorkDaysDetail,
@@ -149,7 +157,12 @@ import {
 	type VigorTeams,
 } from "../calc/box";
 import {
+	HEAVY_AUTO_VARIANTS,
+	loadHeavyAutoOptions,
+	saveHeavyAutoOptions,
 	searchHeavyAuto,
+	type HeavyAutoVariant,
+	type HeavyAutoOptions,
 	type HeavyComposition,
 	type HeavySearchProgress,
 	type HeavySearchResult,
@@ -177,6 +190,11 @@ import {
 } from "../calc/profiles";
 import BoxView, { EditEntryForm } from "./BoxView";
 import CalculationGuideDialog from "./CalculationGuide";
+import {
+	loadColorMode,
+	saveColorMode,
+	type PokedayColorMode,
+} from "./colorMode";
 import ProfileSwitcher from "./ProfileSwitcher";
 import { buildReloadUrl, useUpdateCheck } from "./updateCheck";
 import {
@@ -2368,20 +2386,28 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 	);
 });
 
-/** 重い自動編成の実行状態（レシピごと・セッション内のみ保持）。 */
+/** 自動編成（480回試行・2400回試行）の実行状態（レシピごと・セッション内のみ保持）。 */
 type HeavyAutoUiState = {
 	status: "running" | "done" | "cancelled" | "error";
 	progress?: HeavySearchProgress;
 	result?: HeavySearchResult;
 };
 
+/** 480回試行・2400回試行それぞれの状態（未実行の種類は無い）。 */
+type HeavyAutoUiStates = Partial<Record<HeavyAutoVariant, HeavyAutoUiState>>;
+
 type CombinedTablesSectionProps = {
 	row: RecipeRow;
-	/** 重い自動編成の状態（未実行なら undefined）。 */
-	heavyAuto?: HeavyAutoUiState;
-	onRunHeavyAuto: () => void;
-	onCancelHeavyAuto: () => void;
-	onClearHeavyAuto: () => void;
+	/** 自動編成のオプション（480回・2400回共通）。 */
+	heavyAutoOptions: HeavyAutoOptions;
+	onHeavyAutoOptionsChange: (options: HeavyAutoOptions) => void;
+	/** 備蓄できる最大種類数（料理に必要な全食材の種類数）。 */
+	maxStockpileCount: number;
+	/** 自動編成（480回試行・2400回試行）の状態。 */
+	heavyAuto?: HeavyAutoUiStates;
+	onRunHeavyAuto: (variant: HeavyAutoVariant) => void;
+	onCancelHeavyAuto: (variant: HeavyAutoVariant) => void;
+	onClearHeavyAuto: (variant: HeavyAutoVariant) => void;
 };
 
 const COMBINED_SCENARIO_LABELS: Record<CombinedScenario, string> = {
@@ -2941,7 +2967,7 @@ function CombinedScenarioTableView({
 												color="text.secondary"
 												sx={{ whiteSpace: "nowrap" }}
 											>
-												Lv{tableRow.item.iv.skillLevel}
+												Lv{tableRow.item.iv.skillLevel} ×{tableRow.skillActivations.toFixed(1)}回
 											</Typography>
 										</Box>
 										<CombinedSkillProductionView
@@ -3389,14 +3415,17 @@ function CollectedIngredientChips({
  * 3シナリオの総エナジーの比較だけは常時見える。
  * 見出しの稼働効率には入らない。
  *
- * 重い自動編成：95維持の合算効率を最大化する編成を
- * バックグラウンドで探索し、現在の編成（ライブ表示）と
- * タブで見比べる。探索は開始時点のスナップショットに
- * 対して行われ、実行中も現在の編成の表示・編集は
- * 通常どおりできる。結果は保存済み編成へ書き込まない
- * （見比べるだけ。手直しはユーザーが行う）。 */
+ * 自動編成（480回試行・2400回試行）：95維持の合算効率を
+ * 最大化する編成をバックグラウンドで探索し、現在の編成
+ * （ライブ表示）とタブで見比べる。2種類は独立に実行でき、
+ * 探索は開始時点のスナップショットに対して行われ、実行中も
+ * 現在の編成の表示・編集は通常どおりできる。結果は保存済み
+ * 編成へ書き込まない（見比べるだけ。手直しはユーザーが行う）。 */
 const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 	row,
+	heavyAutoOptions,
+	onHeavyAutoOptionsChange,
+	maxStockpileCount,
 	heavyAuto,
 	onRunHeavyAuto,
 	onCancelHeavyAuto,
@@ -3405,8 +3434,11 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 	// 稼働日数0の行も出すかどうか（既定は出さない。保存は
 	// しない＝開いているあいだだけの切り替え）。
 	const [showZeroDays, setShowZeroDays] = React.useState(false);
-	// 現在の編成／重い自動編成のタブ（結果があるときだけ出す）。
-	const [tab, setTab] = React.useState<"current" | "heavy">("current");
+	// 現在の編成／自動編成（480回試行）／自動編成（2400回試行）の
+	// タブ（結果がある種類のタブだけ出す）。
+	const [tab, setTab] = React.useState<"current" | HeavyAutoVariant>(
+		"current",
+	);
 	if (
 		row.tables.length === 0 ||
 		row.tables.every((table) => table.rows.length === 0)
@@ -3419,14 +3451,18 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 	const subTables = row.tables.filter(
 		(table) => table.scenario !== "maintain95",
 	);
-	const heavyResult = heavyAuto?.result;
-	const heavyBest = heavyResult?.best;
 	const currentEfficiency = mainTable.combinedEfficiency;
-	const heavyEfficiency = heavyBest?.efficiency ?? null;
-	const efficiencyDiff =
-		currentEfficiency !== null && heavyEfficiency !== null
-			? heavyEfficiency - currentEfficiency
-			: null;
+	const heavyVariants = ["hill", "anneal"] as const;
+	const heavyBestOf = (variant: HeavyAutoVariant) =>
+		heavyAuto?.[variant]?.result?.best;
+	const hasAnyHeavyResult = heavyVariants.some(
+		(variant) => heavyBestOf(variant) !== undefined,
+	);
+	// 選択中のタブの結果が消されたら現在の編成に戻す。
+	const effectiveTab =
+		tab !== "current" && heavyBestOf(tab) === undefined ? "current" : tab;
+	const tabBest =
+		effectiveTab === "current" ? undefined : heavyBestOf(effectiveTab);
 	const compositionLine = (
 		label: string,
 		items: PokemonBoxItem[],
@@ -3462,76 +3498,190 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 						<Typography variant="body2">稼働0も表示</Typography>
 					}
 				/>
-				<Button
-					size="small"
-					variant="outlined"
-					disabled={heavyAuto?.status === "running"}
-					onClick={onRunHeavyAuto}
-				>
-					重い自動編成
-				</Button>
-				{heavyAuto?.status === "running" && (
-					<>
-						<Typography variant="body2" color="text.secondary">
-							探索中…
-							{heavyAuto.progress !== undefined &&
-								` ${heavyAuto.progress.evaluations}/${heavyAuto.progress.budget}`}
-						</Typography>
-						<Button size="small" onClick={onCancelHeavyAuto}>
-							中止
-						</Button>
-					</>
-				)}
-				{heavyResult !== undefined && heavyAuto?.status !== "running" && (
-					<Button size="small" onClick={onClearHeavyAuto}>
-						結果を消す
-					</Button>
-				)}
-			</Box>
-			{heavyAuto?.status === "running" && (
-				<LinearProgress
-					variant={
-						heavyAuto.progress !== undefined
-							? "determinate"
-							: "indeterminate"
-					}
-					value={
-						heavyAuto.progress !== undefined
-							? Math.min(
-									100,
-									(heavyAuto.progress.evaluations /
-										heavyAuto.progress.budget) *
-										100,
+				{/* 自動編成のオプション（480回・2400回共通。実行開始
+					時点の値でスナップショットされる） */}
+				<FormControl size="small" sx={{ minWidth: 118 }}>
+					<InputLabel>1匹の稼働上限</InputLabel>
+					<Select
+						label="1匹の稼働上限"
+						value={
+							heavyAutoOptions.workDaysCap === null
+								? "none"
+								: String(heavyAutoOptions.workDaysCap)
+						}
+						onChange={(event) =>
+							onHeavyAutoOptionsChange({
+								...heavyAutoOptions,
+								workDaysCap:
+									event.target.value === "none"
+										? null
+										: Number(event.target.value),
+							})
+						}
+						slotProps={{
+							input: {
+								"aria-label": `1匹の稼働上限（${row.recipe.name}）`,
+							},
+						}}
+					>
+						<MenuItem value="none">上限なし</MenuItem>
+						<MenuItem value="1.5">1.5日</MenuItem>
+						<MenuItem value="2">2日</MenuItem>
+					</Select>
+				</FormControl>
+				<FormControl size="small" sx={{ minWidth: 118 }}>
+					<InputLabel>食材の備蓄</InputLabel>
+					<Select
+						label="食材の備蓄"
+						value={
+							heavyAutoOptions.stockpileCount === null
+								? "switch"
+								: String(
+									Math.min(
+										heavyAutoOptions.stockpileCount,
+										maxStockpileCount,
+									),
 								)
-							: undefined
-					}
-					sx={{ mt: 0.5, height: 3 }}
-				/>
+						}
+						onChange={(event) =>
+							onHeavyAutoOptionsChange({
+								...heavyAutoOptions,
+								stockpileCount:
+									event.target.value === "switch"
+										? null
+										: Number(event.target.value),
+							})
+						}
+						slotProps={{
+							input: {
+								"aria-label": `備蓄する食材の種類数（${row.recipe.name}）`,
+							},
+						}}
+					>
+						<MenuItem value="switch">スイッチ通り（従来）</MenuItem>
+						{Array.from(
+							{ length: maxStockpileCount + 1 },
+							(_, count) => (
+								<MenuItem key={count} value={String(count)}>
+									{count}種類備蓄
+								</MenuItem>
+							),
+						)}
+					</Select>
+				</FormControl>
+				{heavyVariants.map((variant) => {
+					const state = heavyAuto?.[variant];
+					return (
+						<React.Fragment key={variant}>
+							<Button
+								size="small"
+								variant="outlined"
+								disabled={state?.status === "running"}
+								onClick={() => onRunHeavyAuto(variant)}
+							>
+								{HEAVY_AUTO_VARIANTS[variant].label}
+							</Button>
+							{state?.status === "running" && (
+								<>
+									<Typography variant="body2" color="text.secondary">
+										探索中…
+										{state.progress !== undefined &&
+											` ${state.progress.evaluations}/${state.progress.budget}`}
+									</Typography>
+									<Button
+										size="small"
+										aria-label={`${HEAVY_AUTO_VARIANTS[variant].label}を中止`}
+										onClick={() => onCancelHeavyAuto(variant)}
+									>
+										中止
+									</Button>
+								</>
+							)}
+							{state?.result !== undefined &&
+								state.status !== "running" && (
+									<Button
+										size="small"
+										aria-label={`${HEAVY_AUTO_VARIANTS[variant].label}の結果を消す`}
+										onClick={() => onClearHeavyAuto(variant)}
+									>
+										結果を消す
+									</Button>
+								)}
+						</React.Fragment>
+					);
+				})}
+			</Box>
+			{heavyVariants.map((variant) => {
+				const state = heavyAuto?.[variant];
+				if (state?.status !== "running") {
+					return null;
+				}
+				return (
+					<LinearProgress
+						key={variant}
+						variant={
+							state.progress !== undefined
+								? "determinate"
+								: "indeterminate"
+						}
+						value={
+							state.progress !== undefined
+								? Math.min(
+										100,
+										(state.progress.evaluations /
+											state.progress.budget) *
+											100,
+									)
+								: undefined
+						}
+						sx={{ mt: 0.5, height: 3 }}
+					/>
+				);
+			})}
+			{heavyVariants.map((variant) =>
+				heavyAuto?.[variant]?.status === "error" ? (
+					<Typography
+						key={variant}
+						variant="body2"
+						color="error"
+						sx={{ mt: 0.5 }}
+					>
+						{HEAVY_AUTO_VARIANTS[variant].label}
+						でエラーが発生しました。もう一度お試しください。
+					</Typography>
+				) : null,
 			)}
-			{heavyAuto?.status === "error" && (
-				<Typography variant="body2" color="error" sx={{ mt: 0.5 }}>
-					重い自動編成でエラーが発生しました。もう一度お試しください。
-				</Typography>
-			)}
-			{heavyBest !== undefined && (
-				<Typography variant="body2" sx={{ mt: 0.5 }}>
-					重い自動編成（95維持）の合算効率{" "}
-					{heavyEfficiency !== null
-						? formatNumber(heavyEfficiency)
-						: "—"}
-					{currentEfficiency !== null &&
-						`（現在の編成 ${formatNumber(currentEfficiency)}`}
-					{efficiencyDiff !== null &&
-						`、差 ${efficiencyDiff >= 0 ? "+" : ""}${formatNumber(efficiencyDiff)}`}
-					{currentEfficiency !== null && "）"}
-					{heavyAuto?.status === "cancelled" &&
-						"（中止したため途中までの最良）"}
-				</Typography>
-			)}
-			{heavyBest !== undefined && (
+			{heavyVariants.map((variant) => {
+				const state = heavyAuto?.[variant];
+				const best = state?.result?.best;
+				if (best === undefined) {
+					return null;
+				}
+				const efficiency = best.efficiency;
+				const diff =
+					currentEfficiency !== null && efficiency !== null
+						? efficiency - currentEfficiency
+						: null;
+				return (
+					<Typography key={variant} variant="body2" sx={{ mt: 0.5 }}>
+						{HEAVY_AUTO_VARIANTS[variant].label}（95維持）の合算効率{" "}
+						{efficiency !== null ? formatNumber(efficiency) : "—"}
+						{currentEfficiency !== null &&
+							`（現在の編成 ${formatNumber(currentEfficiency)}`}
+						{diff !== null &&
+							`、差 ${diff >= 0 ? "+" : ""}${formatNumber(diff)}`}
+						{currentEfficiency !== null && "）"}
+						{state?.status === "cancelled" &&
+							"（中止したため途中までの最良）"}
+					</Typography>
+				);
+			})}
+			{hasAnyHeavyResult && (
 				<Tabs
-					value={tab}
-					onChange={(_, value: "current" | "heavy") => setTab(value)}
+					value={effectiveTab}
+					onChange={(_, value: "current" | HeavyAutoVariant) =>
+						setTab(value)
+					}
 					sx={{ minHeight: 36, mt: 0.5 }}
 				>
 					<Tab
@@ -3539,14 +3689,19 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 						label="現在の編成"
 						sx={{ minHeight: 36, py: 0.5 }}
 					/>
-					<Tab
-						value="heavy"
-						label="重い自動編成"
-						sx={{ minHeight: 36, py: 0.5 }}
-					/>
+					{heavyVariants
+						.filter((variant) => heavyBestOf(variant) !== undefined)
+						.map((variant) => (
+							<Tab
+								key={variant}
+								value={variant}
+								label={HEAVY_AUTO_VARIANTS[variant].label}
+								sx={{ minHeight: 36, py: 0.5 }}
+							/>
+						))}
 				</Tabs>
 			)}
-			{(heavyBest === undefined || tab === "current") && (
+			{effectiveTab === "current" && (
 				<>
 					{row.tables.map((table) => (
 						<Typography
@@ -3594,8 +3749,8 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 					))}
 				</>
 			)}
-			{heavyBest !== undefined && tab === "heavy" && (
-				<Box data-testid={`heavy-auto-result-${row.recipe.name}`}>
+			{tabBest !== undefined && effectiveTab !== "current" && (
+				<Box data-testid={`heavy-auto-result-${HEAVY_AUTO_VARIANTS[effectiveTab].budget}-${row.recipe.name}`}>
 					<Typography
 						variant="body2"
 						color="text.secondary"
@@ -3605,33 +3760,73 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 						最大になるよう探した編成です（保存済み編成は
 						変わりません）。
 					</Typography>
-					{compositionLine("本隊", heavyBest.composition.main)}
-					{compositionLine("鍋隊", heavyBest.composition.pot)}
+					{compositionLine("本隊", tabBest.composition.main)}
+					{compositionLine("鍋隊", tabBest.composition.pot)}
 					{compositionLine(
 						"チャンス隊",
-						heavyBest.composition.chance,
-						`（目標 ${heavyBest.composition.chanceTarget}回）`,
+						tabBest.composition.chance,
+						`（目標 ${tabBest.composition.chanceTarget}回）`,
 					)}
-					{compositionLine("回復隊", heavyBest.composition.vigor)}
+					{compositionLine("回復隊", tabBest.composition.vigor)}
 					{compositionLine(
 						"すきま隊",
-						heavyBest.composition.filler,
+						tabBest.composition.filler,
 						"（自動）",
 					)}
-					{!heavyBest.feasible && (
+					{(tabBest.composition.stockpiledIngredients ?? []).length >
+						0 && (
+						<Box
+							data-testid={`heavy-auto-stockpile-${HEAVY_AUTO_VARIANTS[effectiveTab].budget}-${row.recipe.name}`}
+							sx={{
+								display: "flex",
+								alignItems: "center",
+								gap: 0.5,
+								mt: 0.25,
+								flexWrap: "wrap",
+							}}
+						>
+							<Typography variant="body2">備蓄：</Typography>
+							{(tabBest.composition.stockpiledIngredients ?? []).map(
+								(name) => (
+									<IngredientIconView
+										key={name}
+										name={name}
+										size={20}
+										label={ingredientLabel(name)}
+									/>
+								),
+							)}
+							<Typography variant="body2">
+								は備蓄（集めなくてよい）
+							</Typography>
+						</Box>
+					)}
+					{heavyAuto?.[effectiveTab]?.result?.options.workDaysCap !==
+						null &&
+						heavyAuto?.[effectiveTab]?.result?.options.workDaysCap !==
+							undefined && (
+							<Typography variant="body2" sx={{ mt: 0.25 }}>
+								1匹の稼働上限：
+								{
+									heavyAuto[effectiveTab]!.result!.options.workDaysCap
+								}
+								日
+							</Typography>
+						)}
+					{!tabBest.feasible && (
 						<Typography variant="body2" color="error" sx={{ mt: 0.5 }}>
 							制約を満たす編成が見つかりませんでした
-							{!heavyBest.ingredientsFeasible &&
+							{!tabBest.ingredientsFeasible &&
 								"（食材を集め切れません）"}
-							{heavyBest.potShortfall > 0 &&
-								`（鍋拡張があと${formatNumber(heavyBest.potShortfall)}不足）`}
-							{heavyBest.vigorShortfall > 0 &&
-								`（95維持の回復があと${formatNumber(heavyBest.vigorShortfall)}不足）`}
+							{tabBest.potShortfall > 0 &&
+								`（鍋拡張があと${formatNumber(tabBest.potShortfall)}不足）`}
+							{tabBest.vigorShortfall > 0 &&
+								`（95維持の回復があと${formatNumber(tabBest.vigorShortfall)}不足）`}
 							。
 						</Typography>
 					)}
 					<CombinedScenarioTableView
-						table={heavyBest.table}
+						table={tabBest.table}
 						showZeroDays={showZeroDays}
 					/>
 				</Box>
@@ -3678,11 +3873,13 @@ type RecipeDetailProps = {
 	/** 各隊セクションの折り畳み状態（全体設定・全レシピ共通）。 */
 	sectionCollapsed: SectionCollapsedState;
 	onToggleSection: (key: CrewSectionKey) => void;
-	/** 重い自動編成の状態（合計表セクション用）。 */
-	heavyAuto?: HeavyAutoUiState;
-	onRunHeavyAuto: (row: RecipeRow) => void;
-	onCancelHeavyAuto: (recipeName: string) => void;
-	onClearHeavyAuto: (recipeName: string) => void;
+	/** 自動編成（480回試行・2400回試行）の状態（合計表セクション用）。 */
+	heavyAuto?: HeavyAutoUiStates;
+	heavyAutoOptions: HeavyAutoOptions;
+	onHeavyAutoOptionsChange: (options: HeavyAutoOptions) => void;
+	onRunHeavyAuto: (row: RecipeRow, variant: HeavyAutoVariant) => void;
+	onCancelHeavyAuto: (recipeName: string, variant: HeavyAutoVariant) => void;
+	onClearHeavyAuto: (recipeName: string, variant: HeavyAutoVariant) => void;
 };
 
 /** レシピ1品分の詳細：必要食材・基準ポケモン・自分のチーム・チーム選択。
@@ -3715,6 +3912,8 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	sectionCollapsed,
 	onToggleSection,
 	heavyAuto,
+	heavyAutoOptions,
+	onHeavyAutoOptionsChange,
 	onRunHeavyAuto,
 	onCancelHeavyAuto,
 	onClearHeavyAuto,
@@ -4073,9 +4272,16 @@ const RecipeDetail = React.memo(function RecipeDetail({
 				<RecipeCombinedTables
 					row={row}
 					heavyAuto={heavyAuto}
-					onRunHeavyAuto={() => onRunHeavyAuto(row)}
-					onCancelHeavyAuto={() => onCancelHeavyAuto(row.recipe.name)}
-					onClearHeavyAuto={() => onClearHeavyAuto(row.recipe.name)}
+					heavyAutoOptions={heavyAutoOptions}
+					onHeavyAutoOptionsChange={onHeavyAutoOptionsChange}
+					maxStockpileCount={row.recipe.ingredients.length}
+					onRunHeavyAuto={(variant) => onRunHeavyAuto(row, variant)}
+					onCancelHeavyAuto={(variant) =>
+						onCancelHeavyAuto(row.recipe.name, variant)
+					}
+					onClearHeavyAuto={(variant) =>
+						onClearHeavyAuto(row.recipe.name, variant)
+					}
 				/>
 			)}
 		</Box>
@@ -4305,7 +4511,13 @@ function useCachedDetailMaps(
 /** 食材 ON/OFF が未記録のレシピに渡す空マップ（memo を効かせるため共有する）。 */
 const EMPTY_INGREDIENT_ENABLED: Partial<Record<string, boolean>> = {};
 
-export default function PokedayApp(): React.JSX.Element {
+function PokedayAppInner({
+	colorMode,
+	onToggleColorMode,
+}: {
+	colorMode: PokedayColorMode;
+	onToggleColorMode: () => void;
+}): React.JSX.Element {
 	// 既定値は現在のゲーム内最大（レシピレベル70・フィールドボーナス95）。
 	// レシピレベルは localStorage に保存していないため、既定値の変更が
 	// そのまま全員に効く（保存済みの値に上書きされることはない）。
@@ -4856,50 +5068,85 @@ export default function PokedayApp(): React.JSX.Element {
 		nightCrewItems,
 	]);
 
-	// 重い自動編成（合計表セクション）：95維持の合算効率を
-	// 最大化する編成を、開始時点の編成とボックスの
-	// スナップショットに対してバックグラウンドで探索する。
-	// 実行中も現在の編成の表示・編集は通常どおりでき、
-	// 結果はタブで見比べるだけで保存済み編成へは書き込まない。
+	// 自動編成（480回試行・2400回試行）（合計表セクション）：
+	// 95維持の合算効率を最大化する編成を、開始時点の編成と
+	// ボックスのスナップショットに対してバックグラウンドで
+	// 探索する。2種類は独立に実行でき、実行中も現在の編成の
+	// 表示・編集は通常どおりできる。結果はタブで見比べる
+	// だけで保存済み編成へは書き込まない。
 	const [heavyAutoByRecipe, setHeavyAutoByRecipe] = React.useState<
-		Record<string, HeavyAutoUiState>
+		Record<string, HeavyAutoUiStates>
 	>({});
+	// 自動編成のオプション（1匹の稼働上限・食材の備蓄種類数）。
+	// 全レシピ共通の全体設定として保存し、実行開始時点の値を
+	// スナップショットして探索に渡す（実行中に変えても
+	// 走行中の探索には影響しない）。
+	const [heavyAutoOptions, setHeavyAutoOptions] =
+		React.useState<HeavyAutoOptions>(() => loadHeavyAutoOptions());
+	const handleHeavyAutoOptionsChange = React.useCallback(
+		(options: HeavyAutoOptions) => {
+			setHeavyAutoOptions(options);
+			saveHeavyAutoOptions(options);
+		},
+		[],
+	);
 	const heavyCancelRef = React.useRef<
 		Record<string, { cancelled: boolean }>
 	>({});
-	const handleCancelHeavyAuto = React.useCallback((recipeName: string) => {
-		const token = heavyCancelRef.current[recipeName];
-		if (token !== undefined) {
-			token.cancelled = true;
-		}
-	}, []);
-	const handleClearHeavyAuto = React.useCallback((recipeName: string) => {
-		const token = heavyCancelRef.current[recipeName];
-		if (token !== undefined) {
-			token.cancelled = true;
-			delete heavyCancelRef.current[recipeName];
-		}
-		setHeavyAutoByRecipe((prev) => {
-			if (!(recipeName in prev)) {
-				return prev;
+	const heavyTokenKey = (recipeName: string, variant: HeavyAutoVariant) =>
+		`${recipeName}:${variant}`;
+	const setHeavyAutoState = React.useCallback(
+		(
+			recipeName: string,
+			variant: HeavyAutoVariant,
+			state: HeavyAutoUiState | undefined,
+		) => {
+			setHeavyAutoByRecipe((prev) => {
+				const nextForRecipe = { ...prev[recipeName] };
+				if (state === undefined) {
+					delete nextForRecipe[variant];
+				} else {
+					nextForRecipe[variant] = state;
+				}
+				return { ...prev, [recipeName]: nextForRecipe };
+			});
+		},
+		[],
+	);
+	const handleCancelHeavyAuto = React.useCallback(
+		(recipeName: string, variant: HeavyAutoVariant) => {
+			const token = heavyCancelRef.current[heavyTokenKey(recipeName, variant)];
+			if (token !== undefined) {
+				token.cancelled = true;
 			}
-			const next = { ...prev };
-			delete next[recipeName];
-			return next;
-		});
-	}, []);
+		},
+		[],
+	);
+	const handleClearHeavyAuto = React.useCallback(
+		(recipeName: string, variant: HeavyAutoVariant) => {
+			const key = heavyTokenKey(recipeName, variant);
+			const token = heavyCancelRef.current[key];
+			if (token !== undefined) {
+				token.cancelled = true;
+				delete heavyCancelRef.current[key];
+			}
+			setHeavyAutoState(recipeName, variant, undefined);
+		},
+		[setHeavyAutoState],
+	);
 	const handleRunHeavyAuto = React.useCallback(
-		(row: RecipeRow) => {
+		(row: RecipeRow, variant: HeavyAutoVariant) => {
 			const recipe = row.recipe;
-			if (heavyCancelRef.current[recipe.name] !== undefined) {
+			const tokenKey = heavyTokenKey(recipe.name, variant);
+			if (heavyCancelRef.current[tokenKey] !== undefined) {
 				return;
 			}
 			const token = { cancelled: false };
-			heavyCancelRef.current[recipe.name] = token;
-			setHeavyAutoByRecipe((prev) => ({
-				...prev,
-				[recipe.name]: { status: "running" },
-			}));
+			heavyCancelRef.current[tokenKey] = token;
+			setHeavyAutoState(recipe.name, variant, { status: "running" });
+			const optionsSnapshot: HeavyAutoOptions = {
+				...heavyAutoOptions,
+			};
 			// 開始時点のスナップショット：編成（行の枠）・ボックス・
 			// 設定をここで固定する。実行中にユーザーが編成や
 			// ボックスを変えても、探索はこの内容で進む。
@@ -5025,38 +5272,40 @@ export default function PokedayApp(): React.JSX.Element {
 							awakeDetailMaps: awakeDetailMapsSnapshot,
 							vigorDataCache,
 							crewCandidates,
+							options: optionsSnapshot,
 						},
 						initials: [current, light],
+						budget: HEAVY_AUTO_VARIANTS[variant].budget,
+						annealing: HEAVY_AUTO_VARIANTS[variant].annealing,
 						onProgress: (progress) => {
 							setHeavyAutoByRecipe((prev) =>
-								prev[recipe.name]?.status === "running"
+								prev[recipe.name]?.[variant]?.status === "running"
 									? {
-											...prev,
-											[recipe.name]: {
+										...prev,
+										[recipe.name]: {
+											...prev[recipe.name],
+											[variant]: {
 												status: "running",
 												progress,
-												},
-											}
-									: prev,
+											},
+										},
+									}
+								: prev,
 							);
 						},
 						shouldCancel: () => token.cancelled,
 					});
-					setHeavyAutoByRecipe((prev) => ({
-						...prev,
-						[recipe.name]: {
-							status: result.cancelled ? "cancelled" : "done",
-							result,
-						},
-					}));
+					setHeavyAutoState(recipe.name, variant, {
+						status: result.cancelled ? "cancelled" : "done",
+						result,
+					});
 				} catch {
-					setHeavyAutoByRecipe((prev) => ({
-						...prev,
-						[recipe.name]: { status: "error" },
-					}));
+					setHeavyAutoState(recipe.name, variant, {
+						status: "error",
+					});
 				} finally {
-					if (heavyCancelRef.current[recipe.name] === token) {
-						delete heavyCancelRef.current[recipe.name];
+					if (heavyCancelRef.current[tokenKey] === token) {
+						delete heavyCancelRef.current[tokenKey];
 					}
 				}
 			})();
@@ -5074,6 +5323,8 @@ export default function PokedayApp(): React.JSX.Element {
 			helpSettings.isGoodCampTicketSet,
 			greatSuccessRatePercent,
 			nightCrewItems,
+			heavyAutoOptions,
+			setHeavyAutoState,
 		],
 	);
 
@@ -6059,6 +6310,25 @@ export default function PokedayApp(): React.JSX.Element {
 						食材シミュ (Pokeday)
 					</Typography>
 					<Box sx={{ flexGrow: 1 }} />
+					<Tooltip
+						title={colorMode === "dark" ? "ライトモード" : "ダークモード"}
+					>
+						<IconButton
+							aria-label={
+								colorMode === "dark"
+									? "ライトモードに切り替え"
+									: "ダークモードに切り替え"
+							}
+							color="inherit"
+							onClick={onToggleColorMode}
+						>
+							{colorMode === "dark" ? (
+								<LightModeIcon />
+							) : (
+								<DarkModeIcon />
+							)}
+						</IconButton>
+					</Tooltip>
 					<Tooltip title="再読み込み">
 						<IconButton
 							aria-label="再読み込み"
@@ -6661,6 +6931,8 @@ export default function PokedayApp(): React.JSX.Element {
 									sectionCollapsed={sectionCollapsed}
 									onToggleSection={handleToggleSection}
 									heavyAuto={heavyAutoByRecipe[row.recipe.name]}
+								heavyAutoOptions={heavyAutoOptions}
+								onHeavyAutoOptionsChange={handleHeavyAutoOptionsChange}
 									onRunHeavyAuto={handleRunHeavyAuto}
 									onCancelHeavyAuto={handleCancelHeavyAuto}
 									onClearHeavyAuto={handleClearHeavyAuto}
@@ -6782,5 +7054,58 @@ export default function PokedayApp(): React.JSX.Element {
 			</Typography>
 		</Container>
 		</>
+	);
+}
+
+/**
+ * アプリの入口：カラーモード（ライト／ダーク）のテーマを
+ * 提供する。初期値は保存済みの選択、無ければ端末の設定
+ * （prefers-color-scheme）。切替ボタン（AppBar）で選んだら
+ * 保存し、次回以降は端末設定より優先する。
+ * ライトのテーマは従来どおり（フォントのみ指定）。
+ */
+export default function PokedayApp(): React.JSX.Element {
+	const [colorMode, setColorMode] =
+		React.useState<PokedayColorMode>(loadColorMode);
+	const theme = React.useMemo(
+		() =>
+			responsiveFontSizes(
+				createTheme({
+					palette: { mode: colorMode },
+					typography: {
+						allVariants: {
+							// 上流ツールと同じフォント（M PLUS 1p）を使う。
+							// 読み込めない環境ではシステムフォントに
+							// フォールバックする。
+							fontFamily: `"M PLUS 1p", "Hiragino Kaku Gothic ProN", sans-serif`,
+						},
+					},
+				}),
+			),
+		[colorMode],
+	);
+	const handleToggleColorMode = React.useCallback(() => {
+		const next: PokedayColorMode = colorMode === "dark" ? "light" : "dark";
+		saveColorMode(next);
+		setColorMode(next);
+	}, [colorMode]);
+	// ブラウザのUI色（theme-color）もモードに合わせる。
+	React.useEffect(() => {
+		const meta = document.querySelector('meta[name="theme-color"]');
+		if (meta !== null) {
+			meta.setAttribute(
+				"content",
+				colorMode === "dark" ? "#121212" : "#1976d2",
+			);
+		}
+	}, [colorMode]);
+	return (
+		<ThemeProvider theme={theme}>
+			<CssBaseline />
+			<PokedayAppInner
+				colorMode={colorMode}
+				onToggleColorMode={handleToggleColorMode}
+			/>
+		</ThemeProvider>
 	);
 }

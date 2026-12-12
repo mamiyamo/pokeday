@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import PokedayApp from "./PokedayApp";
+import { COLOR_MODE_STORAGE_KEY } from "./colorMode";
 import { PokemonBoxItem, PokemonIv, createStrengthParameter } from "../calc/upstream";
 import {
 	BOX_SORT_STORAGE_KEY,
@@ -30,6 +31,7 @@ import {
 import { createPokedayHelpParameterWith } from "../calc/Pokeday";
 import { loadCheckedRecipes, saveCheckedRecipes } from "../calc/recipeChecks";
 import { SECTION_COLLAPSED_STORAGE_KEY } from "../calc/sectionCollapse";
+import { HEAVY_AUTO_OPTIONS_STORAGE_KEY } from "../calc/heavyAuto";
 import { FIELD_SETTINGS_STORAGE_KEY } from "../calc/settings";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 
@@ -626,9 +628,10 @@ describe("PokedayApp", () => {
 		// スキル欄にはメインスキル名が併記される。
 		expect(summaryBlock.textContent).toContain("食材ゲットS");
 		// スキル名とレベルは別々の要素（狭い画面ではレベルが
-		// 名前の下の段に出る構造）。レベルだけの要素がある。
+		// 名前の下の段に出る構造）。レベルの横に稼働時間中の
+		// スキル発動回数（期待値）が「×○.○回」で出る。
 		const levelOnly = [...summaryBlock.querySelectorAll("span, p")].some(
-			(element) => element.textContent === "Lv1",
+			(element) => /^Lv1 ×\d+\.\d回$/.test(element.textContent ?? ""),
 		);
 		expect(levelOnly).toBe(true);
 		// スキルで生まれるものの内訳：フシギバナ（食材ゲットS）
@@ -2526,7 +2529,7 @@ describe("PokedayApp のボックスプロファイル", () => {
 	});
 });
 
-describe("重い自動編成（合計表セクション）", () => {
+describe("自動編成（480回試行・2400回試行）（合計表セクション）", () => {
 	beforeEach(() => {
 		globalThis.localStorage.clear();
 	});
@@ -2625,31 +2628,82 @@ describe("重い自動編成（合計表セクション）", () => {
 			"combined-summary-みつあつめチョコワッフル",
 		);
 		const runButton = within(combined).getByRole("button", {
-			name: "重い自動編成",
+			name: "自動編成（480回試行）",
 		});
+		// 2400回試行のボタンも並んで出る（独立に実行できる）。
+		expect(
+			within(combined).getByRole("button", {
+				name: "自動編成（2400回試行）",
+			}),
+		).toBeTruthy();
+		// オプションの既定は上限なし・スイッチ通り（従来）。
+		expect(combined.textContent).toContain("上限なし");
+		expect(combined.textContent).toContain("スイッチ通り（従来）");
+		// 稼働上限1.5日・備蓄1種類に変えると保存される。
+		const capLabel = within(combined)
+			.getAllByText("1匹の稼働上限")
+			.find((el) => el.tagName === "LABEL") as HTMLElement;
+		fireEvent.mouseDown(
+			within(capLabel.closest(".MuiFormControl-root") as HTMLElement).getByRole(
+				"combobox",
+			),
+		);
+		fireEvent.click(
+			within(screen.getByRole("listbox")).getByRole("option", {
+				name: "1.5日",
+			}),
+		);
+		const stockLabel = within(combined)
+			.getAllByText("食材の備蓄")
+			.find((el) => el.tagName === "LABEL") as HTMLElement;
+		fireEvent.mouseDown(
+			within(
+				stockLabel.closest(".MuiFormControl-root") as HTMLElement,
+			).getByRole("combobox"),
+		);
+		fireEvent.click(
+			within(screen.getByRole("listbox")).getByRole("option", {
+				name: "1種類備蓄",
+			}),
+		);
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(
+					HEAVY_AUTO_OPTIONS_STORAGE_KEY,
+				) ?? "{}",
+			),
+		).toEqual({ workDaysCap: 1.5, stockpileCount: 1 });
 		fireEvent.click(runButton);
 		// 探索中：進捗が小さく出て、現在の編成の合計表は
 		// そのまま見えている（ブロックしない）。
 		expect(await within(combined).findByText(/探索中/)).toBeTruthy();
 		expect(combined.textContent).toContain("95維持：総エナジー");
 		expect(
-			(within(combined).getByRole("button", { name: "重い自動編成" }) as HTMLButtonElement)
+			(within(combined).getByRole("button", { name: "自動編成（480回試行）" }) as HTMLButtonElement)
 				.disabled,
 		).toBe(true);
 		// 完了するとタブで見比べられる。差分表示も出る。
 		const heavyTab = await within(combined).findByRole(
 			"tab",
-			{ name: "重い自動編成" },
+			{ name: "自動編成（480回試行）" },
 			{ timeout: 20000 },
 		);
-		expect(combined.textContent).toContain("重い自動編成（95維持）の合算効率");
+		expect(combined.textContent).toContain(
+			"自動編成（480回試行）（95維持）の合算効率",
+		);
 		expect(combined.textContent).toContain("現在の編成");
 		fireEvent.click(heavyTab);
 		const resultBlock = await screen.findByTestId(
-			"heavy-auto-result-みつあつめチョコワッフル",
+			"heavy-auto-result-480-みつあつめチョコワッフル",
 		);
 		expect(resultBlock.textContent).toContain("本隊：");
 		expect(resultBlock.textContent).toContain("チャンス隊：");
+		// 備蓄した食材と稼働上限が結果タブに出る。
+		const stockpileBlock = within(resultBlock).getByTestId(
+			"heavy-auto-stockpile-480-みつあつめチョコワッフル",
+		);
+		expect(stockpileBlock.textContent).toContain("は備蓄（集めなくてよい）");
+		expect(resultBlock.textContent).toContain("1匹の稼働上限：1.5日");
 		// 結果を見ても保存済み編成は変わらない（適用ボタンは無い）。
 		expect(
 			JSON.parse(
@@ -2665,5 +2719,124 @@ describe("重い自動編成（合計表セクション）", () => {
 			within(combined).getByRole("tab", { name: "現在の編成" }),
 		);
 		expect(combined.textContent).toContain("95維持：総エナジー");
-	}, 30000);
+		// オプションを従来（上限なし・スイッチ通り）に戻せる。
+		fireEvent.mouseDown(
+			within(capLabel.closest(".MuiFormControl-root") as HTMLElement).getByRole(
+				"combobox",
+			),
+		);
+		fireEvent.click(
+			within(screen.getByRole("listbox")).getByRole("option", {
+				name: "上限なし",
+			}),
+		);
+		fireEvent.mouseDown(
+			within(
+				stockLabel.closest(".MuiFormControl-root") as HTMLElement,
+			).getByRole("combobox"),
+		);
+		fireEvent.click(
+			within(screen.getByRole("listbox")).getByRole("option", {
+				name: "スイッチ通り（従来）",
+			}),
+		);
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(
+					HEAVY_AUTO_OPTIONS_STORAGE_KEY,
+				) ?? "{}",
+			),
+		).toEqual({ workDaysCap: null, stockpileCount: null });
+		// 2400回試行も独立に実行でき、タブがもう一つ増える。
+		fireEvent.click(
+			within(combined).getByRole("button", {
+				name: "自動編成（2400回試行）",
+			}),
+		);
+		const annealTab = await within(combined).findByRole(
+			"tab",
+			{ name: "自動編成（2400回試行）" },
+			{ timeout: 60000 },
+		);
+		expect(combined.textContent).toContain(
+			"自動編成（2400回試行）（95維持）の合算効率",
+		);
+		fireEvent.click(annealTab);
+		const annealBlock = await screen.findByTestId(
+			"heavy-auto-result-2400-みつあつめチョコワッフル",
+		);
+		expect(annealBlock.textContent).toContain("本隊：");
+		// 480回試行の結果も残っている。
+		expect(
+			within(combined).getByRole("tab", {
+				name: "自動編成（480回試行）",
+			}),
+		).toBeTruthy();
+	}, 120000);
+});
+
+describe("ダークモード", () => {
+	beforeEach(() => {
+		globalThis.localStorage.clear();
+		stubMatchMedia(false);
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	test("切替ボタンでモードが変わり、選択が保存される", async () => {
+		render(<PokedayApp />);
+		await screen.findByText("食材シミュ (Pokeday)");
+		const toggle = screen.getByRole("button", {
+			name: "ダークモードに切り替え",
+		});
+		fireEvent.click(toggle);
+		expect(
+			screen.getByRole("button", { name: "ライトモードに切り替え" }),
+		).toBeTruthy();
+		expect(globalThis.localStorage.getItem(COLOR_MODE_STORAGE_KEY)).toBe(
+			"dark",
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: "ライトモードに切り替え" }),
+		);
+		expect(
+			screen.getByRole("button", { name: "ダークモードに切り替え" }),
+		).toBeTruthy();
+		expect(globalThis.localStorage.getItem(COLOR_MODE_STORAGE_KEY)).toBe(
+			"light",
+		);
+	});
+
+	test("保存済みのダークが初期値になる", async () => {
+		globalThis.localStorage.setItem(COLOR_MODE_STORAGE_KEY, "dark");
+		render(<PokedayApp />);
+		await screen.findByText("食材シミュ (Pokeday)");
+		expect(
+			screen.getByRole("button", { name: "ライトモードに切り替え" }),
+		).toBeTruthy();
+	});
+
+	test("保存が無ければ端末設定（prefers-color-scheme）に従う", async () => {
+		vi.stubGlobal(
+			"matchMedia",
+			(query: string) => ({
+				matches: query.includes("prefers-color-scheme: dark"),
+				media: query,
+				onchange: null,
+				addListener: () => {},
+				removeListener: () => {},
+				addEventListener: () => {},
+				removeEventListener: () => {},
+				dispatchEvent: () => false,
+			}),
+		);
+		render(<PokedayApp />);
+		await screen.findByText("食材シミュ (Pokeday)");
+		expect(
+			screen.getByRole("button", { name: "ライトモードに切り替え" }),
+		).toBeTruthy();
+		// 端末設定で始めただけでは保存しない（選択したときだけ保存）。
+		expect(globalThis.localStorage.getItem(COLOR_MODE_STORAGE_KEY)).toBeNull();
+	});
 });
