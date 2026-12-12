@@ -2730,10 +2730,13 @@ function opaqueTint(base: string, overlay: string, overlayAlpha: number): string
 function CombinedScenarioTableView({
 	table,
 	showZeroDays,
+	scrollRef,
 }: {
 	table: CombinedScenarioTable;
 	/** 稼働日数0の行も出すかどうか（既定は出さない）。 */
 	showZeroDays: boolean;
+	/** 横スクロール要素への ref（タブ切替時の位置記憶用）。 */
+	scrollRef?: React.Ref<HTMLDivElement>;
 }): React.JSX.Element {
 	// 稼働日数0の行は既定で隠す（合計行の数値は全行ぶんで
 	// 数えたまま変えない）。日数が出ない（null）行は隠さない。
@@ -2777,7 +2780,7 @@ function CombinedScenarioTableView({
 		value > 0 && value === max;
 	return (
 		<Box>
-			<Box sx={{ overflowX: "auto" }}>
+			<Box ref={scrollRef} sx={{ overflowX: "auto" }}>
 				<Table
 					size="small"
 					sx={(theme) => {
@@ -3410,6 +3413,55 @@ function CollectedIngredientChips({
 	);
 }
 
+/** 合計表セクションのタブ（現在の編成／自動編成の結果）。 */
+type CombinedTableTab = "current" | HeavyAutoVariant;
+
+/**
+ * タブごとのスクロール位置の記憶（レシピ名＋タブごと、
+ * セッション内のみ）。縦位置はセクション先頭と主表先頭の
+ * 両方からのオフセットで覚える。表の中を見ていたときは
+ * 表基準で戻すと、タブごとに表の上にある説明文の長さが
+ * 違っても同じ行あたりに戻れる。横位置は主表の
+ * scrollLeft を覚える。
+ */
+type CombinedTabScrollPosition = {
+	/** セクション先頭が画面上端より上にある量（px）。 */
+	sectionOffsetY: number;
+	/** 主表先頭が画面上端より上にある量（px）。 */
+	tableOffsetY: number;
+	/** 主表の横スクロール量（px）。 */
+	tableScrollLeft: number;
+};
+const combinedTabScrollMemory = new Map<string, CombinedTabScrollPosition>();
+
+/**
+ * 追随タブ切替ボタンを出すセクションの調整用レジストリ。
+ * 合計表セクションはレシピごとに複数並ぶため、画面内に
+ * 見えている高さが最も大きいセクション1つだけにボタンを
+ * 出す（右端の同じ場所に重なって出ないように）。
+ */
+type CombinedSectionVisibility = {
+	visibleHeight: number;
+	setActive: (active: boolean) => void;
+};
+const combinedSectionVisibility = new Map<
+	string,
+	CombinedSectionVisibility
+>();
+function refreshCombinedFloatingButton(): void {
+	let winner: string | null = null;
+	let bestHeight = 0;
+	for (const [key, entry] of combinedSectionVisibility) {
+		if (entry.visibleHeight > bestHeight) {
+			bestHeight = entry.visibleHeight;
+			winner = key;
+		}
+	}
+	for (const [key, entry] of combinedSectionVisibility) {
+		entry.setActive(key === winner);
+	}
+}
+
 /** 合計表（参考値）：全隊のポケモンを項目別に分けた表。
  * 主表は95維持前提で、61維持・回復隊なしは折りたたみ。
  * 3シナリオの総エナジーの比較だけは常時見える。
@@ -3436,13 +3488,115 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 	const [showZeroDays, setShowZeroDays] = React.useState(false);
 	// 現在の編成／自動編成（480回試行）／自動編成（2400回試行）の
 	// タブ（結果がある種類のタブだけ出す）。
-	const [tab, setTab] = React.useState<"current" | HeavyAutoVariant>(
-		"current",
+	const [tab, setTab] = React.useState<CombinedTableTab>("current");
+	// タブごとのスクロール位置の記憶・復元用。
+	const sectionRef = React.useRef<HTMLDivElement | null>(null);
+	const tableScrollRef = React.useRef<HTMLDivElement | null>(null);
+	const pendingScrollRestoreRef =
+		React.useRef<CombinedTabScrollPosition | null>(null);
+	// 追随タブ切替ボタンをこのセクションに出すかどうか。
+	const [floatingActive, setFloatingActive] = React.useState(false);
+	const sectionVisibilityKey = React.useId();
+	const hasTables =
+		row.tables.length > 0 &&
+		row.tables.some((table) => table.rows.length > 0);
+	const heavyVariants = ["hill", "anneal"] as const;
+	const heavyBestOf = (variant: HeavyAutoVariant) =>
+		heavyAuto?.[variant]?.result?.best;
+	const hasAnyHeavyResult = heavyVariants.some(
+		(variant) => heavyBestOf(variant) !== undefined,
 	);
-	if (
-		row.tables.length === 0 ||
-		row.tables.every((table) => table.rows.length === 0)
-	) {
+	// 選択中のタブの結果が消されたら現在の編成に戻す。
+	const effectiveTab: CombinedTableTab =
+		tab !== "current" && heavyBestOf(tab) === undefined ? "current" : tab;
+	// タブ切替：今のタブのスクロール位置を覚えてから切り替え、
+	// 切替先で覚えていた位置に戻す。初めて開くタブは今の
+	// 表示位置をそのまま引き継ぐ（画面が跳ねないように）。
+	const switchTab = (next: CombinedTableTab) => {
+		if (next === effectiveTab) {
+			return;
+		}
+		const currentPosition: CombinedTabScrollPosition = {
+			sectionOffsetY: -(
+				sectionRef.current?.getBoundingClientRect().top ?? 0
+			),
+			tableOffsetY: -(
+				tableScrollRef.current?.getBoundingClientRect().top ?? 0
+			),
+			tableScrollLeft: tableScrollRef.current?.scrollLeft ?? 0,
+		};
+		combinedTabScrollMemory.set(
+			`${row.recipe.name}\0${effectiveTab}`,
+			currentPosition,
+		);
+		pendingScrollRestoreRef.current =
+			combinedTabScrollMemory.get(`${row.recipe.name}\0${next}`) ??
+			currentPosition;
+		setTab(next);
+	};
+	// 切替後の描画が終わった時点でスクロール位置を復元する。
+	// 表の中を見ていた（表先頭が画面上端より上にある）場合は
+	// 表基準、そうでなければセクション基準で合わせる。
+	React.useLayoutEffect(() => {
+		const pending = pendingScrollRestoreRef.current;
+		if (pending === null) {
+			return;
+		}
+		pendingScrollRestoreRef.current = null;
+		const anchor =
+			pending.tableOffsetY > 0
+				? tableScrollRef.current
+				: sectionRef.current;
+		const anchorOffsetY =
+			pending.tableOffsetY > 0
+				? pending.tableOffsetY
+				: pending.sectionOffsetY;
+		if (anchor !== null) {
+			const anchorTop =
+				anchor.getBoundingClientRect().top + window.scrollY;
+			window.scrollTo(0, anchorTop + anchorOffsetY);
+		}
+		if (tableScrollRef.current !== null) {
+			tableScrollRef.current.scrollLeft = pending.tableScrollLeft;
+		}
+	}, [effectiveTab]);
+	// セクションが画面内にある間だけ追随ボタンを出す。複数
+	// セクションが同時に見えるときは、見えている高さが最も
+	// 大きいもの1つだけに出す（レジストリで調整）。
+	React.useEffect(() => {
+		const section = sectionRef.current;
+		if (
+			section === null ||
+			!hasAnyHeavyResult ||
+			typeof IntersectionObserver === "undefined"
+		) {
+			setFloatingActive(false);
+			return;
+		}
+		const entry: CombinedSectionVisibility = {
+			visibleHeight: 0,
+			setActive: setFloatingActive,
+		};
+		combinedSectionVisibility.set(sectionVisibilityKey, entry);
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const observed of entries) {
+					entry.visibleHeight = observed.isIntersecting
+						? observed.intersectionRect.height
+						: 0;
+				}
+				refreshCombinedFloatingButton();
+			},
+			{ threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] },
+		);
+		observer.observe(section);
+		return () => {
+			observer.disconnect();
+			combinedSectionVisibility.delete(sectionVisibilityKey);
+			refreshCombinedFloatingButton();
+		};
+	}, [hasAnyHeavyResult, hasTables, sectionVisibilityKey]);
+	if (!hasTables) {
 		return null;
 	}
 	const mainTable =
@@ -3452,15 +3606,6 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 		(table) => table.scenario !== "maintain95",
 	);
 	const currentEfficiency = mainTable.combinedEfficiency;
-	const heavyVariants = ["hill", "anneal"] as const;
-	const heavyBestOf = (variant: HeavyAutoVariant) =>
-		heavyAuto?.[variant]?.result?.best;
-	const hasAnyHeavyResult = heavyVariants.some(
-		(variant) => heavyBestOf(variant) !== undefined,
-	);
-	// 選択中のタブの結果が消されたら現在の編成に戻す。
-	const effectiveTab =
-		tab !== "current" && heavyBestOf(tab) === undefined ? "current" : tab;
 	const tabBest =
 		effectiveTab === "current" ? undefined : heavyBestOf(effectiveTab);
 	const compositionLine = (
@@ -3476,8 +3621,77 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 			{extra ?? ""}
 		</Typography>
 	);
+	// 追随ボタンに出すタブの一覧（短いラベル付き）。
+	const tabOptions: {
+		value: CombinedTableTab;
+		label: string;
+		shortLabel: string;
+	}[] = [
+		{ value: "current", label: "現在の編成", shortLabel: "現在" },
+		...heavyVariants
+			.filter((variant) => heavyBestOf(variant) !== undefined)
+			.map((variant) => ({
+				value: variant as CombinedTableTab,
+				label: HEAVY_AUTO_VARIANTS[variant].label,
+				shortLabel: String(HEAVY_AUTO_VARIANTS[variant].budget),
+			})),
+	];
 	return (
-		<Box sx={{ mt: 1.5 }} data-testid={`combined-summary-${row.recipe.name}`}>
+		<Box
+			ref={sectionRef}
+			sx={{ mt: 1.5 }}
+			data-testid={`combined-summary-${row.recipe.name}`}
+		>
+			{/* 合計表を見ている間、画面右端に追随するタブ切替
+				ボタン。表の内容を大きく隠さないよう小さくし、
+				半透明の面＋影で両モードで読めるようにする。 */}
+			{floatingActive && hasAnyHeavyResult && (
+				<Box
+					data-testid={`combined-tab-floater-${row.recipe.name}`}
+					sx={(theme) => ({
+						position: "fixed",
+						right: 4,
+						top: "50%",
+						transform: "translateY(-50%)",
+						zIndex: 1000,
+						display: "flex",
+						flexDirection: "column",
+						gap: 0.5,
+						p: 0.5,
+						borderRadius: 2,
+						backgroundColor: alpha(
+							theme.palette.background.paper,
+							0.92,
+						),
+						border: `1px solid ${theme.palette.divider}`,
+						boxShadow: theme.shadows[4],
+					})}
+				>
+					{tabOptions.map((option) => (
+						<Button
+							key={option.value}
+							size="small"
+							variant={
+								effectiveTab === option.value
+									? "contained"
+									: "text"
+							}
+							aria-label={`${option.label}タブへ切替`}
+							aria-pressed={effectiveTab === option.value}
+							onClick={() => switchTab(option.value)}
+							sx={{
+								minWidth: 42,
+								px: 0.5,
+								py: 0.25,
+								fontSize: 12,
+								lineHeight: 1.4,
+							}}
+						>
+							{option.shortLabel}
+						</Button>
+					))}
+				</Box>
+			)}
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
 				<Typography variant="subtitle2">全編成の合計（ポケモン別）</Typography>
 				<Chip label="参考" size="small" variant="outlined" />
@@ -3679,8 +3893,8 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 			{hasAnyHeavyResult && (
 				<Tabs
 					value={effectiveTab}
-					onChange={(_, value: "current" | HeavyAutoVariant) =>
-						setTab(value)
+					onChange={(_, value: CombinedTableTab) =>
+						switchTab(value)
 					}
 					sx={{ minHeight: 36, mt: 0.5 }}
 				>
@@ -3723,6 +3937,7 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 					<CombinedScenarioTableView
 						table={mainTable}
 						showZeroDays={showZeroDays}
+						scrollRef={tableScrollRef}
 					/>
 					{subTables.map((table) => (
 						<Accordion
@@ -3828,6 +4043,7 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 					<CombinedScenarioTableView
 						table={tabBest.table}
 						showZeroDays={showZeroDays}
+						scrollRef={tableScrollRef}
 					/>
 				</Box>
 			)}

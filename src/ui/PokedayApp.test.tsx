@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 最小UIのスモークテスト：計算が走り、レシピ一覧が表示されること。
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -2773,6 +2774,247 @@ describe("自動編成（480回試行・2400回試行）（合計表セクショ
 			}),
 		).toBeTruthy();
 	}, 120000);
+
+	test("タブごとのスクロール位置を覚え、追随ボタンで切り替えられる", async () => {
+		// IntersectionObserver を差し替えて、セクションの
+		// 見え方をテストから制御する。
+		type IoEntry = {
+			isIntersecting: boolean;
+			intersectionRect: { height: number };
+			target: Element;
+		};
+		const ioInstances: {
+			callback: (entries: IoEntry[]) => void;
+			observed: Element[];
+		}[] = [];
+		class StubIntersectionObserver {
+			callback: (entries: IoEntry[]) => void;
+			observed: Element[] = [];
+			constructor(callback: (entries: IoEntry[]) => void) {
+				this.callback = callback;
+				ioInstances.push(this);
+			}
+			observe(element: Element) {
+				this.observed.push(element);
+			}
+			unobserve() {}
+			disconnect() {
+				this.observed = [];
+			}
+		}
+		vi.stubGlobal("IntersectionObserver", StubIntersectionObserver);
+		// ページの縦スクロールと要素位置を差し替える
+		// （jsdom にはレイアウトが無いため）。
+		let scrollYValue = 0;
+		Object.defineProperty(window, "scrollY", {
+			configurable: true,
+			get: () => scrollYValue,
+		});
+		const scrollToMock = vi.fn((_x: number, y: number) => {
+			scrollYValue = y;
+		});
+		vi.stubGlobal("scrollTo", scrollToMock);
+		let sectionTop = 0;
+		let tableTop = 0;
+		const rectOf = (top: number): DOMRect =>
+			({
+				top,
+				bottom: top + 400,
+				left: 0,
+				right: 375,
+				width: 375,
+				height: 400,
+				x: 0,
+				y: top,
+				toJSON: () => ({}),
+			}) as DOMRect;
+		const rectSpy = vi
+			.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+			.mockImplementation(function (this: HTMLElement) {
+				if (
+					this.dataset?.testid?.startsWith("combined-summary-")
+				) {
+					return rectOf(sectionTop);
+				}
+				if (
+					this.tagName === "DIV" &&
+					this.firstElementChild?.tagName === "TABLE"
+				) {
+					return rectOf(tableTop);
+				}
+				return rectOf(0);
+			});
+		try {
+			const names = [
+				"Venusaur",
+				"Bewear",
+				"Toxicroak",
+				"Absol",
+				"Magnezone",
+				"Magneton",
+				"Dedenne",
+				"Gardevoir",
+			];
+			const items = names.map(
+				(pokemonName) =>
+					new PokemonBoxItem(
+						new PokemonIv({
+							pokemonName,
+							level: 60,
+							skillLevel: 6,
+							ingredient: "AAA",
+						}),
+					),
+			);
+			const byName = new Map(
+				items.map((item) => [item.iv.pokemonName, item]),
+			);
+			const serializeOf = (name: string) =>
+				byName.get(name)!.serialize();
+			globalThis.localStorage.setItem(
+				POKEDAY_BOX_STORAGE_KEY,
+				serializeBoxEntries(
+					items.map((item) => ({ item, enabled: true })),
+				),
+			);
+			globalThis.localStorage.setItem(
+				POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+				JSON.stringify({
+					とびはねるカレーうどん: [
+						serializeOf("Venusaur"),
+						serializeOf("Bewear"),
+						serializeOf("Toxicroak"),
+						serializeOf("Absol"),
+						null,
+					],
+				}),
+			);
+			saveCheckedRecipes(new Set(["とびはねるカレーうどん"]));
+			render(<PokedayApp />);
+			openRecipeCard("とびはねるカレーうどん");
+			const combined = await screen.findByTestId(
+				"combined-summary-とびはねるカレーうどん",
+			);
+			fireEvent.click(
+				within(combined).getByRole("button", {
+					name: "自動編成（480回試行）",
+				}),
+			);
+			await within(combined).findByRole(
+				"tab",
+				{ name: "自動編成（480回試行）" },
+				{ timeout: 20000 },
+			);
+			// セクションが見えていない間は追随ボタンは出ない。
+			expect(
+				screen.queryByTestId(
+					"combined-tab-floater-とびはねるカレーうどん",
+				),
+			).toBeNull();
+			// セクションが画面内に入ると右端に追随ボタンが出る。
+			const notifyIntersection = (
+				isIntersecting: boolean,
+				height: number,
+			) => {
+				act(() => {
+					for (const instance of ioInstances) {
+						if (instance.observed.includes(combined)) {
+							instance.callback([
+								{
+									isIntersecting,
+									intersectionRect: { height },
+									target: combined,
+								},
+							]);
+						}
+					}
+				});
+			};
+			notifyIntersection(true, 400);
+			const floater = await screen.findByTestId(
+				"combined-tab-floater-とびはねるカレーうどん",
+			);
+			const floaterCurrent = within(floater).getByRole("button", {
+				name: "現在の編成タブへ切替",
+			});
+			const floaterHeavy = within(floater).getByRole("button", {
+				name: "自動編成（480回試行）タブへ切替",
+			});
+			expect(floaterCurrent.getAttribute("aria-pressed")).toBe(
+				"true",
+			);
+			expect(floaterHeavy.textContent).toBe("480");
+			// 現在の編成タブで表の中までスクロールした状態にする
+			// （縦：表先頭が画面上端より100px上、横：120px）。
+			const currentTableScroll = combined.querySelector(
+				"table",
+			)!.parentElement as HTMLElement;
+			scrollYValue = 1000;
+			sectionTop = -200;
+			tableTop = -100;
+			currentTableScroll.scrollLeft = 120;
+			// 追随ボタンで480回タブへ。初めて開くタブは今の
+			// 表示位置を引き継ぐ（縦1000のまま・横120）。
+			fireEvent.click(floaterHeavy);
+			const resultBlock = await screen.findByTestId(
+				"heavy-auto-result-480-とびはねるカレーうどん",
+			);
+			const heavyTableScroll = resultBlock.querySelector(
+				"table",
+			)!.parentElement as HTMLElement;
+			expect(scrollToMock).toHaveBeenLastCalledWith(0, 1000);
+			expect(heavyTableScroll.scrollLeft).toBe(120);
+			expect(floaterHeavy.getAttribute("aria-pressed")).toBe(
+				"true",
+			);
+			// 480回タブで別の位置までスクロールしてから戻ると、
+			// 現在の編成タブは覚えていた位置（縦は表基準で
+			// 100px分・横120）に戻る。
+			scrollYValue = 1400;
+			sectionTop = -500;
+			tableTop = -450;
+			heavyTableScroll.scrollLeft = 30;
+			fireEvent.click(floaterCurrent);
+			await waitFor(() =>
+				expect(
+					screen.queryByTestId(
+						"heavy-auto-result-480-とびはねるカレーうどん",
+					),
+				).toBeNull(),
+			);
+			// 表先頭の絶対位置（-450+1400=950）に覚えた
+			// オフセット100を足した位置へ戻る。
+			expect(scrollToMock).toHaveBeenLastCalledWith(0, 1050);
+			const restoredTableScroll = combined.querySelector(
+				"table",
+			)!.parentElement as HTMLElement;
+			expect(restoredTableScroll.scrollLeft).toBe(120);
+			// 480回タブに戻ると、そちらで覚えた横位置30に戻る。
+			fireEvent.click(floaterHeavy);
+			const resultBlockAgain = await screen.findByTestId(
+				"heavy-auto-result-480-とびはねるカレーうどん",
+			);
+			expect(
+				(
+					resultBlockAgain.querySelector("table")!
+						.parentElement as HTMLElement
+				).scrollLeft,
+			).toBe(30);
+			// セクションが画面外に出ると追随ボタンは消える。
+			notifyIntersection(false, 0);
+			await waitFor(() =>
+				expect(
+					screen.queryByTestId(
+						"combined-tab-floater-とびはねるカレーうどん",
+					),
+				).toBeNull(),
+			);
+		} finally {
+			rectSpy.mockRestore();
+			vi.unstubAllGlobals();
+			Reflect.deleteProperty(window, "scrollY");
+		}
+	}, 60000);
 });
 
 describe("ダークモード", () => {
