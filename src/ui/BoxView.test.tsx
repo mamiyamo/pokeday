@@ -378,7 +378,10 @@ describe("BoxView の編集", () => {
 		enabled: true,
 	};
 
-	test("編集ボタンでフォームが開き、レベルを変えて保存できる", () => {
+	// 編集フォームは即時保存方式（変更のたびに onChange で保存され、
+	// 保存・キャンセルボタンは無い）。旧「保存ボタンで保存」前提の
+	// テストを即時保存前提に書き換えた。
+	test("編集ボタンでフォームが開き、レベルを変えた瞬間に保存される", () => {
 		const onChange = vi.fn();
 		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
 		fireEvent.click(screen.getByRole("button", { name: "編集" }));
@@ -398,11 +401,16 @@ describe("BoxView の編集", () => {
 				) as HTMLInputElement
 			).value,
 		).toBe("はなこ");
+		// 保存・キャンセルボタンは無く、「閉じる」だけがある。
+		expect(within(form).queryByRole("button", { name: "保存" })).toBeNull();
+		expect(
+			within(form).queryByRole("button", { name: "キャンセル" }),
+		).toBeNull();
 
+		// 変更した瞬間に保存され、フォームは開いたままになる。
 		fireEvent.change(within(form).getByLabelText("レベル"), {
 			target: { value: "30" },
 		});
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
 		expect(onChange).toHaveBeenCalledTimes(1);
 		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
 		expect(saved).toHaveLength(1);
@@ -413,10 +421,12 @@ describe("BoxView の編集", () => {
 		expect(saved[0]?.item.iv.ingredient).toBe("AAA");
 		expect(saved[0]?.item.nickname).toBe("はなこ");
 		expect(saved[0]?.enabled).toBe(true);
-		expect(screen.queryByTestId("box-edit-form")).toBeNull();
+		expect(screen.getByTestId("box-edit-form")).toBeTruthy();
 	});
 
 	test("レベルは100まで入力でき、上限超えは100に丸まる", () => {
+		// 即時保存前提：フォームは開いたまま続けて編集でき、入力値は
+		// その場でクランプされて保存される。
 		const onChange = vi.fn();
 		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
 		fireEvent.click(screen.getByRole("button", { name: "編集" }));
@@ -425,26 +435,25 @@ describe("BoxView の編集", () => {
 		fireEvent.change(within(form).getByLabelText("レベル"), {
 			target: { value: "70" },
 		});
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
 		expect(onChange).toHaveBeenCalledTimes(1);
 		expect(
 			(onChange.mock.calls[0]?.[0] as BoxEntry[])[0]?.item.iv.level,
 		).toBe(70);
 
-		// 100を超えた値は100に丸まる。
-		fireEvent.click(screen.getByRole("button", { name: "編集" }));
-		const form2 = screen.getByTestId("box-edit-form");
-		fireEvent.change(within(form2).getByLabelText("レベル"), {
+		// 100を超えた値は入力した瞬間に100に丸まって保存される。
+		fireEvent.change(within(form).getByLabelText("レベル"), {
 			target: { value: "150" },
 		});
-		fireEvent.click(within(form2).getByRole("button", { name: "保存" }));
 		expect(onChange).toHaveBeenCalledTimes(2);
 		expect(
 			(onChange.mock.calls[1]?.[0] as BoxEntry[])[0]?.item.iv.level,
 		).toBe(100);
 	});
 
-	test("キャンセルでは onChange が呼ばれず、編集フォームが閉じる", () => {
+	test("「閉じる」では追加の保存は起きず、編集フォームが閉じる", () => {
+		// 旧「キャンセルでは onChange が呼ばれない」テストの置き換え。
+		// 即時保存方式では変更はその場で保存済みで、キャンセルは無い。
+		// 「閉じる」は保存を伴わずフォームを閉じるだけであることを見る。
 		const onChange = vi.fn();
 		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
 		fireEvent.click(screen.getByRole("button", { name: "編集" }));
@@ -452,16 +461,20 @@ describe("BoxView の編集", () => {
 			within(screen.getByTestId("box-edit-form")).getByLabelText("レベル"),
 			{ target: { value: "30" } },
 		);
+		// 変更した瞬間に保存されている。
+		expect(onChange).toHaveBeenCalledTimes(1);
 		fireEvent.click(
 			within(screen.getByTestId("box-edit-form")).getByRole("button", {
-				name: "キャンセル",
+				name: "閉じる",
 			}),
 		);
-		expect(onChange).not.toHaveBeenCalled();
+		expect(onChange).toHaveBeenCalledTimes(1);
 		expect(screen.queryByTestId("box-edit-form")).toBeNull();
 	});
 
 	test("食材タイプとサブスキルも変えられる", () => {
+		// 即時保存前提：変更のたびに onChange が呼ばれ、最後の呼び出し
+		// には両方の変更が累積して入っていることを見る。
 		const onChange = vi.fn();
 		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
 		fireEvent.click(screen.getByRole("button", { name: "編集" }));
@@ -473,17 +486,20 @@ describe("BoxView の編集", () => {
 		fireEvent.mouseDown(comboboxes[1]!); // 食材タイプ
 		fireEvent.click(screen.getByRole("option", { name: "AAB" }));
 
-		fireEvent.mouseDown(comboboxes[3]!); // サブスキル Lv10
+		// 即時保存で再描画され要素が差し替わるため、取り直してから
+		// 次の Select を開く。Lv10 は fixture が既に
+		// おてつだいボーナスを持っているため、別のサブスキル
+		// （きのみの数S）へ変える（同じ値では onChange が発火しない）。
+		fireEvent.mouseDown(within(form).getAllByRole("combobox")[3]!); // サブスキル Lv10
 		fireEvent.click(
-			screen.getByRole("option", { name: /おてつだいボーナス/ }),
+			screen.getByRole("option", { name: /きのみの数S/ }),
 		);
 
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
-		expect(onChange).toHaveBeenCalledTimes(1);
-		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(onChange).toHaveBeenCalledTimes(2);
+		const saved = onChange.mock.calls.at(-1)?.[0] as BoxEntry[];
 		expect(saved[0]?.item.iv.ingredient).toBe("AAB");
 		expect(saved[0]?.item.iv.subSkills.toProps().lv10?.name).toBe(
-			"Helping Bonus",
+			"Berry Finding S",
 		);
 	});
 
@@ -496,7 +512,7 @@ describe("BoxView の編集", () => {
 		fireEvent.change(within(form).getByLabelText("スキルレベル"), {
 			target: { value: "5" },
 		});
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		// 即時保存：変更した瞬間に onChange が呼ばれる。
 		expect(onChange).toHaveBeenCalledTimes(1);
 		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
 		expect(saved[0]?.item.iv.skillLevel).toBe(5);
@@ -517,7 +533,7 @@ describe("BoxView の編集", () => {
 		enabled: true,
 	};
 
-	test("ミュウの編集ではセットスキルを選べて保存される", () => {
+	test("ミュウの編集ではセットスキルを選ぶと即時保存される", () => {
 		const onChange = vi.fn();
 		render(<BoxView entries={[mewEntry]} onChange={onChange} />);
 		fireEvent.click(screen.getByRole("button", { name: "編集" }));
@@ -527,7 +543,6 @@ describe("BoxView の編集", () => {
 		const comboboxes = within(form).getAllByRole("combobox");
 		fireEvent.mouseDown(comboboxes[1]!); // セットスキル
 		fireEvent.click(screen.getByRole("option", { name: "食材ゲットS" }));
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
 		expect(onChange).toHaveBeenCalledTimes(1);
 		const saved = onChange.mock.calls[0]?.[0] as BoxEntry[];
 		expect(saved[0]?.item.iv.pokemonName).toBe("Mew");
@@ -594,11 +609,11 @@ describe("BoxView のコピー", () => {
 				) as HTMLInputElement
 			).value,
 		).toBe("はなこ");
-		// コピー側だけを編集して保存しても、元の項目は変わらない。
+		// コピー側だけを編集すると、その瞬間にコピー側だけが保存され、
+		// 元の項目は変わらない（即時保存）。
 		fireEvent.change(within(form).getByLabelText("レベル"), {
 			target: { value: "30" },
 		});
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
 		expect(onChange).toHaveBeenCalledTimes(2);
 		const saved = onChange.mock.calls[1]?.[0] as BoxEntry[];
 		expect(saved[0]?.item.iv.level).toBe(60);
