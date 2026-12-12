@@ -1405,6 +1405,136 @@ export function migrateFillerTeams(
 	return changed ? migrated : teams;
 }
 
+/** 夜間編成の保存キー（枠順のシリアライズ文字列の配列）。 */
+export const POKEDAY_NIGHT_TEAM_STORAGE_KEY = "PokedayNightTeam";
+
+/** 夜間編成の枠数（0〜5匹を固定できる）。 */
+export const NIGHT_TEAM_SIZE = 5;
+
+/**
+ * 夜間編成：夜間（睡眠8.5時間）に育成したいポケモンの固定枠。
+ * レシピごとではなく全体で1つ持ち、プロファイル単位で保存する
+ * （ボックス項目を参照するため PROFILE_DATA_KEYS に含める）。
+ * 枠順のシリアライズ文字列で、null は空き枠。
+ */
+export type NightTeam = (string | null)[];
+
+/** 夜間編成の枠配列を枠数ぶんに正規化する（不正値は空き枠）。 */
+function normalizeNightTeamSlots(value: unknown): NightTeam {
+	const slots = Array.isArray(value) ? value : [];
+	return Array.from({ length: NIGHT_TEAM_SIZE }, (_, index) =>
+		typeof slots[index] === "string" ? slots[index] : null,
+	);
+}
+
+/** 保存済みの夜間編成を読み込む。壊れていたら全枠空きとして扱う。 */
+export function loadNightTeam(): NightTeam {
+	const raw = readStorage(POKEDAY_NIGHT_TEAM_STORAGE_KEY);
+	if (raw === null || raw.trim() === "") {
+		return normalizeNightTeamSlots(undefined);
+	}
+	try {
+		return normalizeNightTeamSlots(JSON.parse(raw) as unknown);
+	} catch {
+		return normalizeNightTeamSlots(undefined);
+	}
+}
+
+/** 夜間編成を localStorage に保存する。失敗しても例外を投げない。 */
+export function saveNightTeam(team: NightTeam): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			POKEDAY_NIGHT_TEAM_STORAGE_KEY,
+			JSON.stringify(normalizeNightTeamSlots(team)),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
+
+/**
+ * 保存された夜間編成を現在のチェック済みボックスに照らして解決する。
+ * 枠の順序のまま、ボックスにない・空き枠は飛ばし、同じ
+ * シリアライズ文字列の重複は1匹として扱う（他の隊と同じ規則）。
+ * 対象ポケモンの制限は設けない（育成したいポケモンを自由に
+ * 固定する枠のため）。
+ */
+export function resolveNightTeam(
+	team: NightTeam,
+	checkedItems: PokemonBoxItem[],
+): PokemonBoxItem[] {
+	const bySerialized = new Map<string, PokemonBoxItem>();
+	for (const item of checkedItems) {
+		if (!bySerialized.has(item.serialize())) {
+			bySerialized.set(item.serialize(), item);
+		}
+	}
+	const crew: PokemonBoxItem[] = [];
+	const used = new Set<string>();
+	for (const slot of normalizeNightTeamSlots(team)) {
+		if (slot === null || used.has(slot)) {
+			continue;
+		}
+		const item = bySerialized.get(slot);
+		if (item === undefined) {
+			continue;
+		}
+		used.add(slot);
+		crew.push(item);
+		if (crew.length >= NIGHT_TEAM_SIZE) {
+			break;
+		}
+	}
+	return crew;
+}
+
+/**
+ * 夜間編成からボックスにいないポケモンを落とす（pruneFillerTeams と
+ * 同じ規則。チェックOFFだけでは落とさない）。
+ * 何も変わらなければ同じオブジェクトを返す。
+ */
+export function pruneNightTeam(
+	team: NightTeam,
+	entries: BoxEntry[],
+): NightTeam {
+	const inBox = new Set(entries.map((entry) => entry.item.serialize()));
+	const normalized = normalizeNightTeamSlots(team);
+	const kept = normalized.map((slot) =>
+		slot !== null && inBox.has(slot) ? slot : null,
+	);
+	return kept.some((slot, index) => slot !== normalized[index])
+		? kept
+		: team;
+}
+
+/**
+ * ボックス項目の編集に合わせて夜間編成の参照を書き換える
+ * （migrateFillerTeams と同じ考え方）。件数が変わっていたら何もしない。
+ * 何も変わらなければ同じオブジェクトを返す。
+ */
+export function migrateNightTeam(
+	team: NightTeam,
+	oldEntries: BoxEntry[],
+	newEntries: BoxEntry[],
+): NightTeam {
+	const mapping = buildSerializeMapping(oldEntries, newEntries);
+	if (mapping === null) {
+		return team;
+	}
+	let changed = false;
+	const migrated = normalizeNightTeamSlots(team).map((slot) => {
+		if (slot !== null && mapping.has(slot)) {
+			changed = true;
+			return mapping.get(slot) as string;
+		}
+		return slot;
+	});
+	return changed ? migrated : team;
+}
+
 /** お気に入り★かどうか。上流の PokemonBoxItem の属性 `f<mask>` を見る。 */
 export function isFavoriteEntry(entry: BoxEntry): boolean {
 	return entry.item.favorites !== 0;
@@ -5246,7 +5376,7 @@ export type SurplusWorkCredit = {
 	/** 本隊日数の減少分（浮いた日数の合計）。 */
 	savedDays: number;
 	/**
-	 * メンバー結果オブジェクト（鍋・チャンス・回復の各要員の
+	 * メンバー結果オブジェクト（鍋・チャンス・回復・夜間の各要員の
 	 * 結果そのもの）→ クレジット内訳。同じポケモンが複数隊に
 	 * いる場合も隊ごとに分けるため、項目ではなく結果
 	 * オブジェクトの同一性で引く。
@@ -7011,6 +7141,151 @@ export function calculateFillerCrewResult(args: {
 	};
 }
 
+/** 夜間隊1匹分の結果（合計表の行の材料。他隊の要員結果と同じ形）。 */
+export type NightCrewMemberResult = {
+	item: PokemonBoxItem;
+	/** 稼働時間（時間）。寝ている時間帯ぶん（睡眠スコア100で8.5時間）。 */
+	hours: number;
+	/** 夜間の参考エナジー（きのみ＋スキル、寝ている時間帯ぶん）。 */
+	referenceEnergy: number;
+	/** 参考エナジーのうち、きのみ分（合計表用）。 */
+	berryEnergy: number;
+	/** 参考エナジーのうち、スキル分（合計表用）。 */
+	skillEnergy: number;
+	/** 夜間に集める食材（合計表の表示とマイナス稼働換算の材料）。 */
+	ingredients: CollectedIngredient[];
+	/** スキル食材の固定分（夜間ぶん。合計表のスキル欄の表示用）。 */
+	skillIngredients: CollectedIngredient[];
+	/** スキル食材の全食材ランダム分の個数（合計表のスキル欄の表示用）。 */
+	skillRandomCount: number;
+	/** スキルできのみを集める個数（きのみバースト系のみ。合計表のスキル欄の表示用）。 */
+	skillBerryCount: number;
+};
+
+/** 夜間隊の計算結果（すべて参考値）。 */
+export type NightCrewResult = {
+	members: NightCrewMemberResult[];
+	/** 要員合計の稼働日数（人日）。1匹あたり寝ている時間 ÷ 24。 */
+	totalDays: number;
+	/** 要員合計の参考エナジー（きのみ＋スキル）。 */
+	totalReferenceEnergy: number;
+};
+
+/**
+ * 夜間隊の計算（参考値専用）。
+ *
+ * 夜間に育成したいポケモンを0〜5匹固定する枠で、全レシピ共通。
+ * 各員が寝ている時間帯（睡眠スコア100で8.5時間）だけ働くもの
+ * として、その生産（きのみ・スキルエナジー・食材）を合計表に
+ * 加える。生産は「24時間ぶん − 起きている時間帯ぶん」の差し引き
+ * で出す（寝ている時間帯のレート。抽選あり前提で、いつのまに
+ * 育成にはしない）。おてつだいボーナスは夜間隊内の所持者数で
+ * 適用する（他隊と同じ方式）。スキル（メンバ依存）は他隊と
+ * 同様に対象外（付与おてつだい等の生産は数えない）。
+ *
+ * 夜間隊の稼働は5人日の枠を消費する：すきま隊の余り時間は
+ * 夜間隊の人日を差し引いて計算される（呼び出し側）。夜間隊が
+ * 集めたレシピ食材のあまりは、鍋・チャンス・回復隊と同じ
+ * マイナス稼働換算の対象になる（applySurplusWorkCredit へ
+ * members を渡す）。0匹のときは空の結果になり、合計表は
+ * 従来と完全に同じ数字になる。
+ */
+export function calculateNightCrewResult(args: {
+	/** 夜間編成のポケモン（最大5匹）。 */
+	crew: readonly PokemonBoxItem[];
+	helpParameter: StrengthParameter;
+}): NightCrewResult {
+	const crew = args.crew.slice(0, NIGHT_TEAM_SIZE);
+	const { asleepHours } = getAwakeAsleepWindow(args.helpParameter);
+	const crewHelpBonusCount = countTeamHelpingBonus([...crew]);
+	/** 24時間ぶんと起きている時間帯ぶんの差（寝ている時間帯ぶん）。 */
+	const asleepPart = (total: number, awake: number): number =>
+		Math.max(0, total - awake);
+	const members: NightCrewMemberResult[] = crew.map((item) => {
+		const stats = getMemberSkillStats(
+			item,
+			args.helpParameter,
+			crewHelpBonusCount,
+		);
+		const awakeSplit = getMemberAwakeEnergySplit(
+			item,
+			args.helpParameter,
+			crewHelpBonusCount,
+		);
+		const berryEnergy = asleepPart(stats.berryStrength, awakeSplit.berry);
+		const skillEnergy = asleepPart(stats.skillEnergy, awakeSplit.skill);
+		const detailDay = getDailyIngredientDetailMapWithStrengthParameter(
+			item,
+			args.helpParameter,
+			crewHelpBonusCount,
+		);
+		const detailAwake = getDailyIngredientAwakeDetailMap(
+			item,
+			args.helpParameter,
+			crewHelpBonusCount,
+		);
+		const ingredients: CollectedIngredient[] = [];
+		const skillIngredients: CollectedIngredient[] = [];
+		let skillRandomCount = 0;
+		for (const [name, detail] of Object.entries(detailDay)) {
+			if (detail === undefined) {
+				continue;
+			}
+			const key = name as IngredientName;
+			const awakeDetail = detailAwake[key];
+			const count = asleepPart(detail.total, awakeDetail?.total ?? 0);
+			if (count > 0) {
+				ingredients.push({ name: key, count });
+			}
+			const skillFixed = asleepPart(
+				skillFixedPick(detail),
+				awakeDetail === undefined ? 0 : skillFixedPick(awakeDetail),
+			);
+			if (skillFixed > 0) {
+				skillIngredients.push({ name: key, count: skillFixed });
+			}
+			skillRandomCount += asleepPart(
+				detail.skillRandom ?? 0,
+				awakeDetail?.skillRandom ?? 0,
+			);
+		}
+		ingredients.sort((a, b) => b.count - a.count);
+		skillIngredients.sort((a, b) => b.count - a.count);
+		const breakdown = getBerryBurstBreakdown(item, args.helpParameter);
+		const asleepActivations = asleepPart(
+			stats.skillCount,
+			getMemberAwakeSkillCount(
+				item,
+				args.helpParameter,
+				crewHelpBonusCount,
+			),
+		);
+		return {
+			item,
+			hours: asleepHours,
+			referenceEnergy: berryEnergy + skillEnergy,
+			berryEnergy,
+			skillEnergy,
+			ingredients,
+			skillIngredients,
+			skillRandomCount,
+			skillBerryCount:
+				breakdown === null
+					? 0
+					: breakdown.totalBerryCount * asleepActivations,
+		};
+	});
+	return {
+		members,
+		totalDays:
+			members.reduce((sum, member) => sum + member.hours, 0) / 24,
+		totalReferenceEnergy: members.reduce(
+			(sum, member) => sum + member.referenceEnergy,
+			0,
+		),
+	};
+}
+
 /** クルー候補1匹の発動レート（回/時）。クルー内のおてつだいボーナス人数ごとの値。 */
 export type AutoCrewCandidateRates = {
 	awakeRate: number;
@@ -7193,7 +7468,7 @@ function crewActivationsAt(
  *    最小ののべ人日でまかなう単体またはペア。残りが0以下の
  *    場合は空。24時間でも届かない場合は不足ポイントが
  *    最小の組み合わせを選ぶ。
- * 4. すきま隊：95維持シナリオの本隊日数（鍋・チャンス・回復の
+ * 4. すきま隊：95維持シナリオの本隊日数（鍋・チャンス・回復・夜間の
  *    各隊のレシピ食材あまりによるマイナス稼働で減った後の
  *    日数）と各隊の使用日数の合計を5人日から引いた余り時間を、
  *    各候補が自動で選ぶ
@@ -7226,6 +7501,11 @@ export function selectRecipeCrews(args: {
 	isGoodCampTicketSet: boolean;
 	/** チャンス隊の目標発動回数（レシピごとの保存値）。 */
 	chanceTargetActivations: number;
+	/**
+	 * 夜間編成（ユーザー固定。選択対象にはしないが、枠の消費と
+	 * レシピ食材あまりのマイナス稼働をすきま隊選定に反映する）。
+	 */
+	nightCrew?: readonly PokemonBoxItem[];
 	/** 元気維持のシナリオ計算のキャッシュ（呼び出し側で使い回す）。 */
 	vigorDataCache?: Map<string, PokedayMemberScenarioData>;
 }): {
@@ -7528,7 +7808,7 @@ export function selectRecipeCrews(args: {
 	}
 
 	// ---- 4. すきま隊 ----
-	// 余り時間は表示計算と同じ会計で出す：鍋・チャンス・回復の
+	// 余り時間は表示計算と同じ会計で出す：鍋・チャンス・回復・夜間の
 	// 各隊が集めたレシピ食材のあまりは本隊の必要量を肩代わり
 	// して本隊日数を減らす（マイナス稼働）ため、浮いた分だけ
 	// 余り時間が増える。選んだ隊の実結果でクレジットを適用
@@ -7560,12 +7840,19 @@ export function selectRecipeCrews(args: {
 		dataCache: args.vigorDataCache,
 		maintain95Only: true,
 	};
+	// 夜間編成はユーザー固定で選択対象にしないが、枠の消費と
+	// レシピ食材あまりのマイナス稼働は表示計算と同じく反映する。
+	const nightResult = calculateNightCrewResult({
+		crew: args.nightCrew ?? [],
+		helpParameter,
+	});
 	const vigorCredited = applySurplusWorkCredit({
 		vigor: vigorArgs,
 		vigorResult: calculateVigorMaintenanceResult(vigorArgs),
 		otherCrewSurplusMembers: [
 			...potResult.members,
 			...(chanceResult?.members ?? []),
+			...nightResult.members,
 		],
 	});
 	const mainDays95 = vigorCredited.maintain95.main.totalDays;
@@ -7582,7 +7869,12 @@ export function selectRecipeCrews(args: {
 				(sum, member) => sum + member.hours,
 				0,
 			) / dayHours;
-		const usedDays = mainDays95 + potUsedDays + chanceDays + vigorDays;
+		const usedDays =
+			mainDays95 +
+			potUsedDays +
+			chanceDays +
+			vigorDays +
+			nightResult.totalDays;
 		const leftoverDays = Math.max(0, 5 - usedDays);
 		if (leftoverDays > 0) {
 			fillerCrew = candidates.filler
@@ -7603,6 +7895,7 @@ export type CombinedTableRole =
 	| "pot"
 	| "chance"
 	| "vigor"
+	| "night"
 	| "filler";
 
 /** 合計表の1行（ポケモン1匹ぶん）。 */
@@ -7637,7 +7930,7 @@ export type CombinedTableRow = {
 	 * 料理に使われなかった分を、隙間食材と同じ評価（食材の
 	 * 素のエナジー × 料理倍率）で数えたもの。本隊は必要数を
 	 * 超えた分だけ（レシピ食材の余りも含む）、すきま隊は
-	 * 集めた全量（同）、鍋・チャンス・回復の各要員は
+	 * 集めた全量（同）、鍋・チャンス・回復・夜間の各要員は
 	 * レシピ外のあまりと、必要量の頭打ちを超えたレシピ食材
 	 * のあまりだけ（頭打ち以内のレシピ食材はマイナス稼働に
 	 * 換算するため数えない）。すきま隊の「いつのまに育成」は 0。
@@ -7661,14 +7954,14 @@ export type CombinedTableRow = {
 	/**
 	 * あまり食材の内訳（個数。あまり食材欄の表示用）：
 	 * ingredientEnergy と対になる量（本隊は必要数を超えた分、
-	 * すきま隊は集めた全量、鍋・チャンス・回復の各要員は
+	 * すきま隊は集めた全量、鍋・チャンス・回復・夜間の各要員は
 	 * レシピ外＋頭打ちを超えたレシピ食材のあまり。
 	 * すきま隊「いつのまに育成」は空）。
 	 */
 	surplusIngredients: CollectedIngredient[];
 	/**
 	 * レシピ食材のあまりのうち、料理列にカッコで参考表示する
-	 * 分（個数）：鍋・チャンス・回復の各要員は本隊の必要量の
+	 * 分（個数）：鍋・チャンス・回復・夜間の各要員は本隊の必要量の
 	 * 肩代わりに使われた分（「料理に使用」としてあまり食材欄
 	 * にも分けて出す）、すきま隊はレシピ食材のあまり全量。
 	 * 本隊行には付けない（本隊のあまりは料理としては計算
@@ -7687,7 +7980,7 @@ export type CombinedTableRow = {
 	/**
 	 * マイナス稼働（日数）：他隊のあまり食材が本隊の稼働を
 	 * 減らした分のうち、この行に按分された量。鍋・チャンス・
-	 * 回復の各要員だけが対象で、本隊・すきま隊は 0。
+	 * 回復・夜間の各要員だけが対象で、本隊・すきま隊は 0。
 	 * 行の効率の分母は days からこれを引いた日数になる。
 	 */
 	surplusWorkCreditDays: number;
@@ -7942,7 +8235,7 @@ export type CombinedScenarioTable = {
  *   実編成で評価した値で、合計表とは別になる）。所持者
  *   以外に稼働ポケモンがいないシナリオでは、従来の自動
  *   編成の値のまま。
- * - あまり食材の会計は隊で分かれる。鍋・チャンス・回復の
+ * - あまり食材の会計は隊で分かれる。鍋・チャンス・回復・夜間の
  *   各要員が集めたレシピ食材のあまりは、エナジー換算せず
  *   本隊の必要量から差し引いて本隊日数を減らし、浮いた
  *   日数を集めた要員へ「マイナス稼働」として按分する
@@ -7963,7 +8256,7 @@ export type CombinedScenarioTable = {
  *   個数と、料理列と同じ単価（最終エナジー÷必要食材
  *   エナジー合計。全盛り）で換算した値を併記するが、合計・
  *   効率には入れない（すきま隊は隙間食材として計上済みの
- *   分と二重に足さない）。鍋・チャンス・回復の各要員は
+ *   分と二重に足さない）。鍋・チャンス・回復・夜間の各要員は
  *   肩代わりに使われた分だけをカッコに出し、あまり食材欄
  *   でも「料理に使用」として分けて出す。本隊行にはカッコ
  *   表示を付けない（本隊のあまりは料理としては計算しない）。
@@ -8034,6 +8327,12 @@ export function calculateCombinedTables(args: {
 	vigor: VigorMaintenanceResult;
 	pot: PotCrewResult;
 	chance: ChanceCrewResult;
+	/**
+	 * 夜間隊の結果（全レシピ共通の固定枠。省略時は0匹として
+	 * 扱い、従来と完全に同じ表になる）。マイナス稼働クレジットは
+	 * vigor 側に適用済みの前提で、ここでは行の追加だけを行う。
+	 */
+	night?: NightCrewResult;
 	/** シナリオごとのすきま隊の結果（余り時間はシナリオごとに違う）。 */
 	fillers: Record<CombinedScenario, FillerCrewResult>;
 	/**
@@ -8158,6 +8457,10 @@ export function calculateCombinedTables(args: {
 				hours: member.hours,
 			})),
 			...vigorCrew.map((member) => ({
+				item: member.item,
+				hours: member.hours,
+			})),
+			...(args.night?.members ?? []).map((member) => ({
 				item: member.item,
 				hours: member.hours,
 			})),
@@ -8301,6 +8604,9 @@ export function calculateCombinedTables(args: {
 		const vigorHolderCount = holderCountOf(
 			vigorCrew.map((member) => member.item),
 		);
+		const nightHolderCount = holderCountOf(
+			(args.night?.members ?? []).map((member) => member.item),
+		);
 		const fillerHolderCount = holderCountOf(
 			filler.members.map((member) => member.item),
 		);
@@ -8330,7 +8636,7 @@ export function calculateCombinedTables(args: {
 			// （バーストの編成平均の評価し直しは自分自身の
 			// スキルエナジーにだけ掛け、配分には掛けない）。
 			const adjustedSkill = adjustSkill(item, member.skillEnergy) + gain;
-			// あまり食材の会計：鍋・チャンス・回復の各要員は、
+			// あまり食材の会計：鍋・チャンス・回復・夜間の各要員は、
 			// 本隊の必要量の肩代わりに使われたレシピ食材分を
 			// マイナス稼働に換算し（エナジーには数えない）、
 			// レシピ外＋頭打ちを超えた分だけを隙間食材として
@@ -8440,6 +8746,18 @@ export function calculateCombinedTables(args: {
 				0,
 				crewHelpingBonusEffect(
 					vigorHolderCount,
+					member.item.iv.hasHelpingBonusInActiveSubSkills,
+					member.hours,
+				),
+			);
+		}
+		for (const member of args.night?.members ?? []) {
+			pushCrewRow(
+				"night",
+				member,
+				0,
+				crewHelpingBonusEffect(
+					nightHolderCount,
 					member.item.iv.hasHelpingBonusInActiveSubSkills,
 					member.hours,
 				),

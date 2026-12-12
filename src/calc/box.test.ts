@@ -41,6 +41,7 @@ import {
 	POKEDAY_AUTO_TEAMS_STORAGE_KEY,
 	POKEDAY_CHANCE_TEAMS_STORAGE_KEY,
 	POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+	POKEDAY_NIGHT_TEAM_STORAGE_KEY,
 	POKEDAY_INGREDIENT_ENABLED_STORAGE_KEY,
 	POKEDAY_POT_TEAMS_STORAGE_KEY,
 	POKEDAY_VIGOR_TEAMS_STORAGE_KEY,
@@ -52,6 +53,7 @@ import {
 	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	calculateNightCrewResult,
 	calculatePotCrewResult,
 	calculatePotVigorPair,
 	calculateTeamSkillBonus,
@@ -76,12 +78,14 @@ import {
 	loadFillerTeams,
 	loadIngredientEnabled,
 	loadManualTeams,
+	loadNightTeam,
 	loadPotTeams,
 	loadVigorTeams,
 	migrateAutoTeams,
 	migrateChanceTeams,
 	migrateFillerTeams,
 	migrateManualTeams,
+	migrateNightTeam,
 	migratePotTeams,
 	migrateVigorTeams,
 	exportBoxEntriesText,
@@ -91,6 +95,7 @@ import {
 	pruneChanceTeams,
 	pruneFillerTeams,
 	pruneManualTeams,
+	pruneNightTeam,
 	prunePotTeams,
 	pruneVigorTeams,
 	resolveAutoTeam,
@@ -98,6 +103,7 @@ import {
 	resolveFillerCrew,
 	resolveFillerTeam,
 	resolveManualTeam,
+	resolveNightTeam,
 	resolvePotTeam,
 	resolveVigorTeam,
 	saveAutoTeams,
@@ -107,6 +113,7 @@ import {
 	saveFillerTeams,
 	saveIngredientEnabled,
 	saveManualTeams,
+	saveNightTeam,
 	savePotTeams,
 	saveVigorTeams,
 	selectRecipeCrews,
@@ -122,6 +129,7 @@ import {
 	type FillerTeams,
 	type MainTeamChanceSource,
 	type ManualTeams,
+	type NightTeam,
 	type PotTeams,
 	type RecipeIngredientEnabled,
 	type VigorTeams,
@@ -5595,6 +5603,89 @@ describe("回復要員の保存（PokedayVigorTeams）", () => {
 	});
 });
 
+describe("夜間編成の保存（PokedayNightTeam）", () => {
+	beforeEach(() => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+		});
+	});
+
+	test("保存と読み込みが往復し、壊れた値・不正な枠は空き枠になる", () => {
+		const gardevoir = makeItem("Gardevoir");
+		const team: NightTeam = [
+			gardevoir.serialize(),
+			null,
+			null,
+			null,
+			null,
+		];
+		saveNightTeam(team);
+		expect(
+			globalThis.localStorage.getItem(POKEDAY_NIGHT_TEAM_STORAGE_KEY),
+		).not.toBeNull();
+		expect(loadNightTeam()).toEqual(team);
+		globalThis.localStorage.setItem(
+			POKEDAY_NIGHT_TEAM_STORAGE_KEY,
+			"not json",
+		);
+		expect(loadNightTeam()).toEqual([null, null, null, null, null]);
+		// 枠数が足りない・型が違う値は正規化される。
+		globalThis.localStorage.setItem(
+			POKEDAY_NIGHT_TEAM_STORAGE_KEY,
+			JSON.stringify([gardevoir.serialize(), 123]),
+		);
+		expect(loadNightTeam()).toEqual([
+			gardevoir.serialize(),
+			null,
+			null,
+			null,
+			null,
+		]);
+	});
+
+	test("解決は枠順で重複と不在を除き、prune/migrate が追随する", () => {
+		const gardevoir = makeItem("Gardevoir");
+		const dedenne = makeItem("Dedenne");
+		const team: NightTeam = [
+			gardevoir.serialize(),
+			gardevoir.serialize(),
+			dedenne.serialize(),
+			null,
+			null,
+		];
+		expect(
+			resolveNightTeam(team, [gardevoir, dedenne]).map(
+				(item) => item.iv.pokemonName,
+			),
+		).toEqual(["Gardevoir", "Dedenne"]);
+		const entries: BoxEntry[] = [
+			{ item: gardevoir, enabled: true },
+			{ item: dedenne, enabled: true },
+		];
+		expect(pruneNightTeam(team, entries.slice(0, 1))).toEqual([
+			gardevoir.serialize(),
+			gardevoir.serialize(),
+			null,
+			null,
+			null,
+		]);
+		const edited = makeItem("Gardevoir", 61);
+		const migrated = migrateNightTeam(team, entries, [
+			{ item: edited, enabled: true },
+			{ item: dedenne, enabled: true },
+		]);
+		expect(migrated[0]).toBe(edited.serialize());
+		expect(migrated[2]).toBe(dedenne.serialize());
+	});
+});
+
 describe("すきま隊の保存（PokedayFillerTeams）", () => {
 	beforeEach(() => {
 		let store: Record<string, string> = {};
@@ -8055,6 +8146,193 @@ describe("合計表（calculateCombinedTables）", () => {
 		});
 		expect(applied).toBe(base);
 		expect(base.maintain95.surplusWorkCredit.savedDays).toBe(0);
+	});
+
+	// 夜間編成：固定枠の生産が合計に加わり、すきま隊の余りが減る。
+	const nightFixture = (nightCrew: ReturnType<typeof makeItem>[]) => {
+		const items = makeBox();
+		const mealCount = 1 as const;
+		const pot = calculatePotCrewResult({
+			recipe: waffle,
+			mealCount,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [],
+			helpParameter,
+		});
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const night = calculateNightCrewResult({
+			crew: nightCrew,
+			helpParameter,
+		});
+		const vigorArgs = {
+			team: items,
+			recipe: waffle,
+			mealCount,
+			finalEnergy,
+			helpParameter,
+			crew: [gardevoir6()],
+		};
+		const baseVigor = calculateVigorMaintenanceResult(vigorArgs);
+		const vigor = applySurplusWorkCredit({
+			vigor: vigorArgs,
+			vigorResult: baseVigor,
+			otherCrewSurplusMembers: [...night.members],
+		});
+		const mainDays = vigor.maintain95.main.totalDays;
+		const usedDays =
+			mainDays === null
+				? null
+				: mainDays +
+					vigor.maintain95.crew.reduce(
+						(sum, member) => sum + member.hours,
+						0,
+					) /
+						24 +
+					night.totalDays;
+		const remainingDays =
+			usedDays === null ? 0 : Math.max(0, 5 - usedDays);
+		const filler = calculateFillerCrewResult({
+			remainingDays,
+			crew: [dedenne6(), gardevoir6()],
+			helpParameter,
+		});
+		const tables = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount,
+			recipeIngredients: waffle.ingredients,
+			greatSuccessExpectedEnergy: expectedCooking * mealCount,
+			helpParameter,
+			vigor,
+			pot,
+			chance,
+			night,
+			fillers: fillersOf(filler),
+		});
+		return { night, baseVigor, vigor, remainingDays, filler, tables };
+	};
+
+	test("夜間編成0匹では従来と完全に同じ合計表になる", () => {
+		const withEmptyNight = nightFixture([]);
+		expect(withEmptyNight.night.members).toEqual([]);
+		expect(withEmptyNight.night.totalDays).toBe(0);
+		expect(withEmptyNight.night.totalReferenceEnergy).toBe(0);
+		// night 引数を省略した従来経路と数値が一致する。
+		const items = makeBox();
+		const vigor = calculateVigorMaintenanceResult({
+			team: items,
+			recipe: waffle,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [gardevoir6()],
+		});
+		const legacy = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
+			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter,
+			vigor,
+			pot: calculatePotCrewResult({
+				recipe: waffle,
+				mealCount: 1,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew: [],
+				helpParameter,
+			}),
+			chance: calculateChanceCrewResult({
+				finalEnergy,
+				crew: [],
+				targetActivations: 3,
+				helpParameter,
+			}),
+			fillers: fillersOf(withEmptyNight.filler),
+		});
+		for (let i = 0; i < 3; i++) {
+			expect(withEmptyNight.tables[i]?.totalEnergy).toBe(
+				legacy[i]?.totalEnergy,
+			);
+			expect(withEmptyNight.tables[i]?.totalDays).toBe(
+				legacy[i]?.totalDays,
+			);
+			expect(withEmptyNight.tables[i]?.combinedEfficiency).toBe(
+				legacy[i]?.combinedEfficiency,
+			);
+			expect(
+				withEmptyNight.tables[i]?.rows.map((row) => row.role),
+			).toEqual(legacy[i]?.rows.map((row) => row.role));
+		}
+	});
+
+	test("夜間編成3匹で枠が25.5時間ぶん減り、すきま隊が縮む", () => {
+		// Gardevoir（リンゴ＝ワッフルのレシピ外）3匹なら
+		// マイナス稼働は起きず、本隊日数は変わらない。
+		const base = nightFixture([]);
+		const withNight = nightFixture([
+			gardevoir6(),
+			gardevoir6(),
+			gardevoir6(),
+		]);
+		expect(withNight.night.totalDays).toBeCloseTo(25.5 / 24, 9);
+		expect(withNight.vigor.maintain95.main.totalDays).toBe(
+			base.vigor.maintain95.main.totalDays,
+		);
+		expect(withNight.remainingDays).toBeCloseTo(
+			base.remainingDays - 25.5 / 24,
+			9,
+		);
+		expect(withNight.filler.totalDays).toBeLessThan(
+			base.filler.totalDays,
+		);
+		const nightRows = withNight.tables[0]!.rows.filter(
+			(row) => row.role === "night",
+		);
+		expect(nightRows).toHaveLength(3);
+		for (const row of nightRows) {
+			expect(row.days).toBeCloseTo(8.5 / 24, 9);
+			// レシピ外あまりは鍋隙間エナジー計上で、
+			// マイナス稼働もカッコ値も付かない。
+			expect(row.ingredientEnergy).toBeGreaterThan(0);
+			expect(row.surplusWorkCreditDays).toBe(0);
+			expect(row.recipeSurplusEnergy).toBe(0);
+		}
+	});
+
+	test("夜間隊のレシピ食材あまりはマイナス稼働になる", () => {
+		// Magnezone は食材AAAがオイル（ワッフルのレシピ食材）。
+		const base = nightFixture([]);
+		const withNight = nightFixture([makeItem("Magnezone")]);
+		const baseMain = base.vigor.maintain95.main.totalDays;
+		const creditedMain = withNight.vigor.maintain95.main.totalDays;
+		expect(baseMain).not.toBeNull();
+		expect(creditedMain).not.toBeNull();
+		expect(creditedMain!).toBeLessThan(baseMain!);
+		const credit = withNight.vigor.maintain95.surplusWorkCredit;
+		expect(credit.savedDays).toBeCloseTo(baseMain! - creditedMain!, 9);
+		const nightRows = withNight.tables[0]!.rows.filter(
+			(row) => row.role === "night",
+		);
+		expect(nightRows).toHaveLength(1);
+		const row = nightRows[0]!;
+		expect(row.surplusWorkCreditDays).toBeGreaterThan(0);
+		expect(row.recipeSurplusIngredients.map((entry) => entry.name)).toContain(
+			"oil",
+		);
+		expect(row.recipeSurplusEnergy).toBeGreaterThan(0);
+		// 効率は相殺後の日数で計算される。
+		expect(row.efficiency).toBeCloseTo(
+			row.total / (row.days! - row.surplusWorkCreditDays),
+			6,
+		);
 	});
 });
 
