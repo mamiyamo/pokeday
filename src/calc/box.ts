@@ -225,6 +225,19 @@ export function parseBoxImportText(text: string): BoxImportResult {
 	}
 }
 
+/**
+ * ボックスをエクスポート形式のテキストに変換する。
+ * 形式は取り込み（parseBoxImportText）が受け付ける PstPokeBox 形式
+ * （シリアライズ文字列の JSON 配列）で、上流 nitoyon ツールの
+ * localStorage `PstPokeBox` の内容そのもの。pokeday の取り込みで
+ * 往復でき、上流ツール側でも読める。
+ * 注意：候補フラグ（enabled）はこの形式に無いため引き継がれない
+ * （取り込み後は全員候補になる）。
+ */
+export function exportBoxEntriesText(entries: BoxEntry[]): string {
+	return JSON.stringify(entries.map((entry) => entry.item.serialize()));
+}
+
 /** ボックスを保存形式（{s: シリアライズ文字列, enabled} の配列）に変換する。 */
 export function serializeBoxEntries(entries: BoxEntry[]): string {
 	return JSON.stringify(
@@ -1126,14 +1139,14 @@ export function migrateVigorTeams(
 	return changed ? migrated : teams;
 }
 
-/** すきま隊の保存キー（レシピ名 → 設定｛枠＋モード｝）。 */
+/** すきま隊の保存キー（レシピ名 → 設定｛枠＋枠ごとのモード｝）。 */
 export const POKEDAY_FILLER_TEAMS_STORAGE_KEY = "PokedayFillerTeams";
 
 /** すきま隊の枠数（最大2匹まで同時にセットできる）。 */
 export const FILLER_TEAM_SIZE = 2;
 
 /**
- * すきま隊の計算モード（枠全体で1つ）。
+ * すきま隊で実際に採用される計算モード。
  * - "sneaky"：いつのまに育成（きのみだけ）。本家同様、食材抽選も
  *   スキル抽選もなく、おてつだいは全部きのみになる。
  * - "draw"：抽選する（全部あり）。きのみ・食材・スキルを通常どおり
@@ -1141,32 +1154,55 @@ export const FILLER_TEAM_SIZE = 2;
  */
 export type FillerCrewMode = "sneaky" | "draw";
 
-/** すきま隊の既定モード（いつのまに育成＝きのみだけ）。 */
-export const DEFAULT_FILLER_MODE: FillerCrewMode = "sneaky";
+/**
+ * すきま隊の枠ごとのモード選択。"auto" は、そのポケモンについて
+ * 両モードの24時間エナジーを比較し、高い方を採用する。
+ */
+export type FillerCrewModeSelection = "auto" | FillerCrewMode;
 
-/** すきま隊1レシピ分の設定（枠＋モード）。 */
+/** すきま隊の既定のモード選択（自動＝エナジーが高い方）。 */
+export const DEFAULT_FILLER_MODE_SELECTION: FillerCrewModeSelection = "auto";
+
+/** すきま隊1レシピ分の設定（枠＋枠ごとのモード選択）。 */
 export type FillerTeamSetting = {
 	/** 枠順のシリアライズ文字列（null は空き枠）。 */
 	slots: (string | null)[];
-	/** 計算モード。 */
-	mode: FillerCrewMode;
+	/** 枠順のモード選択（slots と同じ並び）。 */
+	modes: FillerCrewModeSelection[];
 };
 
 /** すきま隊：レシピ名 → 設定。 */
 export type FillerTeams = Record<string, FillerTeamSetting>;
 
-/** すきま隊の設定が「未設定」と同じかどうか（全枠空き＋既定モード）。 */
+/** モード選択の配列を枠数ぶんに正規化する（不正値は自動）。 */
+function normalizeFillerModeSelections(
+	value: unknown,
+): FillerCrewModeSelection[] {
+	const modes = Array.isArray(value) ? value : [];
+	return Array.from({ length: FILLER_TEAM_SIZE }, (_, index) => {
+		const mode = modes[index];
+		return mode === "sneaky" || mode === "draw" ? mode : "auto";
+	});
+}
+
+/** すきま隊の設定が「未設定」と同じかどうか（全枠空き＋全枠自動）。 */
 function isDefaultFillerSetting(setting: FillerTeamSetting): boolean {
 	return (
-		setting.mode === DEFAULT_FILLER_MODE &&
-		setting.slots.every((slot) => slot === null)
+		setting.slots.every((slot) => slot === null) &&
+		normalizeFillerModeSelections(setting.modes).every(
+			(mode) => mode === DEFAULT_FILLER_MODE_SELECTION,
+		)
 	);
 }
 
 /**
  * 保存済みのすきま隊を読み込む。壊れていたら空として扱う。
- * 初期実装の保存形式（レシピ名 → 枠の配列）も読み込める
- * （モードは既定の "sneaky" になる）。
+ * 旧形式も読み込める：
+ * - 初期形式（レシピ名 → 枠の配列）
+ * - 全体モード形式（{ slots, mode }）
+ * どちらも枠ごとのモード選択は両枠とも「自動」へ移行する。
+ * プロファイルのスタッシュ内データも、切り替え後にこの関数で
+ * 読まれるため同じ移行が効く。
  */
 export function loadFillerTeams(): FillerTeams {
 	const raw = readStorage(POKEDAY_FILLER_TEAMS_STORAGE_KEY);
@@ -1181,26 +1217,31 @@ export function loadFillerTeams(): FillerTeams {
 		const teams: FillerTeams = {};
 		for (const [recipeName, value] of Object.entries(parsed)) {
 			let slots: unknown;
-			let mode: FillerCrewMode = DEFAULT_FILLER_MODE;
+			let modes: FillerCrewModeSelection[] =
+				normalizeFillerModeSelections(undefined);
 			if (Array.isArray(value)) {
 				// 旧形式（枠の配列だけ）。
 				slots = value;
 			} else if (typeof value === "object" && value !== null) {
-				const record = value as { slots?: unknown; mode?: unknown };
+				const record = value as { slots?: unknown; modes?: unknown };
 				slots = record.slots;
-				mode = record.mode === "draw" ? "draw" : DEFAULT_FILLER_MODE;
+				// 旧形式の全体 mode は意図的に読まず、両枠とも
+				// 自動へ移行する。新形式の modes だけを採用する。
+				modes = normalizeFillerModeSelections(record.modes);
 			} else {
 				continue;
 			}
 			if (!Array.isArray(slots)) {
 				continue;
 			}
-			const normalized = slots
-				.slice(0, FILLER_TEAM_SIZE)
-				.map((slot) => (typeof slot === "string" ? slot : null));
-			const setting: FillerTeamSetting = { slots: normalized, mode };
-			// 全枠空き＋既定モードのレシピは「すきま隊なし」と
-			// 同じなので保持しない（モードだけ変えた場合は保持）。
+			const normalized = Array.from(
+				{ length: FILLER_TEAM_SIZE },
+				(_, index) =>
+					typeof slots[index] === "string" ? slots[index] : null,
+			);
+			const setting: FillerTeamSetting = { slots: normalized, modes };
+			// 全枠空き＋全枠自動のレシピは「すきま隊なし」と
+			// 同じなので保持しない（手動モードだけの設定は保持）。
 			if (!isDefaultFillerSetting(setting)) {
 				teams[recipeName] = setting;
 			}
@@ -1226,33 +1267,42 @@ export function saveFillerTeams(teams: FillerTeams): void {
 	}
 }
 
+/** 解決済みのすきま隊メンバー（枠番号とモード選択を保持する）。 */
+export type ResolvedFillerCrewMember = {
+	item: PokemonBoxItem;
+	/** 保存上の枠番号（0始まり）。 */
+	slotIndex: number;
+	/** その枠のモード選択。 */
+	modeSelection: FillerCrewModeSelection;
+};
+
 /**
  * 保存されたすきま隊を現在のチェック済みボックスに照らして解決する。
- * 鍋要員と同じ規則：枠の順序のまま、ボックスにない・空き枠は
- * 飛ばし、同じシリアライズ文字列の重複は1匹として扱う。
+ * 枠の順序のまま、ボックスにない・空き枠は飛ばし、同じ
+ * シリアライズ文字列の重複は1匹として扱う。モード選択は
+ * ポケモンがいた枠のものをそのまま付ける（前の枠が欠けても
+ * 後ろの枠のモードがずれない）。
  * すきま隊は対象ポケモンの制限を設けない（直接エナジーを稼ぐ
  * 役のため、スキル種別では絞らない）。
  */
-export function resolveFillerTeam(
-	storedSlots: readonly (string | null)[] | undefined,
+export function resolveFillerCrew(
+	setting: FillerTeamSetting | undefined,
 	checkedItems: PokemonBoxItem[],
-): PokemonBoxItem[] {
-	if (storedSlots === undefined || storedSlots.length === 0) {
+): ResolvedFillerCrewMember[] {
+	if (setting === undefined || setting.slots.length === 0) {
 		return [];
 	}
+	const modes = normalizeFillerModeSelections(setting.modes);
 	const bySerialized = new Map<string, PokemonBoxItem>();
 	for (const item of checkedItems) {
 		if (!bySerialized.has(item.serialize())) {
 			bySerialized.set(item.serialize(), item);
 		}
 	}
-	const team: PokemonBoxItem[] = [];
+	const crew: ResolvedFillerCrewMember[] = [];
 	const used = new Set<string>();
-	for (const slot of storedSlots) {
-		if (typeof slot !== "string") {
-			continue;
-		}
-		if (used.has(slot)) {
+	for (const [slotIndex, slot] of setting.slots.entries()) {
+		if (typeof slot !== "string" || used.has(slot)) {
 			continue;
 		}
 		const item = bySerialized.get(slot);
@@ -1260,18 +1310,38 @@ export function resolveFillerTeam(
 			continue;
 		}
 		used.add(slot);
-		team.push(item);
-		if (team.length >= FILLER_TEAM_SIZE) {
+		crew.push({
+			item,
+			slotIndex,
+			modeSelection: modes[slotIndex] ?? DEFAULT_FILLER_MODE_SELECTION,
+		});
+		if (crew.length >= FILLER_TEAM_SIZE) {
 			break;
 		}
 	}
-	return team;
+	return crew;
+}
+
+/** 解決済みすきま隊のポケモンだけを返す（従来の呼び出し用）。 */
+export function resolveFillerTeam(
+	storedSlots: readonly (string | null)[] | undefined,
+	checkedItems: PokemonBoxItem[],
+): PokemonBoxItem[] {
+	return resolveFillerCrew(
+		storedSlots === undefined
+			? undefined
+			: {
+					slots: [...storedSlots],
+					modes: normalizeFillerModeSelections(undefined),
+				},
+		checkedItems,
+	).map((member) => member.item);
 }
 
 /**
  * すきま隊からボックスにいないポケモンを落とす（prunePotTeams と
- * 同じ規則。チェックOFFだけでは落とさない）。全枠空きになった
- * レシピのキーは消す。何も変わらなければ同じオブジェクトを返す。
+ * 同じ規則。チェックOFFだけでは落とさない）。全枠空き＋全枠自動に
+ * なったレシピのキーは消す。何も変わらなければ同じオブジェクトを返す。
  */
 export function pruneFillerTeams(
 	teams: FillerTeams,
@@ -1284,8 +1354,11 @@ export function pruneFillerTeams(
 		const kept = setting.slots.map((slot) =>
 			slot !== null && inBox.has(slot) ? slot : null,
 		);
-		const nextSetting: FillerTeamSetting = { slots: kept, mode: setting.mode };
-		// 全枠空きになっても、モードが既定でなければ設定として残す。
+		const nextSetting: FillerTeamSetting = {
+			slots: kept,
+			modes: normalizeFillerModeSelections(setting.modes),
+		};
+		// 全枠空きになっても、手動モードがあれば設定として残す。
 		if (!isDefaultFillerSetting(nextSetting)) {
 			pruned[recipeName] = nextSetting;
 			if (
@@ -1319,7 +1392,7 @@ export function migrateFillerTeams(
 	const migrated: FillerTeams = {};
 	for (const [recipeName, setting] of Object.entries(teams)) {
 		migrated[recipeName] = {
-			mode: setting.mode,
+			modes: normalizeFillerModeSelections(setting.modes),
 			slots: setting.slots.map((slot) => {
 				if (slot !== null && mapping.has(slot)) {
 					changed = true;
@@ -5142,6 +5215,51 @@ export type VigorScenarioMain = {
 	helpingBonusEffectByPokemon: (number | null)[];
 };
 
+/**
+ * 他隊（鍋隊・チャンス隊・回復隊）のあまり食材による
+ * 「マイナス稼働」クレジットの内訳1件。
+ */
+export type SurplusWorkCreditEntry = {
+	/** そのメンバーに按分された浮いた日数（マイナス稼働ぶん）。 */
+	days: number;
+	/**
+	 * 本隊の必要量の肩代わりに使われたレシピ食材（個数）。
+	 * 食材ごとに必要量（スキル（メンバ依存）のボーナス差し引き
+	 * 後の正味）で頭打ちし、集めた量の比率で按分したもの。
+	 * 頭打ちを超えた分は含まない（そちらはあまり食材として
+	 * 鍋の隙間食材の評価に回る）。
+	 */
+	usedIngredients: CollectedIngredient[];
+};
+
+/**
+ * 他隊のあまり食材によるマイナス稼働クレジット（シナリオ
+ * ごと）。鍋隊・チャンス隊・回復隊が集めたレシピ食材の
+ * あまりは、エナジー換算ではなく「本隊が集めなくて済む
+ * ぶん」として本隊の必要量から差し引き、浮いた日数を
+ * 集めたメンバーへ按分する。按分の重みは食材ごとの
+ * 限界日数（その食材の必要量だけを減らしたときに本隊
+ * 日数が減る量 ÷ 減らした個数）× あまり個数で、合計が
+ * 実際の浮いた日数に一致するよう正規化する。
+ */
+export type SurplusWorkCredit = {
+	/** 本隊日数の減少分（浮いた日数の合計）。 */
+	savedDays: number;
+	/**
+	 * メンバー結果オブジェクト（鍋・チャンス・回復の各要員の
+	 * 結果そのもの）→ クレジット内訳。同じポケモンが複数隊に
+	 * いる場合も隊ごとに分けるため、項目ではなく結果
+	 * オブジェクトの同一性で引く。
+	 */
+	byMember: Map<object, SurplusWorkCreditEntry>;
+};
+
+/** マイナス稼働クレジットなし（空）の値。 */
+const emptySurplusWorkCredit = (): SurplusWorkCredit => ({
+	savedDays: 0,
+	byMember: new Map(),
+});
+
 /** 元気維持の枠組み：下限（95／61）1つぶんの結果。 */
 export type VigorFloorResult = {
 	/** 維持する下限（95 または 61）。 */
@@ -5164,6 +5282,13 @@ export type VigorFloorResult = {
 	crewTotalReferenceEnergy: number;
 	/** その下限を維持できた前提の本隊の内訳。 */
 	main: VigorScenarioMain;
+	/**
+	 * 他隊のあまり食材によるマイナス稼働クレジット。
+	 * otherCrewSurplusMembers を渡したときだけ計算され、
+	 * main の日数はクレジット適用後の値になる。渡さない
+	 * 場合は空（従来どおりの計算）。
+	 */
+	surplusWorkCredit: SurplusWorkCredit;
 	/**
 	 * 下限維持の近似曲線で実際に到達した最低元気（メンバーの
 	 * 最小値）。下限95は常時満タンの曲線そのものなので 100。
@@ -5201,6 +5326,12 @@ export type VigorMaintenanceResult = {
 	 * 曲線で計算したもの。回復要員は使わない。
 	 */
 	noCrewMain: VigorScenarioMain;
+	/**
+	 * 回復隊なしシナリオのマイナス稼働クレジット（鍋隊・
+	 * チャンス隊のあまり分のみ。回復隊はいないため）。
+	 * otherCrewSurplusMembers を渡したときだけ計算される。
+	 */
+	noCrewSurplusWorkCredit: SurplusWorkCredit;
 };
 
 /**
@@ -5302,6 +5433,18 @@ export type VigorPotCreditMember = {
  * 効果量なのに、維持できていない状態との差額を足すと前提が
  * 混ざるためで、回復要員の働きは「どのシナリオの日数になるか」
  * の形でのみ表に現れる。
+ *
+ * 他隊のあまり食材のマイナス稼働クレジット（合計表の会計）：
+ * otherCrewSurplusMembers（鍋隊・チャンス隊の要員結果）を
+ * 渡すと、その要員と回復要員が集めたレシピ食材のあまりを
+ * 本隊の必要量から差し引いてシナリオごとのLPを解き直し、
+ * 本隊日数を減らす。浮いた日数は集めたメンバーへ按分して
+ * surplusWorkCredit として返す（{@link SurplusWorkCredit}）。
+ * 渡さない場合は従来どおりクレジットなしで計算する
+ * （鍋⇔回復の相互クレジットの途中計算や自動編成の評価は
+ * こちらを使う）。すきま隊のあまりは、余り時間が本隊日数で
+ * 決まる循環になるため対象にしない（合計表側で従来どおり
+ * 鍋の隙間食材として数える）。
  */
 export function calculateVigorMaintenanceResult(args: {
 	/** レシピの現在の本隊。 */
@@ -5326,11 +5469,30 @@ export function calculateVigorMaintenanceResult(args: {
 		members: VigorPotCreditMember[];
 	};
 	/**
+	 * 鍋隊・チャンス隊の要員結果（稼働時間ぶんに集めた食材
+	 * つき）。渡すと、その要員と回復要員のレシピ食材の
+	 * あまりを本隊の必要量から差し引くマイナス稼働
+	 * クレジットを適用する（空配列でも適用する。回復要員
+	 * 自身のあまり分だけが対象になる）。省略時はクレジット
+	 * なしの従来計算。クレジットの帰属は要員結果
+	 * オブジェクトの同一性で返すため、合計表に渡すのと
+	 * 同じオブジェクトを渡すこと。
+	 */
+	otherCrewSurplusMembers?: readonly {
+		ingredients: CollectedIngredient[];
+	}[];
+	/**
 	 * メンバーのシナリオ計算のキャッシュ（シナリオ・おてボ人数・
 	 * 項目のシリアライズ文字列がキー）。呼び出し側（UI）が
 	 * おてつだい条件の単位で使い回す。省略時は毎回計算する。
 	 */
 	dataCache?: Map<string, PokedayMemberScenarioData>;
+	/**
+	 * 重い自動編成の評価用に95維持だけを計算する。true のとき
+	 * maintain61・noCrewMain は空のプレースホルダで、61維持・
+	 * 回復隊なしの曲線とLPは計算しない（表示には使わないこと）。
+	 */
+	maintain95Only?: boolean;
 }): VigorMaintenanceResult {
 	const { team, recipe, mealCount, helpParameter } = args;
 	const emptyMain: VigorScenarioMain = {
@@ -5360,6 +5522,7 @@ export function calculateVigorMaintenanceResult(args: {
 		crew: [],
 		crewTotalReferenceEnergy: 0,
 		main: emptyMain,
+		surplusWorkCredit: emptySurplusWorkCredit(),
 		achievedMinVigor: null,
 	});
 	if (team.length === 0) {
@@ -5373,6 +5536,7 @@ export function calculateVigorMaintenanceResult(args: {
 			maintain95: emptyFloor(95),
 			maintain61: emptyFloor(61),
 			noCrewMain: emptyMain,
+			noCrewSurplusWorkCredit: emptySurplusWorkCredit(),
 		};
 	}
 	const teamSize = team.length;
@@ -5443,37 +5607,42 @@ export function calculateVigorMaintenanceResult(args: {
 	// 61維持の曲線：メンバーごとに、下限61を保つのに必要な
 	// 回復を均等な回復イベントとして自然な曲線に入れる。
 	const FLOOR61 = 61;
-	const dataF61 = team.map((item, index) => {
-		const base = dataA[index]!;
-		const need = Math.max(0, FLOOR61 - base.minAwakeVigor);
-		if (need <= 0) {
-			return base;
-		}
-		const first = getData(
-			item,
-			"F61",
-			injectionParameter(item, need, true),
-			"1:",
-		);
-		const achieved = first.minAwakeVigor;
-		if (Math.abs(achieved - FLOOR61) <= 0.25) {
-			return first;
-		}
-		const adjusted = need + (FLOOR61 - achieved);
-		if (adjusted <= 0) {
-			return first;
-		}
-		return getData(
-			item,
-			"F61",
-			injectionParameter(item, adjusted, true),
-			"2:",
-		);
-	});
+	const dataF61 = args.maintain95Only
+		? dataA
+		: team.map((item, index) => {
+			const base = dataA[index]!;
+			const need = Math.max(0, FLOOR61 - base.minAwakeVigor);
+			if (need <= 0) {
+				return base;
+			}
+			const first = getData(
+				item,
+				"F61",
+				injectionParameter(item, need, true),
+				"1:",
+			);
+			const achieved = first.minAwakeVigor;
+			if (Math.abs(achieved - FLOOR61) <= 0.25) {
+				return first;
+			}
+			const adjusted = need + (FLOOR61 - achieved);
+			if (adjusted <= 0) {
+				return first;
+			}
+			return getData(
+				item,
+				"F61",
+				injectionParameter(item, adjusted, true),
+				"2:",
+			);
+			});
 	// 回復隊なしの曲線：本隊自身の回復スキルが生む回復を、
 	// 受け手ごとに集めて回復イベントとして自然な曲線に入れる。
 	const received: number[] = new Array<number>(teamSize).fill(0);
 	team.forEach((source, sourceIndex) => {
+		if (args.maintain95Only) {
+			return;
+		}
 		const countA = dataA[sourceIndex]!.stats.skillCount;
 		if (countA <= 0) {
 			return;
@@ -5540,13 +5709,20 @@ export function calculateVigorMaintenanceResult(args: {
 	 * シナリオ1つぶんの本隊の内訳：チーム文脈スキルのボーナスを
 	 * 差し引いた必要数への上限なしLP割り当てと、割り当て日数で
 	 * 換算したメンバーごとの生産（きのみ・スキル）。
+	 * creditMembers が null でない場合は、他隊（鍋・チャンス・
+	 * 回復）のレシピ食材のあまりを必要量から差し引いて
+	 * 解き直し、浮いた日数の按分（マイナス稼働クレジット）も
+	 * あわせて返す。
 	 */
 	const scenarioMain = (
 		parameter: StrengthParameter,
 		dataList: PokedayMemberScenarioData[],
-	): VigorScenarioMain => {
+		creditMembers:
+			| readonly { ingredients: CollectedIngredient[] }[]
+			| null,
+	): { main: VigorScenarioMain; credit: SurplusWorkCredit } => {
 		if (recipe.ingredients.length === 0) {
-			return emptyMain;
+			return { main: emptyMain, credit: emptySurplusWorkCredit() };
 		}
 		const detailMaps: BoxDetailMaps = new Map(
 			team.map((item, index) => [item.id, dataList[index]!.detailMap]),
@@ -5565,12 +5741,134 @@ export function calculateVigorMaintenanceResult(args: {
 		const rates = dataList.map((data) =>
 			ingredientNames.map((name) => data.detailMap[name]?.total ?? 0),
 		);
-		const lp = calculateMinimumWorkDaysDetail(adjusted, rates);
+		let lp = calculateMinimumWorkDaysDetail(adjusted, rates);
+		// 他隊のあまり食材によるマイナス稼働クレジット：
+		// レシピ食材のあまりを必要量（ボーナス差し引き後の
+		// 正味）で頭打ちして差し引き、LPを解き直す。浮いた
+		// 日数は、食材ごとの限界日数（その食材の必要量だけを
+		// 減らしたときの本隊日数の減少 ÷ 減らした個数）を
+		// 重みに、集めたメンバーへ按分する（合計が実際の
+		// 浮いた日数に一致するよう正規化）。高効率のメンバーが
+		// 集めるはずだった食材ほど限界日数は小さく、低効率の
+		// メンバーの肩代わりほど大きくなるため、「誰の稼働を
+		// 置き換えたか」の重みがそのまま反映される。
+		let credit = emptySurplusWorkCredit();
+		if (creditMembers !== null && creditMembers.length > 0) {
+			const memberSurplus = creditMembers.map((member) =>
+				ingredientNames.map(
+					(name) =>
+						member.ingredients.find((entry) => entry.name === name)
+							?.count ?? 0,
+				),
+			);
+			const surplusTotals = ingredientNames.map((_, j) =>
+				memberSurplus.reduce((sum, counts) => sum + (counts[j] ?? 0), 0),
+			);
+			const reduction = adjusted.map((requirement, j) =>
+				Math.min(requirement, surplusTotals[j] ?? 0),
+			);
+			if (reduction.some((value) => value > 1e-9)) {
+				const reducedLp = calculateMinimumWorkDaysDetail(
+					adjusted.map(
+						(requirement, j) => requirement - (reduction[j] ?? 0),
+					),
+					rates,
+				);
+				if (reducedLp !== null) {
+					// クレジットなしでは集め切れなかった場合
+					// （lp が null）は、浮いた日数の基準が無いため
+					// 按分は 0 にし、解き直した日数だけを使う。
+					const savedDays =
+						lp === null
+							? 0
+							: Math.max(0, lp.totalDays - reducedLp.totalDays);
+					const marginalDays = reduction.map((value, j) => {
+						if (value <= 1e-9 || lp === null) {
+							return 0;
+						}
+						const onlyLp = calculateMinimumWorkDaysDetail(
+							adjusted.map((requirement, k) =>
+								k === j ? requirement - value : requirement,
+							),
+							rates,
+						);
+						return onlyLp === null
+							? 0
+							: Math.max(0, lp.totalDays - onlyLp.totalDays) / value;
+					});
+					let weights = memberSurplus.map((counts) =>
+						counts.reduce(
+							(sum, count, j) =>
+								sum + count * (marginalDays[j] ?? 0),
+							0,
+						),
+					);
+					let weightTotal = weights.reduce(
+						(sum, weight) => sum + weight,
+						0,
+					);
+					if (weightTotal <= 0 && savedDays > 0) {
+						// 限界日数が全て0になる退化ケースでは、
+						// あまり食材のエナジー量で按分する。
+						weights = memberSurplus.map((counts) =>
+							counts.reduce(
+								(sum, count, j) =>
+									sum +
+									count *
+										ingredientStrength[ingredientNames[j]!],
+								0,
+							),
+						);
+						weightTotal = weights.reduce(
+							(sum, weight) => sum + weight,
+							0,
+						);
+					}
+					const byMember = new Map<
+						object,
+						SurplusWorkCreditEntry
+					>();
+					creditMembers.forEach((member, index) => {
+						const usedIngredients: CollectedIngredient[] = [];
+						ingredientNames.forEach((name, j) => {
+							const total = surplusTotals[j] ?? 0;
+							if (total <= 0) {
+								return;
+							}
+							const used =
+								(memberSurplus[index]?.[j] ?? 0) *
+								((reduction[j] ?? 0) / total);
+							if (used > 1e-9) {
+								usedIngredients.push({ name, count: used });
+							}
+						});
+						const days =
+							weightTotal > 0
+								? (savedDays * (weights[index] ?? 0)) /
+									weightTotal
+								: 0;
+						if (days > 0 || usedIngredients.length > 0) {
+							byMember.set(member, {
+								days,
+								usedIngredients: usedIngredients.sort(
+									(a, b) => b.count - a.count,
+								),
+							});
+						}
+					});
+					credit = { savedDays, byMember };
+					lp = reducedLp;
+				}
+			}
+		}
 		if (lp === null) {
 			return {
-				...emptyMain,
-				teamSkillBonusEnergy: bonus.energyBonus,
-				teamSkillBonusEnergyByPokemon: bonus.energyBonusByPokemon,
+				main: {
+					...emptyMain,
+					teamSkillBonusEnergy: bonus.energyBonus,
+					teamSkillBonusEnergyByPokemon: bonus.energyBonusByPokemon,
+				},
+				credit,
 			};
 		}
 		// 届けた食材エナジー（合計表の料理按分の重み）：割り当て
@@ -5738,39 +6036,42 @@ export function calculateVigorMaintenanceResult(args: {
 		);
 		const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 		return {
-			totalDays: lp.totalDays,
-			workDaysByPokemon: lp.workDaysByPokemon,
-			berryEnergyByPokemon: dataList.map(
-				(data, index) =>
-					data.stats.berryStrength *
-					(lp.workDaysByPokemon[index] ?? 0),
-			),
-			skillEnergyByPokemon: dataList.map(
-				(data, index) =>
-					data.stats.skillEnergy *
-					(lp.workDaysByPokemon[index] ?? 0),
-			),
-			teamSkillBonusEnergy: bonus.energyBonus,
-			teamSkillBonusEnergyByPokemon: bonus.energyBonusByPokemon,
-			// 集めた食材（表示専用）：そのシナリオの供給マップ ×
-			// 割り当て日数。生産エナジーと同じ換算。
-			ingredientTotalsByPokemon: dataList.map((data, index) =>
-				collectedIngredientsOf({
-					detailMap: data.detailMap,
-					hours:
-						(lp.workDaysByPokemon[index] ?? 0) *
-						(awakeHours + asleepHours),
-					awakeHours,
-					asleepHours,
-				}),
-			),
-			deliveredIngredientEnergyByPokemon,
-			surplusIngredientsByPokemon,
-			deliveredIngredientsByPokemon,
-			skillIngredientsByPokemon,
-			skillRandomCountByPokemon,
-			skillBerryCountByPokemon,
-			helpingBonusEffectByPokemon,
+			credit,
+			main: {
+				totalDays: lp.totalDays,
+				workDaysByPokemon: lp.workDaysByPokemon,
+				berryEnergyByPokemon: dataList.map(
+					(data, index) =>
+						data.stats.berryStrength *
+						(lp.workDaysByPokemon[index] ?? 0),
+				),
+				skillEnergyByPokemon: dataList.map(
+					(data, index) =>
+						data.stats.skillEnergy *
+						(lp.workDaysByPokemon[index] ?? 0),
+				),
+				teamSkillBonusEnergy: bonus.energyBonus,
+				teamSkillBonusEnergyByPokemon: bonus.energyBonusByPokemon,
+				// 集めた食材（表示専用）：そのシナリオの供給マップ ×
+				// 割り当て日数。生産エナジーと同じ換算。
+				ingredientTotalsByPokemon: dataList.map((data, index) =>
+					collectedIngredientsOf({
+						detailMap: data.detailMap,
+						hours:
+							(lp.workDaysByPokemon[index] ?? 0) *
+							(awakeHours + asleepHours),
+						awakeHours,
+						asleepHours,
+					}),
+				),
+				deliveredIngredientEnergyByPokemon,
+				surplusIngredientsByPokemon,
+				deliveredIngredientsByPokemon,
+				skillIngredientsByPokemon,
+				skillRandomCountByPokemon,
+				skillBerryCountByPokemon,
+				helpingBonusEffectByPokemon,
+			},
 		};
 	};
 	// 必要回復量（下限ごと）と本隊の回復量 M。
@@ -6041,19 +6342,40 @@ export function calculateVigorMaintenanceResult(args: {
 				memberRecoveryOutput -
 				potCrewRecoveryCreditTotal,
 		);
+		const crewResult = solveCrew(remainder);
+		// マイナス稼働クレジットの対象は鍋隊・チャンス隊
+		// （呼び出し側から渡される）と、この下限の回復隊。
+		const creditMembers =
+			args.otherCrewSurplusMembers === undefined
+				? null
+				: [...args.otherCrewSurplusMembers, ...crewResult.crew];
+		const { main, credit } = scenarioMain(
+			bonusParameter,
+			dataList,
+			creditMembers,
+		);
 		return {
 			floor,
 			requiredRecovery,
 			remainder,
-			...solveCrew(remainder),
-			main: scenarioMain(bonusParameter, dataList),
+			...crewResult,
+			main,
+			surplusWorkCredit: credit,
 			achievedMinVigor,
 		};
 	};
-	const achievedMin61 =
-		dataF61.length === 0
+	const achievedMin61 = args.maintain95Only
+		? null
+		: dataF61.length === 0
 			? null
 			: Math.min(...dataF61.map((data) => data.minAwakeVigor));
+	const noCrew = args.maintain95Only
+		? { main: emptyMain, credit: emptySurplusWorkCredit() }
+		: scenarioMain(
+				scenarioParameterA,
+				dataN,
+				args.otherCrewSurplusMembers ?? null,
+			);
 	return {
 		hasTeam: true,
 		teamSize,
@@ -6065,13 +6387,11 @@ export function calculateVigorMaintenanceResult(args: {
 				? (args.potCrewRecoveryCredit?.members ?? [])
 				: [],
 		maintain95: buildFloor(95, dataB, scenarioParameterB, 100),
-		maintain61: buildFloor(
-			FLOOR61,
-			dataF61,
-			scenarioParameterA,
-			achievedMin61,
-		),
-		noCrewMain: scenarioMain(scenarioParameterA, dataN),
+		maintain61: args.maintain95Only
+			? emptyFloor(FLOOR61)
+			: buildFloor(FLOOR61, dataF61, scenarioParameterA, achievedMin61),
+		noCrewMain: noCrew.main,
+		noCrewSurplusWorkCredit: noCrew.credit,
 	};
 }
 
@@ -6112,8 +6432,12 @@ export function calculatePotVigorPair(args: {
 	pot: Parameters<typeof calculatePotCrewResult>[0];
 	vigor: Parameters<typeof calculateVigorMaintenanceResult>[0];
 }): { potResult: PotCrewResult; vigorResult: VigorMaintenanceResult } {
+	// マイナス稼働クレジット（otherCrewSurplusMembers）は
+	// チャンス隊の結果が確定してから applySurplusWorkCredit で
+	// 適用する。ここでは途中計算に混ざらないよう外す。
+	const { otherCrewSurplusMembers: _ignored, ...vigorArgs } = args.vigor;
 	const potBase = calculatePotCrewResult(args.pot);
-	const vigorBase = calculateVigorMaintenanceResult(args.vigor);
+	const vigorBase = calculateVigorMaintenanceResult(vigorArgs);
 	const helpParameter = args.vigor.helpParameter;
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 	// 要員1匹の、T 時間働いたときの推定発動回数（期待値）。
@@ -6228,7 +6552,7 @@ export function calculatePotVigorPair(args: {
 	const vigorResult =
 		recoveryTotal > 0
 			? calculateVigorMaintenanceResult({
-					...args.vigor,
+					...vigorArgs,
 					potCrewRecoveryCredit: {
 						total: recoveryTotal,
 						members: recoveryMembers,
@@ -6238,12 +6562,71 @@ export function calculatePotVigorPair(args: {
 	return { potResult, vigorResult };
 }
 
+/**
+ * 他隊のあまり食材によるマイナス稼働クレジットを、確定済みの
+ * 元気維持結果へ適用する。
+ *
+ * チャンス隊の結果は鍋隊の結果（マジカルフレイムの発生源）が
+ * 確定しないと出せないため、クレジットの適用は
+ * calculatePotVigorPair の後段で行う。鍋隊からの回復
+ * クレジットは pair で確定した量をそのまま引き継ぎ、
+ * 元気維持だけをクレジット込みで計算し直す（回復要員の
+ * 時間・鍋隊・チャンス隊の数字は変わらない）。対象になる
+ * 要員が誰もいない場合は、渡された結果をそのまま返す。
+ */
+export function applySurplusWorkCredit(args: {
+	/** 元気維持の計算引数（pair に渡したものと同じ）。 */
+	vigor: Parameters<typeof calculateVigorMaintenanceResult>[0];
+	/** pair で確定した元気維持結果（回復クレジットの引き継ぎ元）。 */
+	vigorResult: VigorMaintenanceResult;
+	/** 鍋隊・チャンス隊の要員結果（合計表に渡すのと同じオブジェクト）。 */
+	otherCrewSurplusMembers: readonly {
+		ingredients: CollectedIngredient[];
+	}[];
+}): VigorMaintenanceResult {
+	if (
+		!args.vigorResult.hasTeam ||
+		(args.otherCrewSurplusMembers.length === 0 &&
+			args.vigor.crew.length === 0)
+	) {
+		return args.vigorResult;
+	}
+	return calculateVigorMaintenanceResult({
+		...args.vigor,
+		potCrewRecoveryCredit: {
+			total: args.vigorResult.potCrewRecoveryCredit,
+			members: args.vigorResult.potCrewRecoveryMembers,
+		},
+		otherCrewSurplusMembers: args.otherCrewSurplusMembers,
+	});
+}
+
+/** すきま隊計算への入力（枠番号と枠ごとのモード選択つき）。 */
+export type FillerCrewMemberInput = {
+	item: PokemonBoxItem;
+	/** 保存上の枠番号（0始まり）。省略時は入力順。 */
+	slotIndex?: number;
+	/** モード選択。省略時は自動。 */
+	modeSelection?: FillerCrewModeSelection;
+};
+
 export type FillerCrewMemberResult = {
 	item: PokemonBoxItem;
+	/** 保存上の枠番号（0始まり）。 */
+	slotIndex: number;
+	/** その枠のモード選択（自動／手動固定）。 */
+	modeSelection: FillerCrewModeSelection;
+	/** 実際に採用されたモード（自動なら高い方）。 */
+	mode: FillerCrewMode;
+	/**
+	 * 採用モードの1時間あたりエナジー（24時間ぶん ÷ 24）。
+	 * 余り時間の充当優先順位はこの値の降順。
+	 */
+	energyPerHour: number;
 	/** この要員の稼働時間（時間、0〜24）。 */
 	hours: number;
 	/**
-	 * この要員のエナジー（モードで中身が変わる）。
+	 * この要員のエナジー（採用モードで中身が変わる）。
 	 * - "sneaky"：きのみエナジーのみ（スキル抽選なし）。
 	 * - "draw"：きのみ＋スキルエナジー＋隙間食材のエナジー。
 	 */
@@ -6253,13 +6636,13 @@ export type FillerCrewMemberResult = {
 	/** エナジーのうち、スキル分（合計表用）。 */
 	skillEnergy: number;
 	/**
-	 * うち鍋の隙間食材ぶんのエナジー（モード "draw" のみ。
+	 * うち鍋の隙間食材ぶんのエナジー（採用モード "draw" のみ。
 	 * "sneaky" では食材を拾わないので 0）。
 	 */
 	ingredientEnergy: number;
 	/**
 	 * 稼働時間ぶんに集める食材（合計表の表示専用）。
-	 * モード "draw" のみ中身があり、"sneaky" では食材を
+	 * 採用モード "draw" のみ中身があり、"sneaky" では食材を
 	 * 集めないので空。
 	 */
 	ingredients: CollectedIngredient[];
@@ -6275,15 +6658,16 @@ export type FillerCrewMemberResult = {
 export type FillerCrewResult = {
 	/** 余り時間（人日）。本隊の日数が出ないとき null。 */
 	remainingDays: number | null;
-	/** 計算モード。 */
-	mode: FillerCrewMode;
-	/** メンバーごとの結果（クルーの並び順）。 */
+	/**
+	 * メンバーごとの結果。枠順ではなく、採用モードの
+	 * 1時間あたりエナジーが高い順（＝充当優先順）。
+	 */
 	members: FillerCrewMemberResult[];
 	/** 要員が埋めた合計日数（人日）。 */
 	totalDays: number;
-	/** 要員合計のエナジー（モードに応じた定義）。 */
+	/** 要員合計のエナジー（各員の採用モードに応じた定義）。 */
 	totalReferenceEnergy: number;
-	/** うち鍋の隙間食材ぶんのエナジー合計（モード "draw" のみ）。 */
+	/** うち鍋の隙間食材ぶんのエナジー合計（採用モード "draw" のみ）。 */
 	totalIngredientEnergy: number;
 };
 
@@ -6297,10 +6681,14 @@ export type FillerCrewResult = {
  * 合計サマリーと同じ数え方（数えた枠の日数の合計を5から
  * 引いたもの）で求めて渡す。
  *
- * - 要員は最大2匹。余り時間を先頭から順に埋める：1匹あたり
- *   上限は1人日（起きている時間＋寝ている時間 = 24時間相当）
- *   で、2匹目は残りを受け持つ。余りが0なら全員稼働なし。
- * - エナジーの数え方はモードで切り替わる（枠全体で1つ）。
+ * - 要員は最大2匹。モードは枠ごとに選べる（自動／いつのまに
+ *   育成／抽選する）。自動は、そのポケモンの両モードの
+ *   24時間エナジーを比べ、高い方を採用する。手動固定は
+ *   自動より優先する。
+ * - 余り時間の充当は枠順ではなく、採用モードの1時間あたり
+ *   エナジー（24時間ぶん ÷ 24）が高い順。高い方が先に
+ *   最大24時間まで受け持ち、なお余れば次が受け持つ。
+ * - エナジーの数え方は採用モードで切り替わる。
  *   - "sneaky"（いつのまに育成・きのみだけ、本家同様）：
  *     食材抽選もスキル抽選もなく、おてつだいは全部きのみに
  *     なる。きのみエナジー = 稼働時間内のおてつだい回数
@@ -6323,8 +6711,8 @@ export type FillerCrewResult = {
  * - おてつだいボーナスは他の要員枠と同じく、クルー内の
  *   所持者数で数えて適用する（本隊の人数は持ち込まない）。
  *   独立した参考枠組みで、見出しの数字・供給には一切
- *   入らない（すきま隊の要員の自動選択には、モードごとの
- *   エナジーレートが selectRecipeCrews の物差しとして
+ *   入らない（すきま隊の要員の自動選択には、自動で選ばれる
+ *   モードのエナジーレートが selectRecipeCrews の物差しとして
  *   使われる）。
  * - 対象ポケモンの制限は設けない（直接エナジーを稼ぐ役の
  *   ため、スキル種別では絞らない）。
@@ -6332,53 +6720,52 @@ export type FillerCrewResult = {
 export function calculateFillerCrewResult(args: {
 	/** 余り時間（人日）。本隊の日数が出ないとき null。 */
 	remainingDays: number | null;
-	/** すきま隊の要員（最大2匹）。 */
-	crew: PokemonBoxItem[];
+	/** すきま隊の要員（最大2匹。枠ごとのモード選択つき）。 */
+	crew: readonly (PokemonBoxItem | FillerCrewMemberInput)[];
 	helpParameter: StrengthParameter;
-	/** 計算モード。省略時は既定の "sneaky"。 */
-	mode?: FillerCrewMode;
+	/**
+	 * 全員共通のモード選択（従来呼び出し用）。枠ごとの指定が
+	 * ある場合はそちらが優先する。省略時は自動。
+	 */
+	mode?: FillerCrewModeSelection;
 	/**
 	 * レシピ側の計算条件（フィールドボーナス・イベント用）。
-	 * モード "draw" の隙間食材エナジーの倍率に使う。省略時は
+	 * 採用モード "draw" の隙間食材エナジーの倍率に使う。省略時は
 	 * 倍率なし（フィールドボーナス0・イベントなし相当）。
 	 */
 	dishParameter?: StrengthParameter;
 }): FillerCrewResult {
-	const eligible = args.crew.slice(0, FILLER_TEAM_SIZE);
+	const inputs: Required<FillerCrewMemberInput>[] = args.crew
+		.slice(0, FILLER_TEAM_SIZE)
+		.map((entry, index) =>
+			entry instanceof PokemonBoxItem
+				? {
+						item: entry,
+						slotIndex: index,
+						modeSelection:
+							args.mode ?? DEFAULT_FILLER_MODE_SELECTION,
+					}
+				: {
+						item: entry.item,
+						slotIndex: entry.slotIndex ?? index,
+						modeSelection:
+							entry.modeSelection ??
+							args.mode ??
+							DEFAULT_FILLER_MODE_SELECTION,
+					},
+		);
 	// おてつだいボーナスはクルー内の所持者数で数える（本隊の
 	// 人数は持ち込まない）。すきま隊の要員は余り時間を順に埋める
 	// モデルだが、ボーナスは隊として一緒にいる前提で全員に
 	// 人数分を適用する（他の要員枠と同じ扱い）。
-	const crewHelpBonusCount = countTeamHelpingBonus(eligible);
+	const crewHelpBonusCount = countTeamHelpingBonus(
+		inputs.map((input) => input.item),
+	);
 	const { remainingDays } = args;
-	const mode = args.mode ?? DEFAULT_FILLER_MODE;
-	const emptyMembers: FillerCrewMemberResult[] = eligible.map((item) => ({
-		item,
-		hours: 0,
-		referenceEnergy: 0,
-		berryEnergy: 0,
-		skillEnergy: 0,
-		ingredientEnergy: 0,
-		ingredients: [],
-		skillIngredients: [],
-		skillRandomCount: 0,
-		skillBerryCount: 0,
-	}));
-	if (remainingDays === null) {
-		return {
-			remainingDays: null,
-			mode,
-			members: emptyMembers,
-			totalDays: 0,
-			totalReferenceEnergy: 0,
-			totalIngredientEnergy: 0,
-		};
-	}
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(
 		args.helpParameter,
 	);
 	const dayHours = awakeHours + asleepHours;
-	const remainingHours = Math.max(0, remainingDays) * dayHours;
 	// 隙間食材のエナジーにかける倍率：本家の料理エナジーは
 	// 「（レシピ分＋追加食材分）の合計 × フィールドボーナス
 	// × イベントボーナス」で、追加食材にも同じ倍率がかかる。
@@ -6399,24 +6786,30 @@ export function calculateFillerCrewResult(args: {
 				((total - awakeValue) * Math.max(0, hours - awakeHours)) /
 					asleepHours
 			: (total * hours) / dayHours;
-	const members: FillerCrewMemberResult[] = eligible.map((item, index) => {
-		const hours = Math.min(
-			dayHours,
-			Math.max(0, remainingHours - dayHours * index),
-		);
+
+	type MemberEnergy = Omit<
+		FillerCrewMemberResult,
+		"item" | "slotIndex" | "modeSelection" | "mode" | "energyPerHour"
+	>;
+	const emptyEnergy = (hours: number): MemberEnergy => ({
+		hours,
+		referenceEnergy: 0,
+		berryEnergy: 0,
+		skillEnergy: 0,
+		ingredientEnergy: 0,
+		ingredients: [],
+		skillIngredients: [],
+		skillRandomCount: 0,
+		skillBerryCount: 0,
+	});
+	/** 指定モード・指定稼働時間での1匹ぶんのエナジー内訳。 */
+	const memberEnergyAt = (
+		item: PokemonBoxItem,
+		mode: FillerCrewMode,
+		hours: number,
+	): MemberEnergy => {
 		if (hours <= 0) {
-			return {
-				item,
-				hours: 0,
-				referenceEnergy: 0,
-				berryEnergy: 0,
-				skillEnergy: 0,
-				ingredientEnergy: 0,
-				ingredients: [],
-				skillIngredients: [],
-				skillRandomCount: 0,
-				skillBerryCount: 0,
-			};
+			return emptyEnergy(0);
 		}
 		if (mode === "sneaky") {
 			// いつのまに育成：全部きのみ。スキル抽選もないので
@@ -6429,16 +6822,9 @@ export function calculateFillerCrewResult(args: {
 				crewHelpBonusCount,
 			);
 			return {
-				item,
-				hours,
+				...emptyEnergy(hours),
 				referenceEnergy: berryEnergy,
 				berryEnergy,
-				skillEnergy: 0,
-				ingredientEnergy: 0,
-				ingredients: [],
-				skillIngredients: [],
-				skillRandomCount: 0,
-				skillBerryCount: 0,
 			};
 		}
 		// モード "draw"：通常の抽選。きのみ＋スキルは参考
@@ -6537,7 +6923,6 @@ export function calculateFillerCrewResult(args: {
 						hours,
 					);
 		return {
-			item,
 			hours,
 			referenceEnergy: berrySkillEnergy + ingredientEnergy,
 			berryEnergy: split.berry,
@@ -6548,10 +6933,70 @@ export function calculateFillerCrewResult(args: {
 			skillRandomCount,
 			skillBerryCount,
 		};
+	};
+
+	// まず各員の採用モードとレートを確定する。自動は両モードの
+	// 24時間エナジーを比べ、手動固定はそのモードの値だけを使う。
+	// 余り時間が定義できない場合も、採用モード表示のために確定する。
+	const prepared = inputs.map((input, inputIndex) => {
+		let mode: FillerCrewMode;
+		let fullDay: MemberEnergy;
+		if (input.modeSelection === "auto") {
+			const sneaky = memberEnergyAt(input.item, "sneaky", dayHours);
+			const draw = memberEnergyAt(input.item, "draw", dayHours);
+			if (draw.referenceEnergy > sneaky.referenceEnergy) {
+				mode = "draw";
+				fullDay = draw;
+			} else {
+				mode = "sneaky";
+				fullDay = sneaky;
+			}
+		} else {
+			mode = input.modeSelection;
+			fullDay = memberEnergyAt(input.item, mode, dayHours);
+		}
+		return {
+			input,
+			inputIndex,
+			mode,
+			fullDay,
+			energyPerHour: dayHours > 0 ? fullDay.referenceEnergy / dayHours : 0,
+		};
+	});
+	// 充当優先順：採用モードの時給換算が高い順。同点は枠順。
+	const ordered = [...prepared].sort(
+		(a, b) =>
+			b.energyPerHour - a.energyPerHour ||
+			a.input.slotIndex - b.input.slotIndex ||
+			a.inputIndex - b.inputIndex,
+	);
+	const remainingHours =
+		remainingDays === null ? 0 : Math.max(0, remainingDays) * dayHours;
+	const members: FillerCrewMemberResult[] = ordered.map((entry, index) => {
+		const hours =
+			remainingDays === null
+				? 0
+				: Math.min(
+						dayHours,
+						Math.max(0, remainingHours - dayHours * index),
+					);
+		const energy =
+			hours <= 0
+				? emptyEnergy(0)
+				: hours === dayHours
+					? entry.fullDay
+					: memberEnergyAt(entry.input.item, entry.mode, hours);
+		return {
+			item: entry.input.item,
+			slotIndex: entry.input.slotIndex,
+			modeSelection: entry.input.modeSelection,
+			mode: entry.mode,
+			energyPerHour: entry.energyPerHour,
+			...energy,
+		};
 	});
 	return {
 		remainingDays,
-		mode,
 		members,
 		totalDays:
 			members.reduce((sum, member) => sum + member.hours, 0) / dayHours,
@@ -6613,6 +7058,10 @@ export type AutoCrewCandidates = {
 		item: PokemonBoxItem;
 		sneakyEnergyPerDay: number;
 		drawEnergyPerDay: number;
+		/** 自動で選ばれるモード（両モードの高い方）。 */
+		autoMode: FillerCrewMode;
+		/** 自動で選ばれるモードの24時間エナジー（自動編成の物差し）。 */
+		autoEnergyPerDay: number;
 	}[];
 };
 
@@ -6687,11 +7136,14 @@ export function prepareAutoCrewCandidates(args: {
 				ingredientStrength[name as IngredientName] *
 				dishRate;
 		}
+		const drawEnergyPerDay =
+			stats.berryStrength + stats.skillEnergy + ingredientEnergy;
 		filler.push({
 			item,
 			sneakyEnergyPerDay,
-			drawEnergyPerDay:
-				stats.berryStrength + stats.skillEnergy + ingredientEnergy,
+			drawEnergyPerDay,
+			autoMode: drawEnergyPerDay > sneakyEnergyPerDay ? "draw" : "sneaky",
+			autoEnergyPerDay: Math.max(sneakyEnergyPerDay, drawEnergyPerDay),
 		});
 	}
 	return { pot, chance, vigor, filler };
@@ -6741,9 +7193,12 @@ function crewActivationsAt(
  *    最小ののべ人日でまかなう単体またはペア。残りが0以下の
  *    場合は空。24時間でも届かない場合は不足ポイントが
  *    最小の組み合わせを選ぶ。
- * 4. すきま隊：95維持シナリオの本隊日数と各隊の使用日数の
- *    合計を5人日から引いた余り時間を、現在のモードの
- *    24時間ぶんの参考エナジーが大きい順に最大2匹で埋める。
+ * 4. すきま隊：95維持シナリオの本隊日数（鍋・チャンス・回復の
+ *    各隊のレシピ食材あまりによるマイナス稼働で減った後の
+ *    日数）と各隊の使用日数の合計を5人日から引いた余り時間を、
+ *    各候補が自動で選ぶ
+ *    モード（両モードの高い方）の24時間エナジーが大きい順に
+ *    最大2匹で埋める。
  *    余り時間が無い場合・本隊の日数が出ない場合は空。
  *
  * 隊をまたいだ同じポケモンの重複は、手動選択と同様に許す
@@ -6771,8 +7226,6 @@ export function selectRecipeCrews(args: {
 	isGoodCampTicketSet: boolean;
 	/** チャンス隊の目標発動回数（レシピごとの保存値）。 */
 	chanceTargetActivations: number;
-	/** すきま隊の現在のモード（レシピごとの保存値）。 */
-	fillerMode: FillerCrewMode;
 	/** 元気維持のシナリオ計算のキャッシュ（呼び出し側で使い回す）。 */
 	vigorDataCache?: Map<string, PokedayMemberScenarioData>;
 }): {
@@ -7012,9 +7465,9 @@ export function selectRecipeCrews(args: {
 			members: [],
 		},
 		dataCache: args.vigorDataCache,
+		maintain95Only: true,
 	});
 	let vigorCrew: PokemonBoxItem[] = [];
-	let vigorUsedDays = 0;
 	const remainder95 = vigorBase.maintain95.remainder;
 	if (remainder95 > 0 && candidates.vigor.length > 0 && team.length > 0) {
 		let best: {
@@ -7072,28 +7525,70 @@ export function selectRecipeCrews(args: {
 			}
 		}
 		vigorCrew = best?.crew ?? [];
-		vigorUsedDays = best?.crewDays ?? 0;
 	}
 
 	// ---- 4. すきま隊 ----
+	// 余り時間は表示計算と同じ会計で出す：鍋・チャンス・回復の
+	// 各隊が集めたレシピ食材のあまりは本隊の必要量を肩代わり
+	// して本隊日数を減らす（マイナス稼働）ため、浮いた分だけ
+	// 余り時間が増える。選んだ隊の実結果でクレジットを適用
+	// してから余り時間を決める（クレジット前の日数で決めると
+	// 浮いた分がすきま隊選定に反映されない）。
 	let fillerCrew: PokemonBoxItem[] = [];
-	const mainDays95 = vigorBase.maintain95.main.totalDays;
+	const chanceResult =
+		chanceCrew.length > 0
+			? calculateChanceCrewResult({
+					finalEnergy: args.finalEnergy,
+					crew: chanceCrew,
+					targetActivations: args.chanceTargetActivations,
+					helpParameter,
+					mainTeamChance: mainResult.mainTeamChanceSources,
+					potTeamChance: potResult.mysticalFireChanceSources,
+				})
+			: null;
+	const vigorArgs = {
+		team,
+		recipe: args.teamRecipe,
+		mealCount: args.mealCount,
+		finalEnergy: args.finalEnergy,
+		helpParameter,
+		crew: vigorCrew,
+		potCrewRecoveryCredit: {
+			total: potRecoveryCredit,
+			members: [] as VigorPotCreditMember[],
+		},
+		dataCache: args.vigorDataCache,
+		maintain95Only: true,
+	};
+	const vigorCredited = applySurplusWorkCredit({
+		vigor: vigorArgs,
+		vigorResult: calculateVigorMaintenanceResult(vigorArgs),
+		otherCrewSurplusMembers: [
+			...potResult.members,
+			...(chanceResult?.members ?? []),
+		],
+	});
+	const mainDays95 = vigorCredited.maintain95.main.totalDays;
 	if (mainDays95 !== null) {
 		const potUsedDays =
 			potResult.members.reduce((sum, member) => sum + member.hours, 0) /
 			dayHours;
-		const usedDays =
-			mainDays95 + potUsedDays + chanceUsedDays + vigorUsedDays;
+		const chanceDays =
+			chanceResult !== null
+				? chanceResult.totalCrewHours / dayHours
+				: chanceUsedDays;
+		const vigorDays =
+			vigorCredited.maintain95.crew.reduce(
+				(sum, member) => sum + member.hours,
+				0,
+			) / dayHours;
+		const usedDays = mainDays95 + potUsedDays + chanceDays + vigorDays;
 		const leftoverDays = Math.max(0, 5 - usedDays);
 		if (leftoverDays > 0) {
-			const key =
-				args.fillerMode === "sneaky"
-					? "sneakyEnergyPerDay"
-					: "drawEnergyPerDay";
 			fillerCrew = candidates.filler
-				.filter((candidate) => candidate[key] > 0)
+				.filter((candidate) => candidate.autoEnergyPerDay > 0)
 				.slice()
-				.sort((a, b) => b[key] - a[key])
+				.sort((a, b) => b.autoEnergyPerDay - a.autoEnergyPerDay)
 				.slice(0, FILLER_TEAM_SIZE)
 				.map((candidate) => candidate.item);
 		}
@@ -7113,6 +7608,10 @@ export type CombinedTableRole =
 /** 合計表の1行（ポケモン1匹ぶん）。 */
 export type CombinedTableRow = {
 	role: CombinedTableRole;
+	/** すきま隊の行だけ：実際に採用されたモード。 */
+	fillerMode?: FillerCrewMode;
+	/** すきま隊の行だけ：枠のモード選択（自動／手動固定）。 */
+	fillerModeSelection?: FillerCrewModeSelection;
 	/** 対象ポケモン。 */
 	item: PokemonBoxItem;
 	/** メインスキル名（英語キー。スキル欄に併記する表示用）。 */
@@ -7136,9 +7635,12 @@ export type CombinedTableRow = {
 	/**
 	 * あまり食材エナジー：その行の稼働時間に集めた食材のうち
 	 * 料理に使われなかった分を、隙間食材と同じ評価（食材の
-	 * 素のエナジー × 料理倍率）で数えたもの。全行が対象で、
-	 * 本隊は必要数を超えた分だけ、他隊は全量、すきま隊の
-	 * 「いつのまに育成」は 0。
+	 * 素のエナジー × 料理倍率）で数えたもの。本隊は必要数を
+	 * 超えた分だけ（レシピ食材の余りも含む）、すきま隊は
+	 * 集めた全量（同）、鍋・チャンス・回復の各要員は
+	 * レシピ外のあまりと、必要量の頭打ちを超えたレシピ食材
+	 * のあまりだけ（頭打ち以内のレシピ食材はマイナス稼働に
+	 * 換算するため数えない）。すきま隊の「いつのまに育成」は 0。
 	 */
 	ingredientEnergy: number;
 	/** 料理エナジーの配分（本隊のみ。大成功10%期待値込み）。 */
@@ -7159,9 +7661,36 @@ export type CombinedTableRow = {
 	/**
 	 * あまり食材の内訳（個数。あまり食材欄の表示用）：
 	 * ingredientEnergy と対になる量（本隊は必要数を超えた分、
-	 * 他隊は集めた全量、すきま隊「いつのまに育成」は空）。
+	 * すきま隊は集めた全量、鍋・チャンス・回復の各要員は
+	 * レシピ外＋頭打ちを超えたレシピ食材のあまり。
+	 * すきま隊「いつのまに育成」は空）。
 	 */
 	surplusIngredients: CollectedIngredient[];
+	/**
+	 * レシピ食材のあまりのうち、料理列にカッコで参考表示する
+	 * 分（個数）：鍋・チャンス・回復の各要員は本隊の必要量の
+	 * 肩代わりに使われた分（「料理に使用」としてあまり食材欄
+	 * にも分けて出す）、すきま隊はレシピ食材のあまり全量。
+	 * 本隊行には付けない（本隊のあまりは料理としては計算
+	 * せず、隙間食材の計上のみ）。
+	 */
+	recipeSurplusIngredients: CollectedIngredient[];
+	/**
+	 * recipeSurplusIngredients の全盛り換算値（参考表示専用）：
+	 * 料理列と同じ単価（レシピボーナス・レベルボーナス・
+	 * フィールド倍率・大成功10%込みの最終エナジー ÷ 必要
+	 * 食材エナジー合計）で換算したもの。合計・効率には
+	 * 入れない（すきま隊は鍋の隙間食材として計上済みの分と
+	 * 二重に足さないための参考値）。
+	 */
+	recipeSurplusEnergy: number;
+	/**
+	 * マイナス稼働（日数）：他隊のあまり食材が本隊の稼働を
+	 * 減らした分のうち、この行に按分された量。鍋・チャンス・
+	 * 回復の各要員だけが対象で、本隊・すきま隊は 0。
+	 * 行の効率の分母は days からこれを引いた日数になる。
+	 */
+	surplusWorkCreditDays: number;
 	/**
 	 * 料理に充当した食材（個数。料理欄の表示用。本隊のみ）：
 	 * 届けた量に食材ごとの頭打ち倍率を掛けたもの。
@@ -7178,7 +7707,10 @@ export type CombinedTableRow = {
 	total: number;
 	/** 稼働日数（人日）。出せないとき null。 */
 	days: number | null;
-	/** 稼働効率（合計 ÷ 日数）。日数が 0・null のとき null。 */
+	/**
+	 * 稼働効率（合計 ÷（日数 − マイナス稼働））。
+	 * 相殺後の日数が 0 以下・null のとき null。
+	 */
 	efficiency: number | null;
 	/**
 	 * その枠の稼働時間ぶんに集める食材（表示専用・読み出し
@@ -7274,8 +7806,8 @@ function berryDisplayInfoCache(helpParameter: StrengthParameter) {
  * すきま隊の表示用：バースト所持者のスキルエナジーを、その日の
  * 編成平均（合計表の主表＝95維持と同じ日の割り当て時間の
  * プール）で評価し直したすきま隊結果を返す。対象がいなければ
- * 渡された結果をそのまま返す。「いつのまに育成」モードは
- * スキルエナジーが 0 のため変わらない。
+ * 渡された結果をそのまま返す。「いつのまに育成」を採用した
+ * 要員はスキルエナジーが 0 のため変わらない（枠ごとに判定）。
  */
 export function adjustFillerCrewBerryBurst(args: {
 	filler: FillerCrewResult;
@@ -7410,29 +7942,38 @@ export type CombinedScenarioTable = {
  *   実編成で評価した値で、合計表とは別になる）。所持者
  *   以外に稼働ポケモンがいないシナリオでは、従来の自動
  *   編成の値のまま。
- * - あまり食材エナジーは全行が対象：その行の稼働時間に
- *   集めた食材のうち料理に使われなかった分を、すきま隊の
- *   隙間食材と同じ評価（食材の素のエナジー × 料理倍率
- *   ＝フィールドボーナス・イベントの料理倍率込み）で
- *   数える。本隊は必要数に充当された分が料理エナジー側で
- *   数えられているため、必要数を超えて集まった分だけを
- *   数え（二重計上しない）、付与分の余りも按分と同じく
- *   発動者に帰属させる。鍋・チャンス・回復の各要員は
- *   集めた食材が料理に使われないため全量があまり食材に
- *   なる。すきま隊は従来どおり（「抽選する」は全量、
- *   「いつのまに育成」は食材を集めないので 0）。この分、
- *   合計表の総エナジー・総合効率は従来（他隊の食材生産を
- *   数えなかった頃）より増える。
+ * - あまり食材の会計は隊で分かれる。鍋・チャンス・回復の
+ *   各要員が集めたレシピ食材のあまりは、エナジー換算せず
+ *   本隊の必要量から差し引いて本隊日数を減らし、浮いた
+ *   日数を集めた要員へ「マイナス稼働」として按分する
+ *   （元気維持側で計算済みの surplusWorkCredit を使う。
+ *   必要量の頭打ちを超えた分は対象外）。レシピ外のあまりと
+ *   頭打ちを超えた分は、すきま隊の隙間食材と同じ評価
+ *   （食材の素のエナジー × 料理倍率＝フィールドボーナス・
+ *   イベントの料理倍率込み）であまり食材エナジーとして
+ *   数える。本隊のあまり（必要数を超えて集まった分。充当量
+ *   は料理エナジー側で数えるため二重計上しない。付与分の
+ *   余りも按分と同じく発動者に帰属）と、すきま隊のあまり
+ *   （採用モードどおり。「抽選する」は全量、「いつのまに
+ *   育成」は食材を集めないので 0）は、レシピ食材分も含めて
+ *   従来どおり隙間食材の評価で数える（すきま隊のあまりで
+ *   本隊を減らすと、余り時間が増えてすきま隊がもっと集める
+ *   循環になるため）。
+ * - レシピ食材のあまりは、料理列にカッコで参考表示する：
+ *   個数と、料理列と同じ単価（最終エナジー÷必要食材
+ *   エナジー合計。全盛り）で換算した値を併記するが、合計・
+ *   効率には入れない（すきま隊は隙間食材として計上済みの
+ *   分と二重に足さない）。鍋・チャンス・回復の各要員は
+ *   肩代わりに使われた分だけをカッコに出し、あまり食材欄
+ *   でも「料理に使用」として分けて出す。本隊行にはカッコ
+ *   表示を付けない（本隊のあまりは料理としては計算しない）。
  * - 「集めた食材」は表示専用の読み出しで、各行にその枠の
  *   稼働時間ぶんの食材獲得数（通常おてつだいの食材＋スキル
  *   食材、その枠のパラメータ・おてつだいボーナス適用後の
- *   レート）を付ける。本隊の必要数や他の数字には一切
- *   影響しない。他隊が集めた食材を本隊の必要数に充当する
- *   こともしない。すきま隊の「いつのまに育成」モードは食材を
- *   集めないので空になる。スキル（メンバ依存）の付与
+ *   レート）を付ける。すきま隊で「いつのまに育成」を採用した
+ *   要員は食材を集めないので空になる。スキル（メンバ依存）の付与
  *   おてつだいで得る食材は、発生源がスキル効果のため
- *   行には付けない（あまり食材エナジーの帰属計算には
- *   発動者の集めた分として含める）。
+ *   行には付けない。
  * - 表示用の内訳（どの数字にも影響しない）：スキル欄には
  *   その行のスキルで生まれるもの（スキル食材の固定分＋
  *   帰属した付与分、ランダム分の個数、きのみバースト系の
@@ -7447,12 +7988,18 @@ export type CombinedScenarioTable = {
  * 日数の数え方：
  * - 本隊はシナリオごとの上限なしLP割り当て日数（元気維持の
  *   枠組みと同じ物差し。見出しの24時間上限ありの稼働日数
- *   とは一致しない場合がある）。
+ *   とは一致しない場合がある）。他隊のあまり食材の
+ *   マイナス稼働クレジットが適用されている場合は、差し引き
+ *   後の日数になる。
  * - 要員は「稼働時間 ÷ 24」。到達不能な要員も24時間働いた
  *   ものとして数える（旧サマリーでは合計から除いていた）。
- * - 合計稼働日数は5人日を超えてもそのまま出し、超えて
- *   いるかどうかを exceedsFiveDays で示す。総合効率は
- *   超過していてもそのまま計算する（分母が増えるだけ）。
+ *   行の効率の分母は、マイナス稼働を相殺した日数。
+ * - 合計稼働日数は行の日数の合計（減った本隊日数＋他隊の
+ *   実稼働＋すきま隊稼働。マイナス稼働は本隊日数の減少として
+ *   既に織り込み済みなので二重に引かない）。5人日を超えても
+ *   そのまま出し、超えているかどうかを exceedsFiveDays で
+ *   示す。総合効率は超過していてもそのまま計算する
+ *   （分母が増えるだけ）。
  * - 本隊が集め切れない（LPが解けない）シナリオでは、
  *   料理エナジーを数えず、合計日数・総合効率は null。
  *
@@ -7467,6 +8014,13 @@ export function calculateCombinedTables(args: {
 	/** レシピの最終エナジー（1食分）。 */
 	finalEnergy: number;
 	mealCount: 1 | 3;
+	/**
+	 * レシピの必要食材（1食分。元気維持の計算に使ったレシピと
+	 * 同じもの）。あまり食材のレシピ／レシピ外の切り分けと、
+	 * カッコ参考表示の換算単価（最終エナジー÷必要食材
+	 * エナジー合計）に使う。
+	 */
+	recipeIngredients: readonly { name: IngredientName; count: number }[];
 	/** 大成功期待値込みの料理エナジー合計（1日分）。 */
 	greatSuccessExpectedEnergy: number;
 	/** おてつだい条件（きのみ単価とバースト内訳の算出に使う）。 */
@@ -7482,6 +8036,11 @@ export function calculateCombinedTables(args: {
 	chance: ChanceCrewResult;
 	/** シナリオごとのすきま隊の結果（余り時間はシナリオごとに違う）。 */
 	fillers: Record<CombinedScenario, FillerCrewResult>;
+	/**
+	 * 作るシナリオ（省略時は3つ全部）。重い自動編成の評価では
+	 * ["maintain95"] だけを渡して残りの表構築を省く。
+	 */
+	scenarios?: readonly CombinedScenario[];
 }): CombinedScenarioTable[] {
 	const { team, finalEnergy, mealCount, chance } = args;
 	const unitPriceOf = berryUnitPriceCache(args.helpParameter);
@@ -7506,6 +8065,40 @@ export function calculateCombinedTables(args: {
 		);
 	const cookingBaseTotal = finalEnergy * mealCount;
 	const cookingExpectedTotal = args.greatSuccessExpectedEnergy;
+	// レシピ食材の切り分けと、カッコ参考表示の換算単価
+	// （料理列と同じ単価：大成功10%期待値込みの最終エナジー
+	// ÷ 必要食材エナジー合計。レシピボーナス・レベル
+	// ボーナス・フィールド倍率が全部乗った「全盛り」の単価）。
+	const recipeIngredientNames = new Set(
+		args.recipeIngredients.map((ingredient) => ingredient.name),
+	);
+	const requirementEnergyTotal = args.recipeIngredients.reduce(
+		(sum, ingredient) =>
+			sum +
+			ingredient.count * mealCount * ingredientStrength[ingredient.name],
+		0,
+	);
+	const recipeSurplusUnitPrice =
+		requirementEnergyTotal > 0
+			? cookingExpectedTotal / requirementEnergyTotal
+			: 0;
+	/** レシピ食材のあまり（個数）→ カッコ参考表示の全盛り換算値。 */
+	const recipeSurplusEnergyOf = (
+		ingredients: CollectedIngredient[],
+	): number =>
+		ingredients.reduce(
+			(sum, entry) =>
+				sum +
+				entry.count *
+					ingredientStrength[entry.name] *
+					recipeSurplusUnitPrice,
+			0,
+		);
+	/** あまり食材のうちレシピ食材分だけを切り出す。 */
+	const recipePartOf = (
+		ingredients: CollectedIngredient[],
+	): CollectedIngredient[] =>
+		ingredients.filter((entry) => recipeIngredientNames.has(entry.name));
 	// 本隊のチャンス持ちごとの配分ウェイト（確率上昇 × 発動回数）。
 	const mainChanceWeights = new Map<PokemonBoxItem, number>();
 	for (const member of chance.mainTeamMembers) {
@@ -7544,6 +8137,7 @@ export function calculateCombinedTables(args: {
 		vigorCrew: VigorCrewMemberResult[],
 		vigorCrewFeasible: boolean | null,
 		filler: FillerCrewResult,
+		credit: SurplusWorkCredit,
 	): CombinedScenarioTable => {
 		const rows: CombinedTableRow[] = [];
 		const mainDays = main.totalDays;
@@ -7636,12 +8230,15 @@ export function calculateCombinedTables(args: {
 				(main.teamSkillBonusEnergyByPokemon[index] ?? 0) +
 				gain;
 			// あまり食材：必要数を超えて集まった分だけ
-			// （充当量は料理按分の重みと対になる量）。
-			const ingredient = surplusEnergyOf(
+			// （充当量は料理按分の重みと対になる量）。本隊の
+			// あまりはレシピ食材分も含めて従来どおり隙間食材の
+			// 評価で数え、カッコの参考表示も付けない
+			// （料理としては計算しない）。
+			const surplus =
 				mainDays === null
 					? []
-					: (main.surplusIngredientsByPokemon[index] ?? []),
-			);
+					: (main.surplusIngredientsByPokemon[index] ?? []);
+			const ingredient = surplusEnergyOf(surplus);
 			const total = berry + skill + ingredient + cooking;
 			const berryInfo = berryInfoOf(item);
 			rows.push({
@@ -7667,10 +8264,11 @@ export function calculateCombinedTables(args: {
 					mainDays === null
 						? 0
 						: (main.skillBerryCountByPokemon[index] ?? 0),
-				surplusIngredients:
-					mainDays === null
-						? []
-						: (main.surplusIngredientsByPokemon[index] ?? []),
+				surplusIngredients: surplus,
+				// 本隊行にはカッコ参考表示を付けない。
+				recipeSurplusIngredients: [],
+				recipeSurplusEnergy: 0,
+				surplusWorkCreditDays: 0,
 				appliedIngredients:
 					mainDays === null
 						? []
@@ -7708,49 +8306,92 @@ export function calculateCombinedTables(args: {
 		);
 		const pushCrewRow = (
 			role: CombinedTableRole,
-			item: PokemonBoxItem,
-			berry: number,
-			skill: number,
-			ingredient: number,
-			gain: number,
-			hours: number,
-			ingredients: CollectedIngredient[],
-			display: {
+			member: {
+				item: PokemonBoxItem;
+				hours: number;
+				berryEnergy: number;
+				skillEnergy: number;
+				ingredients: CollectedIngredient[];
 				skillIngredients: CollectedIngredient[];
 				skillRandomCount: number;
 				skillBerryCount: number;
-				helpingBonusEffect: number | null;
+			},
+			gain: number,
+			helpingBonusEffect: number | null,
+			filler?: {
+				mode: FillerCrewMode;
+				modeSelection: FillerCrewModeSelection;
+				ingredientEnergy: number;
 			},
 		) => {
+			const { item, hours, ingredients } = member;
 			const days = hours / 24;
 			// チャンス増加の配分はスキル欄に合算する
 			// （バーストの編成平均の評価し直しは自分自身の
 			// スキルエナジーにだけ掛け、配分には掛けない）。
-			const adjustedSkill = adjustSkill(item, skill) + gain;
-			const total = berry + adjustedSkill + ingredient;
+			const adjustedSkill = adjustSkill(item, member.skillEnergy) + gain;
+			// あまり食材の会計：鍋・チャンス・回復の各要員は、
+			// 本隊の必要量の肩代わりに使われたレシピ食材分を
+			// マイナス稼働に換算し（エナジーには数えない）、
+			// レシピ外＋頭打ちを超えた分だけを隙間食材として
+			// 数える。すきま隊はレシピ食材分も含めて従来どおり
+			// 全量を隙間食材として数える（循環回避のため
+			// マイナス稼働にはしない）。
+			let surplusIngredients: CollectedIngredient[];
+			let recipeSurplus: CollectedIngredient[];
+			let ingredient: number;
+			let creditDays = 0;
+			if (role === "filler") {
+				surplusIngredients = ingredients;
+				recipeSurplus = recipePartOf(ingredients);
+				ingredient = filler?.ingredientEnergy ?? 0;
+			} else {
+				const entry = credit.byMember.get(member);
+				const used = entry?.usedIngredients ?? [];
+				creditDays = entry?.days ?? 0;
+				recipeSurplus = used;
+				const usedByName = new Map(
+					used.map((usedEntry) => [usedEntry.name, usedEntry.count]),
+				);
+				surplusIngredients = ingredients
+					.map((ingredientEntry) => ({
+						name: ingredientEntry.name,
+						count:
+							ingredientEntry.count -
+							(usedByName.get(ingredientEntry.name) ?? 0),
+					}))
+					.filter((ingredientEntry) => ingredientEntry.count > 1e-9);
+				ingredient = surplusEnergyOf(surplusIngredients);
+			}
+			const total = member.berryEnergy + adjustedSkill + ingredient;
 			const berryInfo = berryInfoOf(item);
+			const netDays = days - creditDays;
 			rows.push({
 				role,
+				fillerMode: filler?.mode,
+				fillerModeSelection: filler?.modeSelection,
 				item,
 				skillName: resolveMainSkillName(item),
 				berryType: berryInfo.type,
 				berryCountPerHelp: berryInfo.countPerHelp,
 				berryStrengthBonus: berryInfo.strengthBonus,
-				berryEnergy: berry,
+				berryEnergy: member.berryEnergy,
 				skillEnergy: adjustedSkill,
 				ingredientEnergy: ingredient,
 				cookingEnergy: 0,
-				skillIngredients: display.skillIngredients,
-				skillRandomCount: display.skillRandomCount,
-				skillBerryCount: display.skillBerryCount,
-				// 要員の集めた食材は料理に使われないため、
-				// 全量があまり食材の内訳になる。
-				surplusIngredients: ingredients,
+				skillIngredients: member.skillIngredients,
+				skillRandomCount: member.skillRandomCount,
+				skillBerryCount: member.skillBerryCount,
+				surplusIngredients,
+				recipeSurplusIngredients: recipeSurplus,
+				recipeSurplusEnergy: recipeSurplusEnergyOf(recipeSurplus),
+				surplusWorkCreditDays: creditDays,
 				appliedIngredients: [],
-				helpingBonusEffect: display.helpingBonusEffect,
+				helpingBonusEffect,
 				total,
 				days,
-				efficiency: days > 0 ? total / days : null,
+				// 行の効率はマイナス稼働を相殺した日数で割る。
+				efficiency: netDays > 0 ? total / netDays : null,
 				ingredients,
 			});
 		};
@@ -7765,23 +8406,13 @@ export function calculateCombinedTables(args: {
 					: 0;
 			pushCrewRow(
 				"pot",
-				member.item,
-				member.berryEnergy,
-				member.skillEnergy,
-				surplusEnergyOf(member.ingredients),
+				member,
 				gain,
-				member.hours,
-				member.ingredients,
-				{
-					skillIngredients: member.skillIngredients,
-					skillRandomCount: member.skillRandomCount,
-					skillBerryCount: member.skillBerryCount,
-					helpingBonusEffect: crewHelpingBonusEffect(
-						potHolderCount,
-						member.item.iv.hasHelpingBonusInActiveSubSkills,
-						member.hours,
-					),
-				},
+				crewHelpingBonusEffect(
+					potHolderCount,
+					member.item.iv.hasHelpingBonusInActiveSubSkills,
+					member.hours,
+				),
 			);
 		}
 		for (const member of chance.members) {
@@ -7793,66 +8424,41 @@ export function calculateCombinedTables(args: {
 					: 0;
 			pushCrewRow(
 				"chance",
-				member.item,
-				member.berryEnergy,
-				member.skillEnergy,
-				surplusEnergyOf(member.ingredients),
+				member,
 				gain,
-				member.hours,
-				member.ingredients,
-				{
-					skillIngredients: member.skillIngredients,
-					skillRandomCount: member.skillRandomCount,
-					skillBerryCount: member.skillBerryCount,
-					helpingBonusEffect: crewHelpingBonusEffect(
-						chanceHolderCount,
-						member.item.iv.hasHelpingBonusInActiveSubSkills,
-						member.hours,
-					),
-				},
+				crewHelpingBonusEffect(
+					chanceHolderCount,
+					member.item.iv.hasHelpingBonusInActiveSubSkills,
+					member.hours,
+				),
 			);
 		}
 		for (const member of vigorCrew) {
 			pushCrewRow(
 				"vigor",
-				member.item,
-				member.berryEnergy,
-				member.skillEnergy,
-				surplusEnergyOf(member.ingredients),
+				member,
 				0,
-				member.hours,
-				member.ingredients,
-				{
-					skillIngredients: member.skillIngredients,
-					skillRandomCount: member.skillRandomCount,
-					skillBerryCount: member.skillBerryCount,
-					helpingBonusEffect: crewHelpingBonusEffect(
-						vigorHolderCount,
-						member.item.iv.hasHelpingBonusInActiveSubSkills,
-						member.hours,
-					),
-				},
+				crewHelpingBonusEffect(
+					vigorHolderCount,
+					member.item.iv.hasHelpingBonusInActiveSubSkills,
+					member.hours,
+				),
 			);
 		}
 		for (const member of filler.members) {
 			pushCrewRow(
 				"filler",
-				member.item,
-				member.berryEnergy,
-				member.skillEnergy,
-				member.ingredientEnergy,
+				member,
 				0,
-				member.hours,
-				member.ingredients,
+				crewHelpingBonusEffect(
+					fillerHolderCount,
+					member.item.iv.hasHelpingBonusInActiveSubSkills,
+					member.hours,
+				),
 				{
-					skillIngredients: member.skillIngredients,
-					skillRandomCount: member.skillRandomCount,
-					skillBerryCount: member.skillBerryCount,
-					helpingBonusEffect: crewHelpingBonusEffect(
-						fillerHolderCount,
-						member.item.iv.hasHelpingBonusInActiveSubSkills,
-						member.hours,
-					),
+					mode: member.mode,
+					modeSelection: member.modeSelection,
+					ingredientEnergy: member.ingredientEnergy,
 				},
 			);
 		}
@@ -7899,29 +8505,41 @@ export function calculateCombinedTables(args: {
 			vigorCrewFeasible,
 		};
 	};
-	return [
-		buildTable(
-			"maintain95",
-			args.vigor.maintain95.main,
-			args.vigor.maintain95.crew,
-			args.vigor.maintain95.crewFeasible,
-			args.fillers.maintain95,
-		),
-		buildTable(
-			"maintain61",
-			args.vigor.maintain61.main,
-			args.vigor.maintain61.crew,
-			args.vigor.maintain61.crewFeasible,
-			args.fillers.maintain61,
-		),
-		buildTable(
-			"noRecovery",
-			args.vigor.noCrewMain,
-			[],
-			null,
-			args.fillers.noRecovery,
-		),
+	const builders: Record<CombinedScenario, () => CombinedScenarioTable> = {
+		maintain95: () =>
+			buildTable(
+				"maintain95",
+				args.vigor.maintain95.main,
+				args.vigor.maintain95.crew,
+				args.vigor.maintain95.crewFeasible,
+				args.fillers.maintain95,
+				args.vigor.maintain95.surplusWorkCredit,
+			),
+		maintain61: () =>
+			buildTable(
+				"maintain61",
+				args.vigor.maintain61.main,
+				args.vigor.maintain61.crew,
+				args.vigor.maintain61.crewFeasible,
+				args.fillers.maintain61,
+				args.vigor.maintain61.surplusWorkCredit,
+			),
+		noRecovery: () =>
+			buildTable(
+				"noRecovery",
+				args.vigor.noCrewMain,
+				[],
+				null,
+				args.fillers.noRecovery,
+				args.vigor.noCrewSurplusWorkCredit,
+			),
+	};
+	const scenarios = args.scenarios ?? [
+		"maintain95",
+		"maintain61",
+		"noRecovery",
 	];
+	return scenarios.map((scenario) => builders[scenario]());
 }
 
 

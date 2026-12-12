@@ -663,6 +663,63 @@ describe("PokedayApp", () => {
 		).toBeNull();
 	});
 
+	test("合計表のマイナス稼働：鍋隊のレシピ食材あまりは「料理に使用」とカッコ参考表示、日数欄に併記", async () => {
+		const make = (pokemonName: string) =>
+			new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel: 1,
+					ingredient: "AAA",
+				}),
+			);
+		// 本隊4匹＋鍋隊2匹（ジバコイル・レアコイルは食材AAAが
+		// オイル＝ワッフルのレシピ食材）。
+		const boxItems = [
+			"Venusaur",
+			"Bewear",
+			"Toxicroak",
+			"Absol",
+			"Magnezone",
+			"Magneton",
+		].map(make);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(boxItems.map((item) => ({ item, enabled: true }))),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					...boxItems.slice(0, 4).map((item) => item.serialize()),
+					null,
+				],
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_POT_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					boxItems[4]!.serialize(),
+					boxItems[5]!.serialize(),
+				],
+			}),
+		);
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const summaryBlock = await screen.findByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		// あまり食材欄：鍋隊のオイルあまりは「料理に使用」と分けて出る。
+		expect(summaryBlock.textContent).toContain("は料理に使用");
+		// 日数欄：マイナス稼働が併記される。
+		expect(summaryBlock.textContent).toMatch(
+			/食材による稼働 -\d+\.\d\d日/,
+		);
+		// 料理欄：カッコ書きの参考エナジーが出る。
+		expect(summaryBlock.textContent).toMatch(/\(\d[\d,]*\)/);
+	});
+
 	test("合計表のきのみ欄：好物は背景色つき、個数は実データどおり", async () => {
 		const make = (pokemonName: string, skillLevel = 1) =>
 			new PokemonBoxItem(
@@ -923,17 +980,27 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toContain("余り時間 0.59日");
 		// 選択中の要員がピッカーに出る。
 		expect(block.textContent).toContain("まもり");
-		// モードスイッチは既定で「いつのまに育成（きのみだけ）」で
-		// ON 位置。切り替えると OFF 位置の「抽選する（全部あり）」
-		// になり、枠を保ったままモードが保存される。
-		expect(block.textContent).toContain("いつのまに育成（きのみだけ）");
-		const modeSwitch = screen.getByLabelText(
-			"すきま隊のモード切替（みつあつめチョコワッフル）",
-		) as HTMLInputElement;
-		expect(modeSwitch.checked).toBe(true);
-		fireEvent.click(modeSwitch);
-		expect(block.textContent).toContain("抽選する（全部あり）");
-		expect(modeSwitch.checked).toBe(false);
+		// モードは枠ごとに選べ、既定は自動。サーナイトは抽選が
+		// 勝つため、採用モードが「自動→抽選する」と表示される。
+		expect(block.textContent).toContain("自動→抽選する（全部あり）");
+		const modeLabel = within(block)
+			.getAllByText("すきま隊1のモード")
+			.find((el) => el.tagName === "LABEL") as HTMLElement;
+		const modeControl = modeLabel.closest(
+			".MuiFormControl-root",
+		) as HTMLElement;
+		expect(modeControl.textContent).toContain("自動（高い方）");
+		// 枠1だけ手動でいつのまに育成に固定すると、その枠の
+		// モードだけが保存され、採用表示も固定表示になる。
+		fireEvent.mouseDown(within(modeControl).getByRole("combobox"));
+		fireEvent.click(
+			within(screen.getByRole("listbox")).getByRole("option", {
+				name: "いつのまに育成（きのみだけ）",
+			}),
+		);
+		expect(block.textContent).toContain(
+			"いつのまに育成（きのみだけ）（固定）",
+		);
 		expect(
 			JSON.parse(
 				globalThis.localStorage.getItem(
@@ -943,7 +1010,7 @@ describe("PokedayApp", () => {
 		).toEqual({
 			みつあつめチョコワッフル: {
 				slots: [gardevoir.serialize(), null],
-				mode: "draw",
+				modes: ["sneaky", "auto"],
 			},
 		});
 		// 合計表（95維持）のすきま隊の行にも要員が出る。
@@ -951,11 +1018,11 @@ describe("PokedayApp", () => {
 			"combined-summary-みつあつめチョコワッフル",
 		);
 		expect(summaryBlock.textContent).toContain("全編成の合計（ポケモン別）");
-		expect(summaryBlock.textContent).toContain("すきま隊");
+		expect(summaryBlock.textContent).toContain("すきま隊（いつのまに）");
 		expect(summaryBlock.textContent).toContain("まもり");
 	});
 
-	test("すきま隊の保存済みモード「抽選する」はスイッチOFFで表示される", async () => {
+	test("すきま隊の旧全体モードは両枠とも自動へ移行して表示・保存される", async () => {
 		const gardevoir = new PokemonBoxItem(
 			new PokemonIv({
 				pokemonName: "Gardevoir",
@@ -983,13 +1050,29 @@ describe("PokedayApp", () => {
 		const block = await screen.findByTestId(
 			"filler-crew-みつあつめチョコワッフル",
 		);
-		// 保存データの意味は変わらず「抽選する（全部あり）」が
-		// 選ばれた状態で、スイッチは OFF 位置になる。
-		expect(block.textContent).toContain("抽選する（全部あり）");
-		const modeSwitch = screen.getByLabelText(
-			"すきま隊のモード切替（みつあつめチョコワッフル）",
-		) as HTMLInputElement;
-		expect(modeSwitch.checked).toBe(false);
+		// 旧形式の全体 mode は読まず、両枠とも自動になる。
+		// サーナイトは抽選が勝つため採用表示は自動→抽選。
+		expect(block.textContent).toContain("自動→抽選する（全部あり）");
+		const modeLabel = within(block)
+			.getAllByText("すきま隊1のモード")
+			.find((el) => el.tagName === "LABEL") as HTMLElement;
+		const modeControl = modeLabel.closest(
+			".MuiFormControl-root",
+		) as HTMLElement;
+		expect(modeControl.textContent).toContain("自動（高い方）");
+		// 読み込み後の保存で新形式（枠ごとの modes）に書き換わる。
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(
+					POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+				) ?? "{}",
+			),
+		).toEqual({
+			みつあつめチョコワッフル: {
+				slots: [gardevoir.serialize(), null],
+				modes: ["auto", "auto"],
+			},
+		});
 	});
 
 	test("編成ピッカーの並び順がボックスの並べ替えと一致する", async () => {
@@ -1944,13 +2027,13 @@ describe("PokedayApp の自動編成ボタン", () => {
 				"{}",
 		) as Record<string, (string | null)[]>;
 		expect(vigorTeams[WAFFLE]).toContain(gardevoir.item.serialize());
-		// すきま隊の設定も全レシピぶん作られる（モードは既定）。
+		// すきま隊の設定も全レシピぶん作られる（両枠とも自動）。
 		const fillerTeams = JSON.parse(
 			globalThis.localStorage.getItem(
 				POKEDAY_FILLER_TEAMS_STORAGE_KEY,
 			) ?? "{}",
-		) as Record<string, { slots: (string | null)[]; mode: string }>;
-		expect(fillerTeams[WAFFLE]?.mode).toBe("sneaky");
+		) as Record<string, { slots: (string | null)[]; modes: string[] }>;
+		expect(fillerTeams[WAFFLE]?.modes).toEqual(["auto", "auto"]);
 
 		// カードを開くと、鍋要員ブロックにジバコイルが出る。
 		openRecipeCard(WAFFLE);
@@ -2441,4 +2524,146 @@ describe("PokedayApp のボックスプロファイル", () => {
 		await screen.findByText("みつあつめチョコワッフル");
 		expect(cardStatValue("みつあつめチョコワッフル", "合算効率")).toBe("—");
 	});
+});
+
+describe("重い自動編成（合計表セクション）", () => {
+	beforeEach(() => {
+		globalThis.localStorage.clear();
+	});
+
+	test("バックグラウンド探索中も現在の編成が見えて、結果タブは保存済み編成を変えない", async () => {
+		const names = [
+			"Venusaur",
+			"Bewear",
+			"Toxicroak",
+			"Absol",
+			"Magnezone",
+			"Magneton",
+			"Dedenne",
+			"Gardevoir",
+			"Minun",
+			"Flareon",
+			"Jolteon",
+			"Clefairy",
+			"Charizard",
+			"Blastoise",
+			"Gengar",
+			"Dragonite",
+			"Tyranitar",
+			"Umbreon",
+			"Comfey",
+			"Shuckle",
+			"Weavile",
+			"Lucario",
+			"Togedemaru",
+			"Pikachu",
+			"Raichu",
+			"Golem",
+			"Arcanine",
+			"Empoleon",
+			"Salamence",
+			"Heracross",
+		];
+		const items = names.map(
+			(pokemonName) =>
+				new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName,
+						level: 60,
+						skillLevel: 6,
+						ingredient: "AAA",
+					}),
+				),
+		);
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		const serializeOf = (name: string) => byName.get(name)!.serialize();
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(items.map((item) => ({ item, enabled: true }))),
+		);
+		const manualTeams = {
+			みつあつめチョコワッフル: [
+				serializeOf("Venusaur"),
+				serializeOf("Bewear"),
+				serializeOf("Toxicroak"),
+				serializeOf("Absol"),
+				null,
+			],
+		};
+		globalThis.localStorage.setItem(
+			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
+			JSON.stringify(manualTeams),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_POT_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [
+					serializeOf("Magnezone"),
+					serializeOf("Magneton"),
+				],
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_CHANCE_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: {
+					slots: [serializeOf("Dedenne"), null],
+					targetActivations: 3,
+				},
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_VIGOR_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: [serializeOf("Gardevoir"), null],
+			}),
+		);
+		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		render(<PokedayApp />);
+		openRecipeCard("みつあつめチョコワッフル");
+		const combined = await screen.findByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		const runButton = within(combined).getByRole("button", {
+			name: "重い自動編成",
+		});
+		fireEvent.click(runButton);
+		// 探索中：進捗が小さく出て、現在の編成の合計表は
+		// そのまま見えている（ブロックしない）。
+		expect(await within(combined).findByText(/探索中/)).toBeTruthy();
+		expect(combined.textContent).toContain("95維持：総エナジー");
+		expect(
+			(within(combined).getByRole("button", { name: "重い自動編成" }) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+		// 完了するとタブで見比べられる。差分表示も出る。
+		const heavyTab = await within(combined).findByRole(
+			"tab",
+			{ name: "重い自動編成" },
+			{ timeout: 20000 },
+		);
+		expect(combined.textContent).toContain("重い自動編成（95維持）の合算効率");
+		expect(combined.textContent).toContain("現在の編成");
+		fireEvent.click(heavyTab);
+		const resultBlock = await screen.findByTestId(
+			"heavy-auto-result-みつあつめチョコワッフル",
+		);
+		expect(resultBlock.textContent).toContain("本隊：");
+		expect(resultBlock.textContent).toContain("チャンス隊：");
+		// 結果を見ても保存済み編成は変わらない（適用ボタンは無い）。
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(POKEDAY_MANUAL_TEAMS_STORAGE_KEY) ??
+					"{}",
+			),
+		).toEqual(manualTeams);
+		expect(
+			within(combined).queryByRole("button", { name: /この編成を使う/ }),
+		).toBeNull();
+		// 現在の編成タブに戻れる。
+		fireEvent.click(
+			within(combined).getByRole("tab", { name: "現在の編成" }),
+		);
+		expect(combined.textContent).toContain("95維持：総エナジー");
+	}, 30000);
 });
