@@ -5054,6 +5054,89 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 		expect(result.maintain61.remainder).toBe(176);
 	});
 
+	test("スキル（メンバ依存）：稼働0の発生源はボーナス0で本隊日数が4匹編成と一致する", () => {
+		// 回帰テスト：合計表のシナリオ計算がボーナスを稼働率1で
+		// 1回だけ差し引いていたため、LPで割り当て0日になった
+		// おてつだいサポートS持ち（ユーザーのミュウ事例）の
+		// ボーナス全量が残り、入れるだけで合算効率が上がって
+		// いた。反復モデルでは発生源の稼働率0でボーナスも0に
+		// なり、本隊日数は発生源なしの4匹編成と一致する。
+		const base = calculateVigorMaintenanceResult({
+			team: makeBox(),
+			recipe: waffle,
+			mealCount: 3,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		const mew = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Mew",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+				versatileSkill: "Extra Helpful S" as never,
+			}),
+		);
+		// ウインディ（サポートS、レシピ食材を持って来ない）でも同じ。
+		for (const holder of [mew, makeItem("Arcanine")]) {
+			const result = calculateVigorMaintenanceResult({
+				team: [...makeBox(), holder],
+				recipe: waffle,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew: [],
+			});
+			const scenarios = [
+				[result.maintain95.main, base.maintain95.main],
+				[result.maintain61.main, base.maintain61.main],
+				[result.noCrewMain, base.noCrewMain],
+			] as const;
+			for (const [main, baseMain] of scenarios) {
+				expect(main.workDaysByPokemon[4]).toBe(0);
+				expect(main.teamSkillBonusEnergy).toBe(0);
+				expect(main.teamSkillBonusEnergyByPokemon[4]).toBe(0);
+				expect(main.totalDays).toBeCloseTo(baseMain.totalDays ?? 0, 9);
+				expect(main.workDaysByPokemon.slice(0, 4)).toEqual(
+					baseMain.workDaysByPokemon,
+				);
+			}
+		}
+	});
+
+	test("スキル（メンバ依存）：発生源が働く編成ではボーナスが従来に近い値で残る", () => {
+		// エンペルト（サポートS・AAC）が実際に割り当てられる
+		// 編成。反復前（稼働率1の一方向計算）のボーナス
+		// エナジーは95維持で約2,200。発生源の稼働率は1
+		// （7.4日）で、受け手の重み付けぶんだけわずかに
+		// 変わる程度にとどまる。
+		const empoleon = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Empoleon",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAC",
+			}),
+		);
+		const result = calculateVigorMaintenanceResult({
+			team: [empoleon, ...makeBox().slice(1)],
+			recipe: waffle,
+			mealCount: 3,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		const main95 = result.maintain95.main;
+		expect(main95.workDaysByPokemon[0] ?? 0).toBeGreaterThan(1);
+		expect(main95.teamSkillBonusEnergy).toBeGreaterThan(2000);
+		expect(main95.teamSkillBonusEnergy).toBeLessThan(2400);
+		expect(main95.teamSkillBonusEnergyByPokemon[0]).toBeCloseTo(
+			main95.teamSkillBonusEnergy,
+			9,
+		);
+	});
+
 	test("本隊の回復量：全体回復は人数倍、単体回復はそのまま", () => {
 		const gardevoir = makeItem("Gardevoir");
 		const comfey = makeItem("Comfey");
@@ -5894,6 +5977,10 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 		expect(result.members.map((member) => member.slotIndex)).toEqual([1, 0]);
 		expect(result.members[0]?.hours).toBe(24);
 		expect(result.members[1]?.hours).toBe(12);
+		// スキル抽選がないので発動回数も0。
+		expect(
+			result.members.every((member) => member.skillActivations === 0),
+		).toBe(true);
 		expect(result.totalDays).toBeCloseTo(1.5, 9);
 		// エナジーはきのみ分のみ（getSneakySnackingEnergy の
 		// berryEnergy そのまま）。食材は拾わないので隙間食材は0。
@@ -6745,12 +6832,19 @@ describe("合計表（calculateCombinedTables）", () => {
 	});
 
 	test("料理按分：スキル（メンバ依存）の付与分は発生源の届けた分として数える", () => {
-		// ウインディ（おてつだいサポートS）入りの5匹編成。
-		// ウインディ自身はワッフルの食材をほぼ持って来ないため、
-		// 自分自身の届けた分だけでは重みはほぼ0になる。
+		// エンペルト（おてつだいサポートS・AAC）が実際に割り
+		// 当てられる編成。稼働0の発生源は反復モデルでボーナス
+		// 0になるため、帰属の検証は発生源が働く編成で行う。
+		const empoleon = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Empoleon",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAC",
+			}),
+		);
 		const items = [
-			makeItem("Arcanine"),
-			makeItem("Venusaur"),
+			empoleon,
 			makeItem("Bewear"),
 			makeItem("Toxicroak"),
 			makeItem("Absol"),
@@ -6758,7 +6852,7 @@ describe("合計表（calculateCombinedTables）", () => {
 		const vigor = calculateVigorMaintenanceResult({
 			team: items,
 			recipe: waffle,
-			mealCount: 1,
+			mealCount: 3,
 			finalEnergy,
 			helpParameter,
 			crew: [],
@@ -6782,17 +6876,102 @@ describe("合計表（calculateCombinedTables）", () => {
 		const ingredientNames = waffle.ingredients.map(
 			(ingredient) => ingredient.name,
 		);
-		const bonus = calculateTeamSkillBonus({
-			team: items,
-			detailMaps,
-			helpParameter: parameterB,
-			helpBonusCount,
-			ingredientNames,
-			memberStats: dataList.map((data) => data.stats),
-		});
+		// ボーナスは割り当て日数から求めた稼働率との反復で確定
+		// する（scenarioMain と同じモデルを独立に再現する）。
+		const ratesForBonus = dataList.map((data) =>
+			ingredientNames.map((name) => data.detailMap[name]?.total ?? 0),
+		);
+		const requirementsForBonus = waffle.ingredients.map(
+			(ingredient) => ingredient.count * 3,
+		);
+		const bonusOf = (activityWeights?: number[]) =>
+			calculateTeamSkillBonus({
+				team: items,
+				detailMaps,
+				helpParameter: parameterB,
+				helpBonusCount,
+				ingredientNames,
+				memberStats: dataList.map((data) => data.stats),
+				activityWeights,
+			});
+		const lpOf = (value: ReturnType<typeof bonusOf>) =>
+			calculateMinimumWorkDaysDetail(
+				requirementsForBonus.map((requirement, j) =>
+					Math.max(0, requirement - (value.ingredientBonus[j] ?? 0)),
+				),
+				ratesForBonus,
+			);
+		let bonus = bonusOf();
+		let previousRawBonus = bonus;
+		let iteratedLp = lpOf(bonus);
+		for (let iteration = 1; iteration < 5; iteration++) {
+			const rawBonus = bonusOf(
+				iteratedLp!.workDaysByPokemon.map((days) =>
+					Math.min(1, Math.max(0, days)),
+				),
+			);
+			const relaxedBonus = {
+				ingredientBonus: rawBonus.ingredientBonus.map(
+					(amount, j) =>
+						(amount + (previousRawBonus.ingredientBonus[j] ?? 0)) /
+						2,
+				),
+				ingredientBonusByPokemon:
+					rawBonus.ingredientBonusByPokemon.map((row, index) =>
+						row.map(
+							(amount, j) =>
+								(amount +
+									(previousRawBonus
+										.ingredientBonusByPokemon[index]?.[j] ??
+										0)) /
+								2,
+						),
+					),
+				energyBonus:
+					(rawBonus.energyBonus + previousRawBonus.energyBonus) / 2,
+				energyBonusByPokemon: rawBonus.energyBonusByPokemon.map(
+					(amount, index) =>
+						(amount +
+							(previousRawBonus.energyBonusByPokemon[index] ??
+								0)) /
+						2,
+				),
+			};
+			const solved = lpOf(relaxedBonus);
+			if (solved === null) {
+				break;
+			}
+			const previousTotalDays = iteratedLp!.totalDays;
+			const previousBonusTotal = bonus.ingredientBonus.reduce(
+				(sum, amount) => sum + amount,
+				0,
+			);
+			const previousEnergyBonus = bonus.energyBonus;
+			bonus = relaxedBonus;
+			iteratedLp = solved;
+			previousRawBonus = rawBonus;
+			const relativeChange = (current: number, previous: number) =>
+				previous > 0
+					? Math.abs(current - previous) / previous
+					: Math.abs(current - previous);
+			if (
+				relativeChange(solved.totalDays, previousTotalDays) < 0.001 &&
+				relativeChange(
+					relaxedBonus.ingredientBonus.reduce(
+						(sum, amount) => sum + amount,
+						0,
+					),
+					previousBonusTotal,
+				) < 0.001 &&
+				relativeChange(relaxedBonus.energyBonus, previousEnergyBonus) <
+					0.001
+			) {
+				break;
+			}
+		}
 		expect(bonus.ingredientBonus.some((amount) => amount > 0)).toBe(true);
 		// 発生源別内訳の合計はボーナス総量と一致し、発生源は
-		// 所持者（ウインディ）だけ。
+		// 所持者（エンペルト）だけ。
 		ingredientNames.forEach((_, j) => {
 			const splitTotal = items.reduce(
 				(sum, _item, index) =>
@@ -6812,7 +6991,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			).toBe(true);
 		}
 		const requirements = waffle.ingredients.map(
-			(ingredient) => ingredient.count * 1,
+			(ingredient) => ingredient.count * 3,
 		);
 		const adjusted = requirements.map((requirement, j) =>
 			Math.max(0, requirement - (bonus.ingredientBonus[j] ?? 0)),
@@ -6879,19 +7058,19 @@ describe("合計表（calculateCombinedTables）", () => {
 		expect(main.deliveredIngredientEnergyByPokemon[0] ?? 0).toBeGreaterThan(
 			ownOnlyHolderWeight,
 		);
-		// 合計表の所持者の行にも、増えた重みぶんの料理配分が
-		// 付いている（自分自身の分だけなら0のはず）。
+		// 合計表の所持者の行の料理配分も、付与分込みの重みの
+		// 比率どおりになる。
 		const tables = calculateCombinedTables({
 			team: items,
 			finalEnergy,
-			mealCount: 1,
+			mealCount: 3,
 			recipeIngredients: waffle.ingredients,
-			greatSuccessExpectedEnergy: expectedCooking,
+			greatSuccessExpectedEnergy: expectedCooking * 3,
 			helpParameter,
 			vigor,
 			pot: calculatePotCrewResult({
 				recipe: waffle,
-				mealCount: 1,
+				mealCount: 3,
 				baseCapacity: 81,
 				isGoodCampTicketSet: false,
 				crew: [],
@@ -6911,16 +7090,24 @@ describe("合計表（calculateCombinedTables）", () => {
 		);
 		expect(holderRow?.cookingEnergy).toBeGreaterThan(0);
 		expect(holderRow?.cookingEnergy).toBeCloseTo(
-			(expectedCooking * (expectedWeights[0] ?? 0)) / weightTotal,
+			(expectedCooking * 3 * (expectedWeights[0] ?? 0)) / weightTotal,
 			6,
 		);
 	});
 
 	test("スキル（メンバ依存）のエナジーは独立行を作らず発動者のスキル欄に寄せる", () => {
-		// ウインディ（おてつだいサポートS）入りの5匹編成。
+		// エンペルト（おてつだいサポートS・AAC）が実際に割り
+		// 当てられる編成（稼働0の発生源はボーナス0になるため）。
+		const empoleon = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Empoleon",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAC",
+			}),
+		);
 		const items = [
-			makeItem("Arcanine"),
-			makeItem("Venusaur"),
+			empoleon,
 			makeItem("Bewear"),
 			makeItem("Toxicroak"),
 			makeItem("Absol"),
@@ -6928,14 +7115,14 @@ describe("合計表（calculateCombinedTables）", () => {
 		const vigor = calculateVigorMaintenanceResult({
 			team: items,
 			recipe: waffle,
-			mealCount: 1,
+			mealCount: 3,
 			finalEnergy,
 			helpParameter,
 			crew: [],
 		});
 		const main = vigor.maintain95.main;
 		// 前提：スキル（メンバ依存）のエナジーが発生し、発生源は
-		// 所持者（ウインディ）だけ。発生源別の合計は総量と一致
+		// 所持者（エンペルト）だけ。発生源別の合計は総量と一致
 		// する。
 		expect(main.teamSkillBonusEnergy).toBeGreaterThan(0);
 		expect(main.teamSkillBonusEnergyByPokemon[0]).toBeCloseTo(
@@ -6947,7 +7134,7 @@ describe("合計表（calculateCombinedTables）", () => {
 		}
 		const pot = calculatePotCrewResult({
 			recipe: waffle,
-			mealCount: 1,
+			mealCount: 3,
 			baseCapacity: 81,
 			isGoodCampTicketSet: false,
 			crew: [],
@@ -6962,9 +7149,9 @@ describe("合計表（calculateCombinedTables）", () => {
 		const table = calculateCombinedTables({
 			team: items,
 			finalEnergy,
-			mealCount: 1,
+			mealCount: 3,
 			recipeIngredients: waffle.ingredients,
-			greatSuccessExpectedEnergy: expectedCooking,
+			greatSuccessExpectedEnergy: expectedCooking * 3,
 			helpParameter,
 			vigor,
 			pot,
@@ -6975,7 +7162,7 @@ describe("合計表（calculateCombinedTables）", () => {
 		// 一致する。
 		const mainRows = table.rows.filter((row) => row.role === "main");
 		expect(mainRows).toHaveLength(items.length);
-		// 発動者（ウインディ）のスキル欄には、発生源別の額が
+		// 発動者（エンペルト）のスキル欄には、発生源別の額が
 		// 自分自身のスキルエナジーに上乗せされている。
 		const holderRow = mainRows[0]!;
 		expect(holderRow.skillEnergy).toBeCloseTo(
@@ -7417,6 +7604,12 @@ describe("合計表（calculateCombinedTables）", () => {
 			filler.members[0]!.skillBerryCount,
 			9,
 		);
+		// スキル発動回数（期待値）は要員計算の値をそのまま出す。
+		expect(row.skillActivations).toBeCloseTo(
+			filler.members[0]!.skillActivations,
+			9,
+		);
+		expect(row.skillActivations).toBeGreaterThan(0);
 		// 要員の行に料理の充当量は付かない。
 		expect(row.appliedIngredients).toEqual([]);
 	});
@@ -7462,6 +7655,8 @@ describe("合計表（calculateCombinedTables）", () => {
 		const venusaurRow = mainRows[0]!;
 		expect(venusaurRow.skillRandomCount).toBeGreaterThan(0);
 		expect(venusaurRow.skillIngredients).toEqual([]);
+		// 本隊の行にも稼働時間ぶんの発動回数（期待値）が出る。
+		expect(venusaurRow.skillActivations).toBeGreaterThan(0);
 		// エナジーチャージ系の3匹は食材もきのみも生まない。
 		for (const row of mainRows.slice(1)) {
 			expect(row.skillRandomCount).toBe(0);

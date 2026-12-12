@@ -10,6 +10,7 @@
 // 料理画像も public/dishes/ にバンドルした外部画像を使う。
 // サブスキルバッジは自作の小さい色付きチップ（メインスキルは対象外）。
 import Box from "@mui/material/Box";
+import { alpha } from "@mui/material/styles";
 import React from "react";
 import {
 	IngredientIcon,
@@ -242,20 +243,28 @@ export const BerryIconView = React.memo(function BerryIconView({
 			role="img"
 			aria-label={title}
 			title={title}
-			sx={{
+			sx={(theme) => ({
 				display: "inline-flex",
 				alignItems: "center",
 				justifyContent: "center",
 				flexShrink: 0,
 				padding: "2px",
 				borderRadius: "50%",
+				// 好物の背景色：ライトは淡い琥珀色、ダークでは
+				// 眩しくならないよう半透明の琥珀色にする。
 				backgroundColor: expert
-					? "#ffca28"
+					? theme.palette.mode === "dark"
+						? alpha("#ffc107", 0.8)
+						: "#ffca28"
 					: favorite
-						? "#ffecb3"
+						? theme.palette.mode === "dark"
+							? alpha("#ffc107", 0.35)
+							: "#ffecb3"
 						: "transparent",
-				boxShadow: expert ? "0 0 0 2px #f57f17" : undefined,
-			}}
+				boxShadow: expert
+					? `0 0 0 2px ${theme.palette.mode === "dark" ? "#ffb300" : "#f57f17"}`
+					: undefined,
+			})}
 		>
 			{file !== undefined && !failed ? (
 				<Box

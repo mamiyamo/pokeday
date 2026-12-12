@@ -8,6 +8,22 @@
 		     base を変えたらここも合わせること。 -->
 		<link rel="manifest" href="/pokeday/manifest.webmanifest" />
 		<meta name="theme-color" content="#1976d2" />
+		<meta name="color-scheme" content="light dark" />
+		<!-- ダークモード時は描画前に背景を暗くして白いフラッシュを防ぐ。
+		     判定はアプリ側（src/ui/colorMode.ts）と同じ：
+		     保存済みの選択、無ければ端末設定。 -->
+		<script>
+			try {
+				var pokedayColorMode = localStorage.getItem("PokedayColorMode");
+				if (
+					pokedayColorMode === "dark" ||
+					(pokedayColorMode !== "light" &&
+						window.matchMedia("(prefers-color-scheme: dark)").matches)
+				) {
+					document.documentElement.style.background = "#121212";
+				}
+			} catch (e) {}
+		</script>
 		<link rel="icon" type="image/png" href="/pokeday/icons/icon-192.png" />
 		<link rel="apple-touch-icon" href="/pokeday/icons/apple-touch-icon.png" />
 		<meta name="mobile-web-app-capable" content="yes" />
