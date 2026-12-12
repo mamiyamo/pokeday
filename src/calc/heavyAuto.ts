@@ -25,6 +25,7 @@ import {
 	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	calculateNightCrewResult,
 	calculatePotVigorPair,
 	clampChanceTargetActivations,
 	isChanceCrewCandidate,
@@ -85,6 +86,11 @@ export type HeavyAutoContext = {
 	/** 鍋の基本容量。 */
 	potCapacity: number;
 	isGoodCampTicketSet: boolean;
+	/**
+	 * 夜間編成（ユーザー固定。探索の変数にはしないが、枠の消費・
+	 * 生産・マイナス稼働を評価に含める）。
+	 */
+	nightCrew?: readonly PokemonBoxItem[];
 	/** 大成功率（%）。省略時は10。 */
 	greatSuccessRatePercent?: number;
 	/** 1日供給量マップ（省略時はここで計算する）。 */
@@ -225,6 +231,11 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 		context.vigorDataCache ?? new Map<string, PokedayMemberScenarioData>();
 	const cache = new Map<string, HeavyEvaluation>();
 	let evaluations = 0;
+	// 夜間隊は固定枠なので、結果は評価をまたいで1回だけ計算する。
+	const nightResult = calculateNightCrewResult({
+		crew: context.nightCrew ?? [],
+		helpParameter: context.helpParameter,
+	});
 
 	const evaluate = (raw: HeavyComposition): HeavyEvaluation => {
 		const composition = normalizeHeavyComposition(raw);
@@ -280,6 +291,7 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			otherCrewSurplusMembers: [
 				...potResult.members,
 				...chanceResult.members,
+				...nightResult.members,
 			],
 		});
 		const mainDays = vigorResult.maintain95.main.totalDays;
@@ -293,7 +305,8 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 						(sum, m) => sum + m.hours,
 						0,
 					) /
-						24;
+						24 +
+					nightResult.totalDays;
 		const fillerResult = calculateFillerCrewResult({
 			remainingDays:
 				usedDays === null ? null : Math.max(0, 5 - usedDays),
@@ -316,6 +329,7 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			vigor: vigorResult,
 			pot: potResult,
 			chance: chanceResult,
+			night: nightResult,
 			fillers: {
 				maintain95: fillerResult,
 				maintain61: fillerResult,

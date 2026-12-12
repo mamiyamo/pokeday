@@ -5,10 +5,13 @@ import {
 	loadBoxEntries,
 	loadFillerTeams,
 	loadManualTeams,
+	loadNightTeam,
 	saveBoxEntries,
 	saveManualTeams,
+	saveNightTeam,
 	type BoxEntry,
 	type ManualTeams,
+	type NightTeam,
 } from "./box";
 import {
 	POKEDAY_PROFILE_DATA_KEY_PREFIX,
@@ -240,4 +243,27 @@ describe("ボックスのプロファイル", () => {
 		});
 	});
 
+
+	test("夜間編成はプロファイルとセットで切り替わり、複製にも付いてくる", () => {
+		let state = loadBoxProfiles();
+		const firstId = state.activeId;
+		const venusaur = makeEntry("Venusaur");
+		const nightTeam: NightTeam = [
+			venusaur.item.serialize(),
+			null,
+			null,
+			null,
+			null,
+		];
+		saveNightTeam(nightTeam);
+		// 新しいプロファイルでは夜間編成は空。
+		state = addBoxProfile(state);
+		expect(loadNightTeam()).toEqual([null, null, null, null, null]);
+		// 元へ戻すと復元される。
+		state = switchBoxProfile(state, firstId);
+		expect(loadNightTeam()).toEqual(nightTeam);
+		// 複製したプロファイルにも夜間編成が付いてくる。
+		state = duplicateBoxProfile(state, firstId);
+		expect(loadNightTeam()).toEqual(nightTeam);
+	});
 });

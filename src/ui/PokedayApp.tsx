@@ -64,6 +64,7 @@ import {
 	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	calculateNightCrewResult,
 	calculatePotVigorPair,
 	type CollectedIngredient,
 	type CombinedScenario,
@@ -86,12 +87,14 @@ import {
 	loadFillerTeams,
 	loadIngredientEnabled,
 	loadManualTeams,
+	loadNightTeam,
 	loadPotTeams,
 	loadVigorTeams,
 	migrateAutoTeams,
 	migrateChanceTeams,
 	migrateFillerTeams,
 	migrateManualTeams,
+	migrateNightTeam,
 	migratePotTeams,
 	migrateVigorTeams,
 	prepareAutoCrewCandidates,
@@ -99,12 +102,14 @@ import {
 	pruneChanceTeams,
 	pruneFillerTeams,
 	pruneManualTeams,
+	pruneNightTeam,
 	prunePotTeams,
 	pruneVigorTeams,
 	resolveAutoTeam,
 	resolveChanceTeam,
 	resolveFillerCrew,
 	resolveManualTeam,
+	resolveNightTeam,
 	resolvePotTeam,
 	resolveVigorTeam,
 	saveAutoTeams,
@@ -113,6 +118,7 @@ import {
 	saveFillerTeams,
 	saveIngredientEnabled,
 	saveManualTeams,
+	saveNightTeam,
 	savePotTeams,
 	saveVigorTeams,
 	selectRecipeCrews,
@@ -123,6 +129,7 @@ import {
 	DEFAULT_CHANCE_TARGET_ACTIVATIONS,
 	DEFAULT_FILLER_MODE_SELECTION,
 	FILLER_TEAM_SIZE,
+	NIGHT_TEAM_SIZE,
 	POT_TEAM_SIZE,
 	RECIPE_TEAM_SIZE,
 	VIGOR_TEAM_SIZE,
@@ -136,6 +143,7 @@ import {
 	type FillerCrewModeSelection,
 	type FillerTeams,
 	type ManualTeams,
+	type NightTeam,
 	type PotTeams,
 	type RecipeIngredientEnabled,
 	type VigorTeams,
@@ -954,6 +962,121 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 		</Box>
 	);
 });
+
+type NightTeamPickerProps = {
+	/** 枠順のシリアライズ文字列（null は空き枠）。 */
+	slots: NightTeam;
+	/** 候補（チェック済みボックス項目）。 */
+	pickerBoxItems: PokemonBoxItem[];
+	onSlotChange: (slotIndex: number, value: string) => void;
+	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
+};
+
+/**
+ * 夜間編成の選択（ステップ1）。夜間に育成したいポケモンを
+ * 0〜5匹固定する全レシピ共通の枠で、夜間（8.5時間）の生産が
+ * 各レシピの合計に加わり、その分すきま隊の枠が減る。
+ */
+function NightTeamPicker({
+	slots,
+	pickerBoxItems,
+	onSlotChange,
+	onEditBoxItem,
+}: NightTeamPickerProps): React.JSX.Element {
+	const [openSlot, setOpenSlot] = React.useState<number | null>(null);
+	const handleEditBoxItem = (item: PokemonBoxItem) => {
+		setOpenSlot(null);
+		onEditBoxItem(item);
+	};
+	const filledCount = slots.filter((slot) => slot !== null).length;
+	return (
+		<Box sx={{ mt: 2 }} data-testid="night-team-picker">
+			<Typography variant="subtitle2">夜間編成</Typography>
+			<Typography variant="body2" color="text.secondary" gutterBottom>
+				夜間（睡眠8.5時間）に育成したいポケモンを0〜5匹固定できます。
+				夜間の生産（きのみ・スキル・食材）が各レシピの合計に加わり、
+				その分すきま隊の枠が減ります。自動編成では選び直されません。
+				{filledCount > 0 &&
+					`現在${filledCount}匹で、枠を${(filledCount * 8.5).toFixed(1)}時間ぶん使います。`}
+			</Typography>
+			<Box
+				sx={{
+					display: "grid",
+					gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+					gap: 1,
+				}}
+			>
+				{slots.map((slotValue, slotIndex) => {
+					const chosenElsewhere = new Set(
+						slots.filter((_, index) => index !== slotIndex),
+					);
+					return (
+						<FormControl key={slotIndex} size="small" fullWidth>
+							<InputLabel>{`夜間${slotIndex + 1}`}</InputLabel>
+							<Select
+								label={`夜間${slotIndex + 1}`}
+								value={slotValue ?? ""}
+								open={openSlot === slotIndex}
+								onOpen={() => setOpenSlot(slotIndex)}
+								onClose={() => setOpenSlot(null)}
+								onChange={(e) =>
+									onSlotChange(slotIndex, e.target.value)
+								}
+							>
+								<MenuItem value="">
+									<em>なし</em>
+								</MenuItem>
+								{pickerBoxItems
+									.filter((item) => {
+										const serialized = item.serialize();
+										return (
+											serialized === slotValue ||
+											!chosenElsewhere.has(serialized)
+										);
+									})
+									.map((item) => (
+										<MenuItem
+											key={item.serialize()}
+											value={item.serialize()}
+										>
+											<Box
+												sx={{
+													display: "flex",
+													alignItems: "center",
+													gap: 1,
+													flexWrap: "wrap",
+												}}
+											>
+												<PokemonIconView
+													idForm={item.iv.idForm}
+													size={28}
+													label={boxItemLabel(item)}
+												/>
+												<Typography variant="body2">
+													{boxItemLabel(item)}{" "}
+													Lv{item.iv.level}
+												</Typography>
+												<IngredientSlotsView
+													names={getIngredientSlotNames(item.iv)}
+													level={item.iv.level}
+													size={18}
+												/>
+											</Box>
+											<PickerItemEditButton
+												item={item}
+												onEditBoxItem={handleEditBoxItem}
+											/>
+										</MenuItem>
+									))}
+							</Select>
+						</FormControl>
+					);
+				})}
+			</Box>
+		</Box>
+	);
+}
 
 type PotCrewSectionProps = {
 	row: RecipeRow;
@@ -2272,18 +2395,20 @@ const COMBINED_ROLE_LABELS: Record<CombinedTableRow["role"], string> = {
 	pot: "鍋",
 	chance: "チャンス",
 	vigor: "回復",
+	night: "夜間隊",
 	filler: "すきま隊",
 };
 
 /** 役割チップの色（テーマのパレット色で両モード対応にする）。 */
 const COMBINED_ROLE_COLOR_KEYS: Record<
 	CombinedTableRole,
-	"success" | "warning" | "secondary" | "error" | "info"
+	"success" | "warning" | "secondary" | "error" | "info" | "primary"
 > = {
 	main: "success",
 	pot: "warning",
 	chance: "secondary",
 	vigor: "error",
+	night: "primary",
 	filler: "info",
 };
 
@@ -4343,6 +4468,9 @@ export default function PokedayApp(): React.JSX.Element {
 		setFillerTeams((prev) =>
 			migrateFillerTeams(prev, boxEntriesRef.current, nextEntries),
 		);
+		setNightTeam((prev) =>
+			migrateNightTeam(prev, boxEntriesRef.current, nextEntries),
+		);
 		setBoxEntries(nextEntries);
 	}, []);
 
@@ -4432,10 +4560,19 @@ export default function PokedayApp(): React.JSX.Element {
 		saveFillerTeams(fillerTeams);
 	}, [fillerTeams]);
 
+	// 夜間編成：localStorage（キー PokedayNightTeam）から読み込み、
+	// 変更時に保存する。全レシピ共通の固定枠で、プロファイル単位。
+	const [nightTeam, setNightTeam] = React.useState<NightTeam>(() =>
+		loadNightTeam(),
+	);
+	React.useEffect(() => {
+		saveNightTeam(nightTeam);
+	}, [nightTeam]);
+
 	// ボックスのプロファイル（複数ボックス）。アクティブな
 	// プロファイルのデータは従来のフラットキーにあり、切り替え時は
 	// profiles.ts がフラットキーと退避データを入れ替える。
-	// ここでは入れ替え後に7つの状態を読み直すだけ（保存用 effect が
+	// ここでは入れ替え後に各状態を読み直すだけ（保存用 effect が
 	// 読み直した内容をそのままフラットキーへ書き戻すが無害）。
 	const [profilesState, setProfilesState] =
 		React.useState<BoxProfilesState>(() => loadBoxProfiles());
@@ -4463,6 +4600,7 @@ export default function PokedayApp(): React.JSX.Element {
 		setChanceTeams(loadChanceTeams());
 		setVigorTeams(loadVigorTeams());
 		setFillerTeams(loadFillerTeams());
+		setNightTeam(loadNightTeam());
 	}, []);
 	const handleSwitchProfile = (id: string) => {
 		const next = switchBoxProfile(profilesState, id);
@@ -4525,12 +4663,28 @@ export default function PokedayApp(): React.JSX.Element {
 		setChanceTeams((prev) => pruneChanceTeams(prev, boxEntries));
 		setVigorTeams((prev) => pruneVigorTeams(prev, boxEntries));
 		setFillerTeams((prev) => pruneFillerTeams(prev, boxEntries));
+		setNightTeam((prev) => pruneNightTeam(prev, boxEntries));
 	}, [boxEntries]);
 
 	// 計算の「候補」にチェックしたポケモンだけを使う。
 	const checkedBoxItems = React.useMemo(
 		() => boxEntries.filter((entry) => entry.enabled).map((entry) => entry.item),
 		[boxEntries],
+	);
+
+	// 夜間編成の解決と生産計算。全レシピ共通の固定枠で、結果は
+	// レシピに依存しないためここで1回だけ計算して使い回す。
+	const nightCrewItems = React.useMemo(
+		() => resolveNightTeam(nightTeam, checkedBoxItems),
+		[nightTeam, checkedBoxItems],
+	);
+	const nightResult = React.useMemo(
+		() =>
+			calculateNightCrewResult({
+				crew: nightCrewItems,
+				helpParameter,
+			}),
+		[nightCrewItems, helpParameter],
 	);
 
 	// チェック済みボックスの1日あたり食材供給量（全レシピで一度だけ計算する）。
@@ -4658,6 +4812,7 @@ export default function PokedayApp(): React.JSX.Element {
 					chanceTargetActivations:
 						resolveChanceTeam(chanceSetting, checkedBoxItems)
 							.targetActivations,
+					nightCrew: nightCrewItems,
 					vigorDataCache,
 				});
 				const slotsOf = (crew: PokemonBoxItem[]) => [
@@ -4698,6 +4853,7 @@ export default function PokedayApp(): React.JSX.Element {
 		potCapacity,
 		helpSettings.isGoodCampTicketSet,
 		chanceTeams,
+		nightCrewItems,
 	]);
 
 	// 重い自動編成（合計表セクション）：95維持の合算効率を
@@ -4842,6 +4998,7 @@ export default function PokedayApp(): React.JSX.Element {
 						potCapacity,
 						isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
 						chanceTargetActivations: current.chanceTarget,
+						nightCrew: nightCrewItems,
 						vigorDataCache,
 					});
 					const light: HeavyComposition = {
@@ -4862,6 +5019,7 @@ export default function PokedayApp(): React.JSX.Element {
 							mealCount,
 							potCapacity,
 							isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
+							nightCrew: nightCrewItems.slice(),
 							greatSuccessRatePercent,
 							detailMaps: detailMapsSnapshot,
 							awakeDetailMaps: awakeDetailMapsSnapshot,
@@ -4915,6 +5073,7 @@ export default function PokedayApp(): React.JSX.Element {
 			potCapacity,
 			helpSettings.isGoodCampTicketSet,
 			greatSuccessRatePercent,
+			nightCrewItems,
 		],
 	);
 
@@ -5169,6 +5328,7 @@ export default function PokedayApp(): React.JSX.Element {
 					otherCrewSurplusMembers: [
 						...potResult.members,
 						...chanceResult.members,
+						...nightResult.members,
 					],
 				});
 				// すきま隊（参考値）：シナリオごとに「使った日数の
@@ -5197,6 +5357,7 @@ export default function PokedayApp(): React.JSX.Element {
 							: main.totalDays +
 								potUsedDays +
 								chanceUsedDays +
+								nightResult.totalDays +
 								crew.reduce(
 									(sum, member) => sum + member.hours,
 									0,
@@ -5250,6 +5411,10 @@ export default function PokedayApp(): React.JSX.Element {
 							item: member.item,
 							hours: member.hours,
 						})),
+						...nightResult.members.map((member) => ({
+							item: member.item,
+							hours: member.hours,
+						})),
 						...filler95.members.map((member) => ({
 							item: member.item,
 							hours: member.hours,
@@ -5270,6 +5435,7 @@ export default function PokedayApp(): React.JSX.Element {
 					vigor: vigorResult,
 					pot: potResult,
 					chance: chanceResult,
+					night: nightResult,
 					fillers: {
 						maintain95: filler95,
 						maintain61: filler61,
@@ -5528,6 +5694,7 @@ export default function PokedayApp(): React.JSX.Element {
 		chanceTeams,
 		vigorTeams,
 		fillerTeams,
+		nightResult,
 		potCapacity,
 		helpSettings.isGoodCampTicketSet,
 		recipeCategoryFilter,
@@ -5717,6 +5884,21 @@ export default function PokedayApp(): React.JSX.Element {
 				} else {
 					next[recipeName] = nextSlots;
 				}
+				return next;
+			});
+		},
+		[],
+	);
+
+	// 夜間編成の枠を変更する（全レシピ共通の固定枠）。
+	const handleNightSlotChange = React.useCallback(
+		(slotIndex: number, value: string) => {
+			setNightTeam((prev) => {
+				const next = Array.from(
+					{ length: NIGHT_TEAM_SIZE },
+					(_, index) => prev[index] ?? null,
+				);
+				next[slotIndex] = value === "" ? null : value;
 				return next;
 			});
 		},
@@ -6290,6 +6472,12 @@ export default function PokedayApp(): React.JSX.Element {
 						label={<SubSkillBadge name="Helping Speed S" />}
 					/>
 				</Box>
+				<NightTeamPicker
+					slots={nightTeam}
+					pickerBoxItems={pickerBoxItems}
+					onSlotChange={handleNightSlotChange}
+					onEditBoxItem={handleOpenBoxItemEdit}
+				/>
 			</Paper>
 
 			<ProfileSwitcher

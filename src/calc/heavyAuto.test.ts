@@ -465,4 +465,42 @@ describe("軽い自動編成のすきま隊選定（マイナス稼働の反映�
 		// 浮いた分で生まれた余り時間にすきま隊が入る。
 		expect(selection.fillerCrew.length).toBeGreaterThan(0);
 	});
+
+	test("夜間編成は探索の変数にならず、枠消費と生産が評価に含まれる", () => {
+		const items = NAMES.map((name) => makeItem(name));
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		const pick = (names: string[]) => names.map((name) => byName.get(name)!);
+		const composition: HeavyComposition = {
+			main: pick(["Venusaur", "Bewear", "Toxicroak", "Absol"]),
+			pot: pick(["Magnezone", "Magneton"]),
+			chance: pick(["Dedenne"]),
+			chanceTarget: 3,
+			vigor: pick(["Gardevoir"]),
+			filler: pick(["Raichu"]),
+		};
+		const base = createHeavyEvaluator(makeContext(items)).evaluate(
+			composition,
+		);
+		const nightCrew = pick(["Clefairy", "Comfey", "Umbreon"]);
+		const withNight = createHeavyEvaluator({
+			...makeContext(items),
+			nightCrew,
+		}).evaluate(composition);
+		// 夜間隊の行が3行入り、合計日数に8.5時間×3ぶんが乗る
+		// （マイナス稼働で本隊が縮む分だけ差は小さくなる）。
+		const nightRows = withNight.table.rows.filter(
+			(row) => row.role === "night",
+		);
+		expect(nightRows).toHaveLength(3);
+		for (const row of nightRows) {
+			expect(row.days).toBeCloseTo(8.5 / 24, 9);
+		}
+		expect(base.table.rows.some((row) => row.role === "night")).toBe(
+			false,
+		);
+		expect(withNight.table.totalDays).not.toBe(base.table.totalDays);
+		expect(withNight.efficiency).not.toBe(base.efficiency);
+		// 夜間編成は編成キーに現れない（探索対象ではない）。
+		expect(heavyCompositionKey(composition)).not.toContain("Clefairy");
+	});
 });
