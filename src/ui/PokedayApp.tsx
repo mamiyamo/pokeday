@@ -141,6 +141,13 @@ import {
 	toggleCheckedRecipe,
 } from "../calc/recipeChecks";
 import {
+	loadSectionCollapsed,
+	saveSectionCollapsed,
+	toggleSectionCollapsed,
+	type CrewSectionKey,
+	type SectionCollapsedState,
+} from "../calc/sectionCollapse";
+import {
 	addBoxProfile,
 	deleteBoxProfile,
 	duplicateBoxProfile,
@@ -518,15 +525,18 @@ type RecipeRow = {
 	};
 };
 
-/** カード表示の数値1つ分（ラベル＋太字の値）。 */
+/** カード表示の数値1つ分（ラベル＋太字の値）。note は値の下に
+ * 小さく添える注記（合算効率の「5人日を超過」など）。 */
 function RecipeStat({
 	label,
 	value,
 	valueColor,
+	note,
 }: {
 	label: string;
 	value: string;
 	valueColor?: string;
+	note?: string;
 }): React.JSX.Element {
 	return (
 		<Box>
@@ -539,7 +549,226 @@ function RecipeStat({
 			>
 				{value}
 			</Typography>
+			{note !== undefined && (
+				<Typography
+					variant="caption"
+					color="error.main"
+					sx={{ display: "block", lineHeight: 1.2 }}
+				>
+					{note}
+				</Typography>
+			)}
 		</Box>
+	);
+}
+
+/** 隊セクションの見出しに出す1行サマリー。isError のときは
+ * 不足・未達などを示すため赤く出す。 */
+type SectionSummary = { text: string; isError?: boolean };
+
+/** 本隊のサマリー：稼働日数と稼働効率（自分のチーム）。 */
+function mainSectionSummary(row: RecipeRow): SectionSummary {
+	if (row.boxTeam.length === 0) {
+		return { text: "チーム未設定" };
+	}
+	if (row.boxTotalDays === null) {
+		return { text: "集め切れません", isError: true };
+	}
+	const efficiency =
+		row.boxEnergyPerDay === null
+			? "—"
+			: formatNumber(row.boxEnergyPerDay);
+	return {
+		text: `${row.boxTotalDays.toFixed(2)}日・効率 ${efficiency}${
+			row.boxExceedsDayLimit ? "（24時間超）" : ""
+		}`,
+	};
+}
+
+/** 鍋隊のサマリー：のべ人日と必要発動回数への到達可否。 */
+function potSectionSummary(row: RecipeRow): SectionSummary {
+	const pot = row.pot;
+	if (!pot.required) {
+		return { text: "鍋拡張は不要" };
+	}
+	if (pot.crewRequirement <= 0) {
+		return {
+			text:
+				pot.vigorCrewCredit > 0 &&
+				pot.mainTeamCredit < pot.dayRequirement
+					? "本隊と回復隊でまかなえます"
+					: "本隊でまかなえます",
+		};
+	}
+	if (pot.members.length === 0) {
+		return {
+			text: `未設定（あと${formatShortfallCount(pot.crewRequirement)}個分不足）`,
+			isError: true,
+		};
+	}
+	if (!pot.feasible) {
+		return {
+			text: `必要${pot.requiredActivations}回に24時間では届きません`,
+			isError: true,
+		};
+	}
+	const personDays =
+		pot.totalCrewHours === null ? null : pot.totalCrewHours / 24;
+	return {
+		text: `${
+			personDays === null ? "" : `のべ${personDays.toFixed(2)}人日・`
+		}必要${pot.requiredActivations}回に到達`,
+	};
+}
+
+/** チャンス隊のサマリー：増加期待値と稼働効率（限界貢献÷人日）。 */
+function chanceSectionSummary(row: RecipeRow): SectionSummary {
+	const chance = row.chance;
+	if (chance.members.length === 0) {
+		return {
+			text:
+				chance.mainTeamMembers.length === 0 &&
+				chance.potTeamMembers.length === 0
+					? "未設定"
+					: "要員未設定（本隊・鍋隊分のみ）",
+		};
+	}
+	const efficiency =
+		chance.gainPerWorkDay === null
+			? "—"
+			: formatNumber(chance.gainPerWorkDay);
+	return {
+		text: `増加期待値 +${formatNumber(chance.incrementalGain)}・効率 ${efficiency}/日${
+			chance.targetReached ? "" : "（目標未達）"
+		}`,
+		isError: !chance.targetReached,
+	};
+}
+
+/** 元気維持のサマリー：95%維持の回復要員の人日と可否。 */
+function vigorSectionSummary(row: RecipeRow): SectionSummary {
+	const vigor = row.vigor;
+	if (!vigor.hasTeam) {
+		return { text: "チーム未設定" };
+	}
+	const floor95 = vigor.floors.find((floor) => floor.floor === 95);
+	if (floor95 === undefined) {
+		return { text: "—" };
+	}
+	if (floor95.remainder <= 0) {
+		return {
+			text:
+				vigor.potCrewRecoveryCredit > 0 &&
+				vigor.memberRecoveryOutput < floor95.requiredRecovery
+					? "95維持：本隊と鍋隊でまかなえます"
+					: "95維持：本隊でまかなえます",
+		};
+	}
+	if (floor95.members.length === 0) {
+		return { text: "95維持：回復要員が未設定", isError: true };
+	}
+	if (!floor95.crewFeasible) {
+		return { text: "95維持：24時間では足りません", isError: true };
+	}
+	return { text: `95維持：のべ${(floor95.crewDays ?? 0).toFixed(2)}人日` };
+}
+
+/** すきま隊のサマリー：余り時間・稼働人日・参考エナジー。 */
+function fillerSectionSummary(row: RecipeRow): SectionSummary {
+	const filler = row.filler;
+	if (filler.remainingDays === null) {
+		return { text: "余り時間を出せません" };
+	}
+	if (filler.remainingDays <= 0) {
+		return { text: "余りなし（5人日を使い切り）" };
+	}
+	if (filler.members.length === 0) {
+		return { text: `余り${filler.remainingDays.toFixed(2)}日・未設定` };
+	}
+	return {
+		text: `余り${filler.remainingDays.toFixed(2)}日・稼働${filler.totalDays.toFixed(2)}人日・参考 ${formatNumber(filler.totalReferenceEnergy)}`,
+	};
+}
+
+/**
+ * 折り畳み可能な隊セクション。見出し（隊名＋1行サマリー）は
+ * 折り畳んでも常時見え、サマリーで要点だけ分かるようにする。
+ * 折り畳み状態は隊の種類ごとに全体設定として保存され、全レシピで
+ * 共通に効く（sectionCollapse.ts）。開閉は重いアコーディオンと
+ * 同じ高速化方針で、アニメーションなし・閉じたら中身を外す。
+ * 見出し内の操作要素（スイッチ等）はクリックの伝播を止めて
+ * 開閉と競合しないようにすること。
+ */
+function CollapsibleCrewSection({
+	testId,
+	title,
+	summary,
+	headerExtra,
+	collapsed,
+	onToggle,
+	marginTop = 1.5,
+	children,
+}: {
+	testId: string;
+	title: string;
+	summary: SectionSummary;
+	headerExtra?: React.ReactNode;
+	collapsed: boolean;
+	onToggle: () => void;
+	marginTop?: number;
+	children: React.ReactNode;
+}): React.JSX.Element {
+	return (
+		<Accordion
+			disableGutters
+			elevation={0}
+			expanded={!collapsed}
+			onChange={onToggle}
+			slotProps={{ transition: { timeout: 0, unmountOnExit: true } }}
+			sx={{
+				mt: marginTop,
+				backgroundColor: "transparent",
+				"&:before": { display: "none" },
+			}}
+			data-testid={testId}
+		>
+			<AccordionSummary
+				expandIcon={<ExpandMoreIcon />}
+				sx={{
+					px: 0,
+					"& .MuiAccordionSummary-content": { my: 0.5, minWidth: 0 },
+				}}
+			>
+				<Box sx={{ width: "100%", minWidth: 0 }}>
+					<Box
+						sx={{
+							display: "flex",
+							alignItems: "center",
+							gap: 1,
+							flexWrap: "wrap",
+						}}
+					>
+						<Typography variant="subtitle2">{title}</Typography>
+						{headerExtra}
+					</Box>
+					<Typography
+						variant="body2"
+						color={summary.isError ? "error.main" : "text.secondary"}
+						sx={{
+							mt: 0.25,
+							whiteSpace: "nowrap",
+							overflow: "hidden",
+							textOverflow: "ellipsis",
+						}}
+					>
+						{summary.text}
+					</Typography>
+				</Box>
+			</AccordionSummary>
+			<AccordionDetails sx={{ px: 0, pt: 0, pb: 0 }}>
+				{children}
+			</AccordionDetails>
+		</Accordion>
 	);
 }
 
@@ -723,6 +952,9 @@ type PotCrewSectionProps = {
 	) => void;
 	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
 	onEditBoxItem: (item: PokemonBoxItem) => void;
+	/** セクションが折り畳まれているか（全体設定）。 */
+	collapsed: boolean;
+	onToggleSection: (key: CrewSectionKey) => void;
 };
 
 /** 鍋要員の表示と2枠の選択。鍋容量が足りないレシピで、鍋拡張スキル
@@ -733,6 +965,8 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 	potPickerItems,
 	onPotSlotChange,
 	onEditBoxItem,
+	collapsed,
+	onToggleSection,
 }: PotCrewSectionProps): React.JSX.Element {
 	const pot = row.pot;
 	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
@@ -743,11 +977,14 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 		onEditBoxItem(item);
 	};
 	return (
-		<Box sx={{ mt: 1.5 }} data-testid={`pot-crew-${row.recipe.name}`}>
-			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-				<Typography variant="subtitle2">鍋要員</Typography>
-				<Chip label="参考" size="small" variant="outlined" />
-			</Box>
+		<CollapsibleCrewSection
+			testId={`pot-crew-${row.recipe.name}`}
+			title="鍋要員"
+			summary={potSectionSummary(row)}
+			headerExtra={<Chip label="参考" size="small" variant="outlined" />}
+			collapsed={collapsed}
+			onToggle={() => onToggleSection("pot")}
+		>
 			<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
 				鍋容量 {pot.effectiveCapacity}（1食 {pot.perMealTotal}個）
 				{pot.required &&
@@ -948,7 +1185,7 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 					);
 				})}
 			</Box>
-		</Box>
+		</CollapsibleCrewSection>
 	);
 });
 
@@ -977,6 +1214,9 @@ type ChanceCrewSectionProps = {
 	) => void;
 	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
 	onEditBoxItem: (item: PokemonBoxItem) => void;
+	/** セクションが折り畳まれているか（全体設定）。 */
+	collapsed: boolean;
+	onToggleSection: (key: CrewSectionKey) => void;
 };
 
 /** 料理チャンス要員の表示と2枠の選択＋目標発動回数。
@@ -995,6 +1235,8 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 	onChanceSlotChange,
 	onChanceTargetChange,
 	onEditBoxItem,
+	collapsed,
+	onToggleSection,
 }: ChanceCrewSectionProps): React.JSX.Element {
 	const chance = row.chance;
 	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
@@ -1005,11 +1247,14 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 		onEditBoxItem(item);
 	};
 	return (
-		<Box sx={{ mt: 1.5 }} data-testid={`chance-crew-${row.recipe.name}`}>
-			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-				<Typography variant="subtitle2">料理チャンス要員</Typography>
-				<Chip label="参考" size="small" variant="outlined" />
-			</Box>
+		<CollapsibleCrewSection
+			testId={`chance-crew-${row.recipe.name}`}
+			title="料理チャンス要員"
+			summary={chanceSectionSummary(row)}
+			headerExtra={<Chip label="参考" size="small" variant="outlined" />}
+			collapsed={collapsed}
+			onToggle={() => onToggleSection("chance")}
+		>
 			{chance.mainTeamMembers.length > 0 && (
 				<>
 					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -1314,7 +1559,7 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 					}
 				/>
 			</Box>
-		</Box>
+		</CollapsibleCrewSection>
 	);
 });
 
@@ -1330,6 +1575,9 @@ type VigorSectionProps = {
 	) => void;
 	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
 	onEditBoxItem: (item: PokemonBoxItem) => void;
+	/** セクションが折り畳まれているか（全体設定）。 */
+	collapsed: boolean;
+	onToggleSection: (key: CrewSectionKey) => void;
 };
 
 /** 元気維持の表示と回復要員2枠の選択。アプリの既定（元気は
@@ -1341,6 +1589,8 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 	vigorPickerItems,
 	onVigorSlotChange,
 	onEditBoxItem,
+	collapsed,
+	onToggleSection,
 }: VigorSectionProps): React.JSX.Element {
 	const vigor = row.vigor;
 	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
@@ -1353,11 +1603,14 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 	const formatDays2 = (value: number | null): string =>
 		value === null ? "—" : value.toFixed(2);
 	return (
-		<Box sx={{ mt: 1.5 }} data-testid={`vigor-maintenance-${row.recipe.name}`}>
-			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-				<Typography variant="subtitle2">元気維持</Typography>
-				<Chip label="参考" size="small" variant="outlined" />
-			</Box>
+		<CollapsibleCrewSection
+			testId={`vigor-maintenance-${row.recipe.name}`}
+			title="元気維持"
+			summary={vigorSectionSummary(row)}
+			headerExtra={<Chip label="参考" size="small" variant="outlined" />}
+			collapsed={collapsed}
+			onToggle={() => onToggleSection("vigor")}
+		>
 			{!vigor.hasTeam ? (
 				<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
 					チームが未設定のため、元気維持の目安は出せません。
@@ -1668,7 +1921,7 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 				})}
 			</Box>
 			)}
-		</Box>
+		</CollapsibleCrewSection>
 	);
 });
 
@@ -1689,6 +1942,9 @@ type FillerCrewSectionProps = {
 	) => void;
 	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
 	onEditBoxItem: (item: PokemonBoxItem) => void;
+	/** セクションが折り畳まれているか（全体設定）。 */
+	collapsed: boolean;
+	onToggleSection: (key: CrewSectionKey) => void;
 };
 
 /** すきま隊の表示と2枠の選択。1日の上限5人日から、本隊と各要員が
@@ -1701,6 +1957,8 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 	onFillerSlotChange,
 	onFillerModeChange,
 	onEditBoxItem,
+	collapsed,
+	onToggleSection,
 }: FillerCrewSectionProps): React.JSX.Element {
 	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
 	// 枠をこのピッカーで管理する（Select の open を制御する）。
@@ -1713,36 +1971,50 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 	const isSneakyMode = row.fillerMode === "sneaky";
 	const isDrawMode = row.fillerMode === "draw";
 	return (
-		<Box sx={{ mt: 1.5 }} data-testid={`filler-crew-${row.recipe.name}`}>
-			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-				<Typography variant="subtitle2">すきま隊</Typography>
-				<Chip label="参考" size="small" variant="outlined" />
-				<FormControlLabel
-					control={
-						<Switch
-							size="small"
-							checked={isSneakyMode}
-							onChange={(event) =>
-								onFillerModeChange(
-									row.recipe.name,
-									event.target.checked ? "sneaky" : "draw",
-									row.fillerSlots,
-								)
+		<CollapsibleCrewSection
+			testId={`filler-crew-${row.recipe.name}`}
+			title="すきま隊"
+			summary={fillerSectionSummary(row)}
+			headerExtra={
+				<>
+					<Chip label="参考" size="small" variant="outlined" />
+					{/* 見出しの中のスイッチは、開閉と競合しないよう
+						クリックの伝播を止める。 */}
+					<Box
+						onClick={(event) => event.stopPropagation()}
+						onFocus={(event) => event.stopPropagation()}
+					>
+						<FormControlLabel
+							control={
+								<Switch
+									size="small"
+									checked={isSneakyMode}
+									onChange={(event) =>
+										onFillerModeChange(
+											row.recipe.name,
+											event.target.checked ? "sneaky" : "draw",
+											row.fillerSlots,
+										)
+									}
+									slotProps={{
+										input: {
+											"aria-label": `すきま隊のモード切替（${row.recipe.name}）`,
+										},
+									}}
+								/>
 							}
-							slotProps={{
-								input: {
-									"aria-label": `すきま隊のモード切替（${row.recipe.name}）`,
-								},
-							}}
+							label={
+								isSneakyMode
+									? "いつのまに育成（きのみだけ）"
+									: "抽選する（全部あり）"
+							}
 						/>
-					}
-					label={
-						isSneakyMode
-							? "いつのまに育成（きのみだけ）"
-							: "抽選する（全部あり）"
-					}
-				/>
-			</Box>
+					</Box>
+				</>
+			}
+			collapsed={collapsed}
+			onToggle={() => onToggleSection("filler")}
+		>
 			{filler.remainingDays === null ? (
 				<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
 					本隊が集め切れないため、余り時間は出せません。
@@ -1895,7 +2167,7 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 					);
 				})}
 			</Box>
-		</Box>
+		</CollapsibleCrewSection>
 	);
 });
 
@@ -2891,6 +3163,9 @@ type RecipeDetailProps = {
 	) => void;
 	/** 候補ポケモンの編集（各ピッカーからボックス編集ダイアログを開く）。 */
 	onEditBoxItem: (item: PokemonBoxItem) => void;
+	/** 各隊セクションの折り畳み状態（全体設定・全レシピ共通）。 */
+	sectionCollapsed: SectionCollapsedState;
+	onToggleSection: (key: CrewSectionKey) => void;
 };
 
 /** レシピ1品分の詳細：必要食材・基準ポケモン・自分のチーム・チーム選択。
@@ -2920,6 +3195,8 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	ingredientEnabled,
 	onIngredientToggle,
 	onEditBoxItem,
+	sectionCollapsed,
+	onToggleSection,
 }: RecipeDetailProps): React.JSX.Element {
 	return (
 		<Box>
@@ -3085,139 +3362,148 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					</Box>
 				</AccordionDetails>
 			</Accordion>
-			{row.boxTeam.length > 0 && (
-				<Box sx={{ mt: 0.5 }}>
-					{/* ラベルとメンバーを同じ flex 行に入れると、1匹目だけが
-						ラベルの分だけ右にずれて他のメンバーと揃わなくなるため、
-						ラベルは独立した行にし、メンバーは全員同じ行レイアウトで
-						並べる（アイコンも固定サイズの枠で高さを揃える）。 */}
-					<Typography variant="body2" color="text.secondary">
-						自分のチーム：
-						{row.boxHelpBonusCount > 0 &&
-							`おてつだいボーナス${row.boxHelpBonusCount}匹分を適用`}
-					</Typography>
-					{row.boxShortfall.length > 0 && (
-						<Typography variant="body2" color="error.main">
-							{row.boxExceedsDayLimit
-								? `24時間時点ではあと${formatShortfall(row.boxShortfall)}不足します`
-								: `不足：${formatShortfall(row.boxShortfall)}（24時間では集め切れません）`}
-						</Typography>
-					)}
-					{row.boxTeamSkillBonus.length > 0 && (
-						<Box
-							sx={{
-								display: "flex",
-								alignItems: "center",
-								flexWrap: "wrap",
-								gap: 0.5,
-								mt: 0.25,
-							}}
-						>
+			{hasCheckedBoxItems && (
+				<CollapsibleCrewSection
+					testId={`main-team-${row.recipe.name}`}
+					title="本隊"
+					summary={mainSectionSummary(row)}
+					collapsed={sectionCollapsed.main}
+					onToggle={() => onToggleSection("main")}
+					marginTop={1}
+				>
+					{row.boxTeam.length > 0 && (
+						<Box sx={{ mt: 0.5 }}>
+							{/* ラベルとメンバーを同じ flex 行に入れると、1匹目だけが
+								ラベルの分だけ右にずれて他のメンバーと揃わなくなるため、
+								ラベルは独立した行にし、メンバーは全員同じ行レイアウトで
+								並べる（アイコンも固定サイズの枠で高さを揃える）。 */}
 							<Typography variant="body2" color="text.secondary">
-								スキル：
+								自分のチーム：
+								{row.boxHelpBonusCount > 0 &&
+									`おてつだいボーナス${row.boxHelpBonusCount}匹分を適用`}
 							</Typography>
-							{row.boxTeamSkillBonus.map((entry) => (
-								<Box
-									key={entry.name}
-									sx={{ display: "flex", alignItems: "center", gap: 0.25 }}
-								>
-									<IngredientIconView
-										name={entry.name}
-										size={18}
-										label={entry.label}
-									/>
-									<Typography variant="body2">
-										+{formatShortfallCount(entry.count)}個
-									</Typography>
-								</Box>
-							))}
-						</Box>
-					)}
-					{row.boxTotalEnergy !== null && (
-						<Typography
-							variant="body2"
-							color="text.secondary"
-							sx={{ mt: 0.25 }}
-						>
-							参考エナジー：合計{" "}
-							{formatNumber(row.boxTotalEnergy + row.chance.mainChanceGain)}
-							{row.boxReferenceEnergyPerDay !== null &&
-								row.boxTotalDays !== null &&
-								`（1日あたり ${formatNumber(row.boxReferenceEnergyPerDay + row.chance.mainChanceGain / row.boxTotalDays)}）`}
-							{row.boxTeamSkillBonusEnergy > 0 &&
-								`・スキル（メンバ依存） +${formatNumber(row.boxTeamSkillBonusEnergy)}`}
-							{row.chance.mainChanceGain > 0 &&
-								`・うち料理チャンス +${formatNumber(row.chance.mainChanceGain)}`}
-						</Typography>
-					)}
-					<Box
-						sx={{
-							display: "flex",
-							flexWrap: "wrap",
-							gap: 1,
-							alignItems: "center",
-							mt: 0.25,
-						}}
-					>
-						{row.boxTeam.map((member) => (
-							<Box
-								key={member.name}
-								sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
-							>
+							{row.boxShortfall.length > 0 && (
+								<Typography variant="body2" color="error.main">
+									{row.boxExceedsDayLimit
+										? `24時間時点ではあと${formatShortfall(row.boxShortfall)}不足します`
+										: `不足：${formatShortfall(row.boxShortfall)}（24時間では集め切れません）`}
+								</Typography>
+							)}
+							{row.boxTeamSkillBonus.length > 0 && (
 								<Box
 									sx={{
-										width: 28,
-										height: 28,
 										display: "flex",
 										alignItems: "center",
-										justifyContent: "center",
-										flexShrink: 0,
+										flexWrap: "wrap",
+										gap: 0.5,
+										mt: 0.25,
 									}}
 								>
-									<PokemonIconView
-										idForm={member.idForm}
-										size={28}
-										label={member.name}
-									/>
-								</Box>
-								<Typography variant="body2">
-									{member.name} Lv{member.level}
-								</Typography>
-								<IngredientSlotsView
-									names={member.ingredientNames}
-									level={member.level}
-									size={18}
-								/>
-								<Typography variant="body2">
-									{member.hours <= 0 ? (
-										"編成不要"
-									) : (
-										<>
-											{formatTeamHours(member.hours)}
-											{member.shortfall.length > 0 &&
-												` +不足${formatShortfall(member.shortfall)}`}
-										</>
-									)}
-								</Typography>
-								{member.hours > 0 && (
 									<Typography variant="body2" color="text.secondary">
-										参考 {formatNumber(member.energy)}
+										スキル：
 									</Typography>
-								)}
+									{row.boxTeamSkillBonus.map((entry) => (
+										<Box
+											key={entry.name}
+											sx={{ display: "flex", alignItems: "center", gap: 0.25 }}
+										>
+											<IngredientIconView
+												name={entry.name}
+												size={18}
+												label={entry.label}
+											/>
+											<Typography variant="body2">
+												+{formatShortfallCount(entry.count)}個
+											</Typography>
+										</Box>
+									))}
+								</Box>
+							)}
+							{row.boxTotalEnergy !== null && (
+								<Typography
+									variant="body2"
+									color="text.secondary"
+									sx={{ mt: 0.25 }}
+								>
+									参考エナジー：合計{" "}
+									{formatNumber(row.boxTotalEnergy + row.chance.mainChanceGain)}
+									{row.boxReferenceEnergyPerDay !== null &&
+										row.boxTotalDays !== null &&
+										`（1日あたり ${formatNumber(row.boxReferenceEnergyPerDay + row.chance.mainChanceGain / row.boxTotalDays)}）`}
+									{row.boxTeamSkillBonusEnergy > 0 &&
+										`・スキル（メンバ依存） +${formatNumber(row.boxTeamSkillBonusEnergy)}`}
+									{row.chance.mainChanceGain > 0 &&
+										`・うち料理チャンス +${formatNumber(row.chance.mainChanceGain)}`}
+								</Typography>
+							)}
+							<Box
+								sx={{
+									display: "flex",
+									flexWrap: "wrap",
+									gap: 1,
+									alignItems: "center",
+									mt: 0.25,
+								}}
+							>
+								{row.boxTeam.map((member) => (
+									<Box
+										key={member.name}
+										sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+									>
+										<Box
+											sx={{
+												width: 28,
+												height: 28,
+												display: "flex",
+												alignItems: "center",
+												justifyContent: "center",
+												flexShrink: 0,
+											}}
+										>
+											<PokemonIconView
+												idForm={member.idForm}
+												size={28}
+												label={member.name}
+											/>
+										</Box>
+										<Typography variant="body2">
+											{member.name} Lv{member.level}
+										</Typography>
+										<IngredientSlotsView
+											names={member.ingredientNames}
+											level={member.level}
+											size={18}
+										/>
+										<Typography variant="body2">
+											{member.hours <= 0 ? (
+												"編成不要"
+											) : (
+												<>
+													{formatTeamHours(member.hours)}
+													{member.shortfall.length > 0 &&
+														` +不足${formatShortfall(member.shortfall)}`}
+												</>
+											)}
+										</Typography>
+										{member.hours > 0 && (
+											<Typography variant="body2" color="text.secondary">
+												参考 {formatNumber(member.energy)}
+											</Typography>
+										)}
+									</Box>
+								))}
 							</Box>
-						))}
-					</Box>
-				</Box>
-			)}
-			{hasCheckedBoxItems && (
-				<RecipeTeamPicker
-					row={row}
-					pickerBoxItems={pickerBoxItems}
-					recipeSupplyPerDay={recipeSupplyPerDay}
-					onSlotChange={onSlotChange}
-					onReset={onReset}
-					onEditBoxItem={onEditBoxItem}
-				/>
+						</Box>
+					)}
+					<RecipeTeamPicker
+						row={row}
+						pickerBoxItems={pickerBoxItems}
+						recipeSupplyPerDay={recipeSupplyPerDay}
+						onSlotChange={onSlotChange}
+						onReset={onReset}
+						onEditBoxItem={onEditBoxItem}
+					/>
+				</CollapsibleCrewSection>
 			)}
 			{hasCheckedBoxItems && (
 				<RecipePotCrew
@@ -3225,6 +3511,8 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					potPickerItems={potPickerItems}
 					onPotSlotChange={onPotSlotChange}
 					onEditBoxItem={onEditBoxItem}
+					collapsed={sectionCollapsed.pot}
+					onToggleSection={onToggleSection}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3235,6 +3523,8 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					onChanceSlotChange={onChanceSlotChange}
 					onChanceTargetChange={onChanceTargetChange}
 					onEditBoxItem={onEditBoxItem}
+					collapsed={sectionCollapsed.chance}
+					onToggleSection={onToggleSection}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3243,6 +3533,8 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					vigorPickerItems={vigorPickerItems}
 					onVigorSlotChange={onVigorSlotChange}
 					onEditBoxItem={onEditBoxItem}
+					collapsed={sectionCollapsed.vigor}
+					onToggleSection={onToggleSection}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3252,6 +3544,8 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					onFillerSlotChange={onFillerSlotChange}
 					onFillerModeChange={onFillerModeChange}
 					onEditBoxItem={onEditBoxItem}
+					collapsed={sectionCollapsed.filler}
+					onToggleSection={onToggleSection}
 				/>
 			)}
 			{hasCheckedBoxItems && <RecipeCombinedTables row={row} />}
@@ -3313,6 +3607,13 @@ const RecipeCard = React.memo(function RecipeCard(
 		row.boxDiffPercent === null
 			? "—"
 			: `${row.boxDiffPercent >= 0 ? "+" : ""}${row.boxDiffPercent.toFixed(1)}%`;
+	// 合算効率は合計表（95%維持前提）の総エナジー÷合計人日。
+	// 合計表は表示対象レシピ分だけ rowsByGroup で計算済みなので、
+	// ここでは読むだけで追加の計算はしない。合計稼働はすきま隊で
+	// 埋まって基本5人日になるため、5人日を超えたときだけ添える。
+	const mainTable = row.tables.find(
+		(table) => table.scenario === "maintain95",
+	);
 	return (
 		<Accordion
 			disableGutters
@@ -3350,7 +3651,7 @@ const RecipeCard = React.memo(function RecipeCard(
 					<Box
 						sx={{
 							display: "grid",
-							gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(4, 1fr)" },
+							gridTemplateColumns: { xs: "1fr 1fr", sm: "repeat(5, 1fr)" },
 							gap: 0.5,
 							mt: 0.5,
 						}}
@@ -3384,6 +3685,19 @@ const RecipeCard = React.memo(function RecipeCard(
 									: row.boxDiffPercent >= 0
 										? "success.main"
 										: "error.main"
+							}
+						/>
+						<RecipeStat
+							label="合算効率"
+							value={
+								mainTable?.combinedEfficiency == null
+									? "—"
+									: formatNumber(mainTable.combinedEfficiency)
+							}
+							note={
+								mainTable?.exceedsFiveDays
+									? "5人日を超過"
+									: undefined
 							}
 						/>
 					</Box>
@@ -3999,6 +4313,17 @@ export default function PokedayApp(): React.JSX.Element {
 		setCheckedRecipes((prev) => {
 			const next = toggleCheckedRecipe(prev, recipeName);
 			saveCheckedRecipes(next);
+			return next;
+		});
+	}, []);
+	// 各隊セクションの折り畳み状態。隊の種類ごとの全体設定で、
+	// 全レシピで共通に効く（sectionCollapse.ts 参照）。
+	const [sectionCollapsed, setSectionCollapsed] =
+		React.useState<SectionCollapsedState>(() => loadSectionCollapsed());
+	const handleToggleSection = React.useCallback((key: CrewSectionKey) => {
+		setSectionCollapsed((prev) => {
+			const next = toggleSectionCollapsed(prev, key);
+			saveSectionCollapsed(next);
 			return next;
 		});
 	}, []);
@@ -5474,6 +5799,8 @@ export default function PokedayApp(): React.JSX.Element {
 									}
 									onIngredientToggle={handleIngredientToggle}
 									onEditBoxItem={handleOpenBoxItemEdit}
+									sectionCollapsed={sectionCollapsed}
+									onToggleSection={handleToggleSection}
 								/>
 							))}
 						</Box>
