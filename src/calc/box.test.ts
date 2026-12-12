@@ -58,6 +58,7 @@ import {
 	clampChanceTargetActivations,
 	countTeamHelpingBonus,
 	createBoxEntry,
+	duplicateBoxEntry,
 	getChanceCrewAmount,
 	getIngredientSlotNames,
 	getPotExpansionAmount,
@@ -2634,6 +2635,142 @@ describe("お気に入り★", () => {
 			level: 30,
 		});
 		expect(isFavoriteEntry(edited)).toBe(true);
+	});
+});
+
+describe("レベル上限（100）と項目のコピー", () => {
+	const baseValues = {
+		pokemonName: "Venusaur",
+		skillLevel: 1,
+		ingredient: "AAA",
+		nature: "Hardy",
+		neutralizingMint: false,
+		subSkills: {},
+		nickname: "",
+	};
+
+	beforeEach(() => {
+		let store: Record<string, string> = {};
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store[key] ?? null,
+			setItem: (key: string, value: string) => {
+				store[key] = value;
+			},
+			removeItem: (key: string) => {
+				delete store[key];
+			},
+			clear: () => {
+				store = {};
+			},
+		});
+	});
+
+	test("フォームのレベルは100まで入り、上限超えは100・下限は1に丸まる", () => {
+		expect(buildBoxEntryIv({ ...baseValues, level: 70 }).level).toBe(70);
+		expect(buildBoxEntryIv({ ...baseValues, level: 100 }).level).toBe(100);
+		expect(buildBoxEntryIv({ ...baseValues, level: 150 }).level).toBe(100);
+		expect(buildBoxEntryIv({ ...baseValues, level: 0 }).level).toBe(1);
+	});
+
+	test("Lv70・Lv100の項目は保存→再読み込みでレベルが保持される", () => {
+		const entries: BoxEntry[] = [70, 100].map((level) => ({
+			item: new PokemonBoxItem(
+				buildBoxEntryIv({ ...baseValues, level }),
+			),
+			enabled: true,
+		}));
+		saveBoxEntries(entries);
+		const loaded = loadBoxEntries();
+		expect(loaded.map((entry) => entry.item.iv.level)).toEqual([70, 100]);
+		expect(loaded.map((entry) => entry.item.serialize())).toEqual(
+			entries.map((entry) => entry.item.serialize()),
+		);
+	});
+
+	test("Lv100でも上流の計算がそのまま動き、1日供給量はLv70より多い", () => {
+		const sumSupply = (level: number) =>
+			Object.values(
+				getDailyIngredientDetailMap(
+					new PokemonBoxItem(
+						buildBoxEntryIv({ ...baseValues, level }),
+					),
+				),
+			).reduce((sum, detail) => sum + (detail?.total ?? 0), 0);
+		expect(sumSupply(70)).toBeGreaterThan(0);
+		expect(sumSupply(100)).toBeGreaterThan(sumSupply(70));
+	});
+
+	test("duplicateBoxEntry は全項目を引き継ぎ、IDだけが新しい", () => {
+		const source = createBoxEntry(
+			buildBoxEntryIv({
+				...baseValues,
+				level: 70,
+				skillLevel: 6,
+				nature: "Adamant",
+				subSkills: {
+					10: "Helping Bonus",
+					25: "Ingredient Finder M",
+				},
+			}),
+			"はなこ",
+		);
+		const original: BoxEntry = {
+			...toggleFavoriteEntry(source),
+			enabled: false,
+		};
+		const copy = duplicateBoxEntry(original);
+		expect(copy.item.id).not.toBe(original.item.id);
+		// ID 以外は完全一致（シリアライズ・ニックネーム・★・候補フラグ）。
+		expect(copy.item.serialize()).toBe(original.item.serialize());
+		expect(copy.item.nickname).toBe("はなこ");
+		expect(isFavoriteEntry(copy)).toBe(true);
+		expect(copy.enabled).toBe(false);
+		expect(copy.item.iv.level).toBe(70);
+		expect(copy.item.iv.skillLevel).toBe(6);
+		expect(copy.item.iv.subSkills.toProps().lv10?.name).toBe(
+			"Helping Bonus",
+		);
+		expect(copy.item.iv.subSkills.toProps().lv25?.name).toBe(
+			"Ingredient Finder M",
+		);
+	});
+
+	test("オールマイティーのセット先もコピーされる（ミュウ）", () => {
+		const mew = createBoxEntry(
+			buildBoxEntryIv({
+				...baseValues,
+				pokemonName: "Mew",
+				level: 60,
+				versatileSkill: "Ingredient Magnet S",
+			}),
+		);
+		const copy = duplicateBoxEntry(mew);
+		expect(copy.item.id).not.toBe(mew.item.id);
+		expect(copy.item.iv.versatileSkill).toBe("Ingredient Magnet S");
+	});
+
+	test("コピーを編集・削除しても元の項目に影響しない", () => {
+		const original = createBoxEntry(
+			buildBoxEntryIv({ ...baseValues, level: 70 }),
+			"はなこ",
+		);
+		const copy = duplicateBoxEntry(original);
+		const before = original.item.serialize();
+		const edited = updateBoxEntry(copy, {
+			...boxEntryToFormValues(copy),
+			level: 30,
+			nickname: "こぴー",
+		});
+		expect(edited.item.id).toBe(copy.item.id);
+		expect(edited.item.iv.level).toBe(30);
+		expect(original.item.serialize()).toBe(before);
+		expect(original.item.iv.level).toBe(70);
+		// 削除は配列からコピーだけを除く操作で、元はそのまま残る。
+		const afterDelete = [original, copy].filter(
+			(entry) => entry.item.id !== copy.item.id,
+		);
+		expect(afterDelete).toHaveLength(1);
+		expect(afterDelete[0]?.item.id).toBe(original.item.id);
 	});
 });
 

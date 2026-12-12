@@ -41,6 +41,7 @@ import {
 	boxEntryToFormValues,
 	buildBoxEntryIv,
 	createBoxEntry,
+	duplicateBoxEntry,
 	getIngredientSlotNames,
 	isFavoriteEntry,
 	loadBoxSort,
@@ -91,6 +92,7 @@ type BoxRowHandlers = {
 	onToggleEnabled: (index: number, checked: boolean) => void;
 	onToggleFavorite: (index: number) => void;
 	onRemove: (index: number) => void;
+	onCopy: (index: number) => void;
 	onToggleEdit: (index: number) => void;
 	onSaveEdit: (index: number, entry: BoxEntry) => void;
 	onCancelEdit: () => void;
@@ -309,7 +311,7 @@ function BoxEntryFormFields({
 				label="レベル"
 				value={values.level}
 				min={1}
-				max={60}
+				max={100}
 				onChange={(v) => onChange({ level: v })}
 				sx={{ width: { xs: "100%", sm: 90 } }}
 			/>
@@ -645,6 +647,12 @@ const BoxTableRowView = React.memo(function BoxTableRowView({
 						</Button>
 						<Button
 							size="small"
+							onClick={() => handlers.onCopy(index)}
+						>
+							コピー
+						</Button>
+						<Button
+							size="small"
 							color="error"
 							onClick={() => handlers.onRemove(index)}
 						>
@@ -693,7 +701,7 @@ const BoxCardView = React.memo(function BoxCardView({
 				名前には flex: 1 + minWidth: 0 を与えて残り幅いっぱいを使わせる
 				（横一列に固定幅の要素を並べると、日本語の名前が min-content の
 				1文字幅まで潰れて縦書きのようになるため）。
-				編集・削除は2段目の右寄せの行に分ける。 */}
+				編集・コピー・削除は2段目の右寄せの行に分ける。 */}
 			<Box
 				sx={{
 					display: "flex",
@@ -746,6 +754,13 @@ const BoxCardView = React.memo(function BoxCardView({
 					onClick={() => handlers.onToggleEdit(index)}
 				>
 					編集
+				</Button>
+				<Button
+					size="small"
+					sx={{ minHeight: 44 }}
+					onClick={() => handlers.onCopy(index)}
+				>
+					コピー
 				</Button>
 				<Button
 					size="small"
@@ -845,6 +860,26 @@ const BoxView = React.memo(function BoxView({
 			onRemove: (index) => {
 				onChange(entriesRef.current.filter((_, i) => i !== index));
 				setEditingIndex(null);
+			},
+			onCopy: (index) => {
+				const current = entriesRef.current;
+				const source = current[index];
+				if (source === undefined) {
+					return;
+				}
+				if (current.length >= MAX_BOX_ENTRIES) {
+					setImportMessage(
+						`ボックスは最大 ${MAX_BOX_ENTRIES}匹までです`,
+					);
+					setImportIsError(true);
+					return;
+				}
+				// 複製は元の項目のすぐ後ろに入れ、そのまま編集フォームを
+				// 開く（「コピーした上で編集したい」という用途のため）。
+				const next = [...current];
+				next.splice(index + 1, 0, duplicateBoxEntry(source));
+				onChange(next);
+				setEditingIndex(index + 1);
 			},
 			onToggleEdit: (index) => {
 				setEditingIndex((prev) => (prev === index ? null : index));
@@ -1016,7 +1051,8 @@ const BoxView = React.memo(function BoxView({
 				を貼り付けて取り込むか、下のフォームから手入力で追加できます。
 				「候補」にチェックしたポケモンだけが計算に使われます。
 				一覧の「編集」からレベル・スキルレベル・性格・食材タイプ・
-				サブスキルを変えられます。
+				サブスキルを変えられます。「コピー」で複製すると、
+				そのままコピー側の編集が開きます。
 				★でお気に入りを付けると「★のみ」で絞り込めます。
 				性格無効化ミントはフォームで設定でき、性格の補正が
 				効かなくなります（中立性格では使えません）。

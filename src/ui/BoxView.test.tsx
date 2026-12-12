@@ -416,6 +416,34 @@ describe("BoxView の編集", () => {
 		expect(screen.queryByTestId("box-edit-form")).toBeNull();
 	});
 
+	test("レベルは100まで入力でき、上限超えは100に丸まる", () => {
+		const onChange = vi.fn();
+		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form = screen.getByTestId("box-edit-form");
+		// 本家の現行上限70もそのまま入る（従来は60で頭打ちだった）。
+		fireEvent.change(within(form).getByLabelText("レベル"), {
+			target: { value: "70" },
+		});
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		expect(
+			(onChange.mock.calls[0]?.[0] as BoxEntry[])[0]?.item.iv.level,
+		).toBe(70);
+
+		// 100を超えた値は100に丸まる。
+		fireEvent.click(screen.getByRole("button", { name: "編集" }));
+		const form2 = screen.getByTestId("box-edit-form");
+		fireEvent.change(within(form2).getByLabelText("レベル"), {
+			target: { value: "150" },
+		});
+		fireEvent.click(within(form2).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(2);
+		expect(
+			(onChange.mock.calls[1]?.[0] as BoxEntry[])[0]?.item.iv.level,
+		).toBe(100);
+	});
+
 	test("キャンセルでは onChange が呼ばれず、編集フォームが閉じる", () => {
 		const onChange = vi.fn();
 		render(<BoxView entries={[venusaurEntry]} onChange={onChange} />);
@@ -514,6 +542,86 @@ describe("BoxView の編集", () => {
 		expect(
 			within(form).queryByText("セットスキル（オールマイティー）"),
 		).toBeNull();
+	});
+});
+
+describe("BoxView のコピー", () => {
+	beforeEach(() => {
+		vi.stubGlobal("confirm", () => true);
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	function makeEntry(): BoxEntry {
+		return createBoxEntry(
+			new PokemonIv({
+				pokemonName: "Venusaur",
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+			}),
+			"はなこ",
+		);
+	}
+
+	test("コピーで複製が元の直後に追加され、コピー側の編集フォームが開く", () => {
+		const entry = makeEntry();
+		const onChange = vi.fn();
+		const { rerender } = render(
+			<BoxView entries={[entry]} onChange={onChange} />,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "コピー" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const next = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(next).toHaveLength(2);
+		// 元はそのまま、複製は新しい ID で全項目が一致する。
+		expect(next[0]?.item.id).toBe(entry.item.id);
+		expect(next[1]?.item.id).not.toBe(entry.item.id);
+		expect(next[1]?.item.serialize()).toBe(entry.item.serialize());
+		// 親が新しい一覧を渡すと、コピー側の編集フォームが開いている。
+		rerender(<BoxView entries={next} onChange={onChange} />);
+		const form = screen.getByTestId("box-edit-form");
+		expect(
+			(within(form).getByLabelText("レベル") as HTMLInputElement)
+				.value,
+		).toBe("60");
+		expect(
+			(
+				within(form).getByLabelText(
+					"ニックネーム（任意）",
+				) as HTMLInputElement
+			).value,
+		).toBe("はなこ");
+		// コピー側だけを編集して保存しても、元の項目は変わらない。
+		fireEvent.change(within(form).getByLabelText("レベル"), {
+			target: { value: "30" },
+		});
+		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
+		expect(onChange).toHaveBeenCalledTimes(2);
+		const saved = onChange.mock.calls[1]?.[0] as BoxEntry[];
+		expect(saved[0]?.item.iv.level).toBe(60);
+		expect(saved[0]?.item.id).toBe(entry.item.id);
+		expect(saved[1]?.item.iv.level).toBe(30);
+		expect(saved[1]?.item.id).toBe(next[1]?.item.id);
+	});
+
+	test("狭い画面のカード表示でもコピーできる", () => {
+		const entry = makeEntry();
+		const onChange = vi.fn();
+		stubMatchMedia(true);
+		const { rerender } = render(
+			<BoxView entries={[entry]} onChange={onChange} />,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "コピー" }));
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const next = onChange.mock.calls[0]?.[0] as BoxEntry[];
+		expect(next).toHaveLength(2);
+		expect(next[1]?.item.id).not.toBe(entry.item.id);
+		expect(next[1]?.item.serialize()).toBe(entry.item.serialize());
+		rerender(<BoxView entries={next} onChange={onChange} />);
+		expect(screen.getByTestId("box-edit-form")).toBeTruthy();
 	});
 });
 
