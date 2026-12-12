@@ -1582,6 +1582,9 @@ describe("PokedayApp のボックス編集", () => {
 		expect(within(picker()).getByText("手動")).toBeTruthy();
 
 		// ボックス一覧でフシギバナを編集し、Lv60 → Lv30 にする。
+		// 編集フォームは即時保存方式なので、保存ボタンは押さず、
+		// レベルを変えた瞬間に保存・再計算される前提で確認する
+		// （旧「保存ボタンで保存」前提から書き換え）。
 		const listAccordion = screen
 			.getByRole("button", { name: /一覧（/ })
 			.closest(".MuiAccordion-root") as HTMLElement;
@@ -1596,7 +1599,6 @@ describe("PokedayApp のボックス編集", () => {
 		fireEvent.change(within(form).getByLabelText("レベル"), {
 			target: { value: "30" },
 		});
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
 
 		// リロードなしで再計算され、手動チームのまま不足が変わる
 		// （フシギバナのレベルが下がり、ハチミツの不足が増える）。
@@ -1650,6 +1652,140 @@ describe("PokedayApp のボックス編集", () => {
 			globalThis.localStorage.getItem(POKEDAY_BOX_STORAGE_KEY) ?? "[]",
 		) as { s: string }[];
 		expect(savedBox[0]?.s).toBe(editedVenusaur.item.serialize());
+	});
+});
+
+describe("PokedayApp のピッカー内編集", () => {
+	beforeEach(() => {
+		globalThis.localStorage.clear();
+	});
+
+	function seedBox(): BoxEntry[] {
+		const entries: BoxEntry[] = [
+			"Venusaur",
+			"Bewear",
+			"Toxicroak",
+			"Absol",
+		].map((pokemonName) => ({
+			item: new PokemonBoxItem(
+				new PokemonIv({
+					pokemonName,
+					level: 60,
+					skillLevel: 1,
+					ingredient: "AAA",
+				}),
+			),
+			enabled: true,
+		}));
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(entries),
+		);
+		return entries;
+	}
+
+	/** ピッカー内の枠 Select の combobox を開く。要素は再描画で
+	 * 差し替わるため、その都度取り直す（枠ラベルの探し方は既存の
+	 * 並び順テストと同じ方式）。ダイアログを閉じた直後は Modal の
+	 * aria-hidden が残って combobox が不可視扱いになることがある
+	 * ため、waitFor で取得できるまで待つ。 */
+	async function openSlotMenu(container: HTMLElement, slotLabel: string) {
+		const labelEl = within(container)
+			.getAllByText(slotLabel)
+			.find((el) => el.tagName === "LABEL") as HTMLElement;
+		const control = labelEl.closest(
+			".MuiFormControl-root",
+		) as HTMLElement;
+		const combobox = await waitFor(() =>
+			within(control).getByRole("combobox"),
+		);
+		fireEvent.mouseDown(combobox);
+	}
+
+	test("本隊ピッカーの候補の編集ボタンから即時保存でき、選択は変わらない", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText("みつあつめチョコワッフル");
+		openRecipeCard("みつあつめチョコワッフル");
+		const picker = () =>
+			screen.getByTestId("team-picker-みつあつめチョコワッフル");
+
+		// 枠1の候補一覧を開き、フシギバナ（Lv60）の編集ボタンを押す。
+		await openSlotMenu(picker(), "枠1");
+		const editButton = screen.getByRole("button", {
+			name: "フシギバナを編集",
+		});
+		expect(
+			editButton.closest('[role="option"]')?.textContent,
+		).toContain("Lv60");
+		fireEvent.click(editButton);
+
+		// メニューは閉じ、編集ダイアログが開く。編集ボタンのクリック
+		// では選択は発動しない（手動チームにならない）。
+		expect(screen.queryByRole("listbox")).toBeNull();
+		const form = await screen.findByTestId("box-edit-form");
+		expect(within(picker()).queryByText("手動")).toBeNull();
+		const manualTeams = JSON.parse(
+			globalThis.localStorage.getItem(POKEDAY_MANUAL_TEAMS_STORAGE_KEY) ??
+				"{}",
+		) as Record<string, unknown>;
+		expect(manualTeams["みつあつめチョコワッフル"]).toBeUndefined();
+
+		// 編集フォームは即時保存方式：レベルを変えた瞬間にボックス
+		// データ（localStorage）へ保存される。
+		fireEvent.change(within(form).getByLabelText("レベル"), {
+			target: { value: "70" },
+		});
+		const savedVenusaur = loadBoxEntries().find(
+			(entry) => entry.item.iv.pokemonName === "Venusaur",
+		);
+		expect(savedVenusaur?.item.iv.level).toBe(70);
+
+		// 「閉じる」でダイアログを閉じ、ピッカーを再度開くと候補の
+		// レベル表示が Lv70 に更新されている。
+		fireEvent.click(within(form).getByRole("button", { name: "閉じる" }));
+		expect(screen.queryByTestId("box-edit-form")).toBeNull();
+		await openSlotMenu(picker(), "枠1");
+		expect(
+			screen
+				.getByRole("button", { name: "フシギバナを編集" })
+				.closest('[role="option"]')?.textContent,
+		).toContain("Lv70");
+	});
+
+	test("すきま隊ピッカーの候補もその場で編集でき、選択は変わらない", async () => {
+		seedBox();
+		render(<PokedayApp />);
+		await screen.findByText("みつあつめチョコワッフル");
+		openRecipeCard("みつあつめチョコワッフル");
+		// すきま隊ピッカーは枠ラベルが「すきま隊1」形式で、セクション
+		// （filler-crew-…）の中にある。
+		const fillerSection = await screen.findByTestId(
+			"filler-crew-みつあつめチョコワッフル",
+		);
+		await openSlotMenu(fillerSection, "すきま隊1");
+		fireEvent.click(
+			screen.getByRole("button", { name: "ドクロッグを編集" }),
+		);
+		expect(screen.queryByRole("listbox")).toBeNull();
+		const form = await screen.findByTestId("box-edit-form");
+		// 選択は発動していない（すきま隊の保存は空のまま）。
+		const fillerTeams = JSON.parse(
+			globalThis.localStorage.getItem(POKEDAY_FILLER_TEAMS_STORAGE_KEY) ??
+				"{}",
+		) as Record<string, unknown>;
+		expect(fillerTeams["みつあつめチョコワッフル"]).toBeUndefined();
+
+		// スキルレベルを変えた瞬間に保存される。
+		fireEvent.change(within(form).getByLabelText("スキルレベル"), {
+			target: { value: "3" },
+		});
+		const savedToxicroak = loadBoxEntries().find(
+			(entry) => entry.item.iv.pokemonName === "Toxicroak",
+		);
+		expect(savedToxicroak?.item.iv.skillLevel).toBe(3);
+		fireEvent.click(within(form).getByRole("button", { name: "閉じる" }));
+		expect(screen.queryByTestId("box-edit-form")).toBeNull();
 	});
 });
 
@@ -1856,7 +1992,9 @@ describe("PokedayApp の自動編成ボタン", () => {
 		const blockTextBefore = waffleTeamBlock()?.textContent ?? "";
 		expect(blockTextBefore).toContain("あまいミツ 16.9個");
 
-		// フシギバナを Lv60 → Lv30 に編集する。
+		// フシギバナを Lv60 → Lv30 に編集する。編集フォームは即時
+		// 保存方式なので、レベルを変えた瞬間に保存される（旧「保存
+		// ボタンで保存」前提から書き換え）。
 		const listAccordion = screen
 			.getByRole("button", { name: /一覧（/ })
 			.closest(".MuiAccordion-root") as HTMLElement;
@@ -1871,7 +2009,6 @@ describe("PokedayApp の自動編成ボタン", () => {
 		fireEvent.change(within(form).getByLabelText("レベル"), {
 			target: { value: "30" },
 		});
-		fireEvent.click(within(form).getByRole("button", { name: "保存" }));
 
 		// メンバーは4匹のまま（組み直しも、編集した個体の脱落もない）。
 		const block = waffleTeamBlock();

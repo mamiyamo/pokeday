@@ -1,3 +1,4 @@
+import EditIcon from "@mui/icons-material/Edit";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
 import RefreshIcon from "@mui/icons-material/Refresh";
@@ -13,6 +14,9 @@ import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
 import Chip from "@mui/material/Chip";
 import Container from "@mui/material/Container";
+import Dialog from "@mui/material/Dialog";
+import DialogContent from "@mui/material/DialogContent";
+import DialogTitle from "@mui/material/DialogTitle";
 import FormControl from "@mui/material/FormControl";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import IconButton from "@mui/material/IconButton";
@@ -145,7 +149,7 @@ import {
 	switchBoxProfile,
 	type BoxProfilesState,
 } from "../calc/profiles";
-import BoxView from "./BoxView";
+import BoxView, { EditEntryForm } from "./BoxView";
 import CalculationGuideDialog from "./CalculationGuide";
 import ProfileSwitcher from "./ProfileSwitcher";
 import { buildReloadUrl, useUpdateCheck } from "./updateCheck";
@@ -539,6 +543,32 @@ function RecipeStat({
 	);
 }
 
+/** 編成ピッカーの候補ポケモン1匹分の編集ボタン。押しても候補が
+ * 選択されてしまわないよう、マウスイベントの伝播を止める。
+ * メニューを閉じて編集ダイアログを開くところまでが役目で、
+ * 実際の開閉は呼び出し側の onEditBoxItem ハンドラが担う。 */
+function PickerItemEditButton({
+	item,
+	onEditBoxItem,
+}: {
+	item: PokemonBoxItem;
+	onEditBoxItem: (item: PokemonBoxItem) => void;
+}): React.JSX.Element {
+	return (
+		<IconButton
+			aria-label={`${boxItemLabel(item)}を編集`}
+			onMouseDown={(event) => event.stopPropagation()}
+			onClick={(event) => {
+				event.stopPropagation();
+				onEditBoxItem(item);
+			}}
+			sx={{ ml: "auto", flexShrink: 0 }}
+		>
+			<EditIcon fontSize="small" />
+		</IconButton>
+	);
+}
+
 type TeamPickerProps = {
 	row: RecipeRow;
 	pickerBoxItems: PokemonBoxItem[];
@@ -550,6 +580,8 @@ type TeamPickerProps = {
 		currentSlots: (string | null)[],
 	) => void;
 	onReset: (recipeName: string) => void;
+	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
 };
 
 /** レシピの5枠チーム選択。元のダイアログと同じくレスポンシブな
@@ -560,7 +592,15 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 	recipeSupplyPerDay,
 	onSlotChange,
 	onReset,
+	onEditBoxItem,
 }: TeamPickerProps): React.JSX.Element {
+	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
+	// 枠をこのピッカーで管理する（Select の open を制御する）。
+	const [openSlot, setOpenSlot] = React.useState<number | null>(null);
+	const handleEditBoxItem = (item: PokemonBoxItem) => {
+		setOpenSlot(null);
+		onEditBoxItem(item);
+	};
 	return (
 		<Box sx={{ mt: 1 }} data-testid={`team-picker-${row.recipe.name}`}>
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
@@ -600,6 +640,9 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 							<Select
 								label={`枠${slotIndex + 1}`}
 								value={slotValue ?? ""}
+								open={openSlot === slotIndex}
+								onOpen={() => setOpenSlot(slotIndex)}
+								onClose={() => setOpenSlot(null)}
 								onChange={(e) =>
 									onSlotChange(
 										row.recipe.name,
@@ -653,6 +696,10 @@ const RecipeTeamPicker = React.memo(function RecipeTeamPicker({
 													個/日）
 												</Typography>
 											</Box>
+											<PickerItemEditButton
+												item={item}
+												onEditBoxItem={handleEditBoxItem}
+											/>
 										</MenuItem>
 									))}
 							</Select>
@@ -674,6 +721,8 @@ type PotCrewSectionProps = {
 		value: string,
 		currentSlots: (string | null)[],
 	) => void;
+	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
 };
 
 /** 鍋要員の表示と2枠の選択。鍋容量が足りないレシピで、鍋拡張スキル
@@ -683,8 +732,16 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 	row,
 	potPickerItems,
 	onPotSlotChange,
+	onEditBoxItem,
 }: PotCrewSectionProps): React.JSX.Element {
 	const pot = row.pot;
+	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
+	// 枠をこのピッカーで管理する（Select の open を制御する）。
+	const [openSlot, setOpenSlot] = React.useState<number | null>(null);
+	const handleEditBoxItem = (item: PokemonBoxItem) => {
+		setOpenSlot(null);
+		onEditBoxItem(item);
+	};
 	return (
 		<Box sx={{ mt: 1.5 }} data-testid={`pot-crew-${row.recipe.name}`}>
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
@@ -831,6 +888,9 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 							<Select
 								label={`鍋要員${slotIndex + 1}`}
 								value={slotValue ?? ""}
+								open={openSlot === slotIndex}
+								onOpen={() => setOpenSlot(slotIndex)}
+								onClose={() => setOpenSlot(null)}
 								onChange={(e) =>
 									onPotSlotChange(
 										row.recipe.name,
@@ -877,6 +937,10 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 													（+{getPotExpansionAmount(item)}/回）
 												</Typography>
 											</Box>
+											<PickerItemEditButton
+												item={item}
+												onEditBoxItem={handleEditBoxItem}
+											/>
 										</MenuItem>
 									))}
 							</Select>
@@ -911,6 +975,8 @@ type ChanceCrewSectionProps = {
 		target: number,
 		currentSlots: (string | null)[],
 	) => void;
+	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
 };
 
 /** 料理チャンス要員の表示と2枠の選択＋目標発動回数。
@@ -928,8 +994,16 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 	pickerBoxItems,
 	onChanceSlotChange,
 	onChanceTargetChange,
+	onEditBoxItem,
 }: ChanceCrewSectionProps): React.JSX.Element {
 	const chance = row.chance;
+	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
+	// 枠をこのピッカーで管理する（Select の open を制御する）。
+	const [openSlot, setOpenSlot] = React.useState<number | null>(null);
+	const handleEditBoxItem = (item: PokemonBoxItem) => {
+		setOpenSlot(null);
+		onEditBoxItem(item);
+	};
 	return (
 		<Box sx={{ mt: 1.5 }} data-testid={`chance-crew-${row.recipe.name}`}>
 			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
@@ -1139,6 +1213,9 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 							<Select
 								label={`チャンス要員${slotIndex + 1}`}
 								value={slotValue ?? ""}
+								open={openSlot === slotIndex}
+								onOpen={() => setOpenSlot(slotIndex)}
+								onClose={() => setOpenSlot(null)}
 								onChange={(e) =>
 									onChanceSlotChange(
 										row.recipe.name,
@@ -1177,6 +1254,10 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 													: "（対象外）"}
 											</Typography>
 										</Box>
+										<PickerItemEditButton
+											item={savedItem}
+											onEditBoxItem={handleEditBoxItem}
+										/>
 									</MenuItem>
 								)}
 								{chancePickerItems
@@ -1213,6 +1294,10 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 													（+{getTastyChanceAmount(item)}%/回）
 												</Typography>
 											</Box>
+											<PickerItemEditButton
+												item={item}
+												onEditBoxItem={handleEditBoxItem}
+											/>
 										</MenuItem>
 									))}
 							</Select>
@@ -1243,6 +1328,8 @@ type VigorSectionProps = {
 		value: string,
 		currentSlots: (string | null)[],
 	) => void;
+	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
 };
 
 /** 元気維持の表示と回復要員2枠の選択。アプリの既定（元気は
@@ -1253,8 +1340,16 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 	row,
 	vigorPickerItems,
 	onVigorSlotChange,
+	onEditBoxItem,
 }: VigorSectionProps): React.JSX.Element {
 	const vigor = row.vigor;
+	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
+	// 枠をこのピッカーで管理する（Select の open を制御する）。
+	const [openSlot, setOpenSlot] = React.useState<number | null>(null);
+	const handleEditBoxItem = (item: PokemonBoxItem) => {
+		setOpenSlot(null);
+		onEditBoxItem(item);
+	};
 	const formatDays2 = (value: number | null): string =>
 		value === null ? "—" : value.toFixed(2);
 	return (
@@ -1512,6 +1607,9 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 							<Select
 								label={`回復要員${slotIndex + 1}`}
 								value={slotValue ?? ""}
+								open={openSlot === slotIndex}
+								onOpen={() => setOpenSlot(slotIndex)}
+								onClose={() => setOpenSlot(null)}
 								onChange={(e) =>
 									onVigorSlotChange(
 										row.recipe.name,
@@ -1558,6 +1656,10 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 													（回復{getVigorRecoveryAmount(item)}/回）
 												</Typography>
 											</Box>
+											<PickerItemEditButton
+												item={item}
+												onEditBoxItem={handleEditBoxItem}
+											/>
 										</MenuItem>
 									))}
 							</Select>
@@ -1585,6 +1687,8 @@ type FillerCrewSectionProps = {
 		mode: FillerCrewMode,
 		currentSlots: (string | null)[],
 	) => void;
+	/** 候補ポケモンの編集（ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
 };
 
 /** すきま隊の表示と2枠の選択。1日の上限5人日から、本隊と各要員が
@@ -1596,7 +1700,15 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 	fillerPickerItems,
 	onFillerSlotChange,
 	onFillerModeChange,
+	onEditBoxItem,
 }: FillerCrewSectionProps): React.JSX.Element {
+	// 編集ボタンを押したときにメニューを閉じられるよう、開いている
+	// 枠をこのピッカーで管理する（Select の open を制御する）。
+	const [openSlot, setOpenSlot] = React.useState<number | null>(null);
+	const handleEditBoxItem = (item: PokemonBoxItem) => {
+		setOpenSlot(null);
+		onEditBoxItem(item);
+	};
 	const filler = row.filler;
 	const isSneakyMode = row.fillerMode === "sneaky";
 	const isDrawMode = row.fillerMode === "draw";
@@ -1726,6 +1838,9 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 							<Select
 								label={`すきま隊${slotIndex + 1}`}
 								value={slotValue ?? ""}
+								open={openSlot === slotIndex}
+								onOpen={() => setOpenSlot(slotIndex)}
+								onClose={() => setOpenSlot(null)}
 								onChange={(e) =>
 									onFillerSlotChange(
 										row.recipe.name,
@@ -1769,6 +1884,10 @@ const RecipeFillerCrew = React.memo(function RecipeFillerCrew({
 													Lv{item.iv.level}
 												</Typography>
 											</Box>
+											<PickerItemEditButton
+												item={item}
+												onEditBoxItem={handleEditBoxItem}
+											/>
 										</MenuItem>
 									))}
 							</Select>
@@ -2770,6 +2889,8 @@ type RecipeDetailProps = {
 		ingredientName: IngredientName,
 		enabled: boolean,
 	) => void;
+	/** 候補ポケモンの編集（各ピッカーからボックス編集ダイアログを開く）。 */
+	onEditBoxItem: (item: PokemonBoxItem) => void;
 };
 
 /** レシピ1品分の詳細：必要食材・基準ポケモン・自分のチーム・チーム選択。
@@ -2798,6 +2919,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 	onFillerModeChange,
 	ingredientEnabled,
 	onIngredientToggle,
+	onEditBoxItem,
 }: RecipeDetailProps): React.JSX.Element {
 	return (
 		<Box>
@@ -3094,6 +3216,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					recipeSupplyPerDay={recipeSupplyPerDay}
 					onSlotChange={onSlotChange}
 					onReset={onReset}
+					onEditBoxItem={onEditBoxItem}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3101,6 +3224,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					row={row}
 					potPickerItems={potPickerItems}
 					onPotSlotChange={onPotSlotChange}
+					onEditBoxItem={onEditBoxItem}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3110,6 +3234,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					pickerBoxItems={pickerBoxItems}
 					onChanceSlotChange={onChanceSlotChange}
 					onChanceTargetChange={onChanceTargetChange}
+					onEditBoxItem={onEditBoxItem}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3117,6 +3242,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					row={row}
 					vigorPickerItems={vigorPickerItems}
 					onVigorSlotChange={onVigorSlotChange}
+					onEditBoxItem={onEditBoxItem}
 				/>
 			)}
 			{hasCheckedBoxItems && (
@@ -3125,6 +3251,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 					fillerPickerItems={fillerPickerItems}
 					onFillerSlotChange={onFillerSlotChange}
 					onFillerModeChange={onFillerModeChange}
+					onEditBoxItem={onEditBoxItem}
 				/>
 			)}
 			{hasCheckedBoxItems && <RecipeCombinedTables row={row} />}
@@ -3500,6 +3627,38 @@ export default function PokedayApp(): React.JSX.Element {
 		);
 		setBoxEntries(nextEntries);
 	}, []);
+
+	// 編成ピッカーから開くボックス編集ダイアログ。対象は item.id で
+	// 持ち、保存は BoxView と同じ handleBoxChange の経路を通す
+	// （チーム参照の移行込みで、保存先もアクティブプロファイル）。
+	const [editingBoxItemId, setEditingBoxItemId] = React.useState<
+		number | null
+	>(null);
+	const editingBoxEntry =
+		editingBoxItemId === null
+			? undefined
+			: boxEntries.find((entry) => entry.item.id === editingBoxItemId);
+	const handleOpenBoxItemEdit = React.useCallback(
+		(item: PokemonBoxItem) => {
+			setEditingBoxItemId(item.id);
+		},
+		[],
+	);
+	const handleCloseBoxItemEdit = React.useCallback(() => {
+		setEditingBoxItemId(null);
+	}, []);
+	// 編集フォームは変更のたびに呼ばれる（即時保存）。ダイアログは
+	// 開いたままにし、閉じるのは「閉じる」ボタン・背景クリック側。
+	const handlePickerEditChange = React.useCallback(
+		(nextEntry: BoxEntry) => {
+			handleBoxChange(
+				boxEntriesRef.current.map((entry) =>
+					entry.item.id === nextEntry.item.id ? nextEntry : entry,
+				),
+			);
+		},
+		[handleBoxChange],
+	);
 
 	// 手動チーム：localStorage（キー PokedayManualTeams）から読み込み、変更時に保存する。
 	const [manualTeams, setManualTeams] = React.useState<ManualTeams>(() =>
@@ -4757,6 +4916,26 @@ export default function PokedayApp(): React.JSX.Element {
 				open={guideOpen}
 				onClose={() => setGuideOpen(false)}
 			/>
+			{/* 編成ピッカーから開くボックス編集。フォームは BoxView の
+				行内編集と共用の EditEntryForm をそのまま使う。 */}
+			<Dialog
+				open={editingBoxEntry !== undefined}
+				onClose={handleCloseBoxItemEdit}
+				fullWidth
+				maxWidth="md"
+			>
+				<DialogTitle>ポケモンを編集</DialogTitle>
+				<DialogContent>
+					{editingBoxEntry !== undefined && (
+						<EditEntryForm
+							key={editingBoxEntry.item.id}
+							entry={editingBoxEntry}
+							onChange={handlePickerEditChange}
+							onClose={handleCloseBoxItemEdit}
+						/>
+					)}
+				</DialogContent>
+			</Dialog>
 			<Snackbar
 				open={latestSnackOpen}
 				autoHideDuration={3000}
@@ -5294,6 +5473,7 @@ export default function PokedayApp(): React.JSX.Element {
 										ingredientEnabled[row.recipe.name] ?? EMPTY_INGREDIENT_ENABLED
 									}
 									onIngredientToggle={handleIngredientToggle}
+									onEditBoxItem={handleOpenBoxItemEdit}
 								/>
 							))}
 						</Box>

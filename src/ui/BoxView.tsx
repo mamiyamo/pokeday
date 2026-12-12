@@ -94,8 +94,9 @@ type BoxRowHandlers = {
 	onRemove: (index: number) => void;
 	onCopy: (index: number) => void;
 	onToggleEdit: (index: number) => void;
-	onSaveEdit: (index: number, entry: BoxEntry) => void;
-	onCancelEdit: () => void;
+	/** 編集フォームの変更（即時保存：変更のたびに呼ばれる）。 */
+	onEditChange: (index: number, entry: BoxEntry) => void;
+	onCloseEdit: () => void;
 };
 
 /** ボックス項目のサブスキルを「Lv10 バッジ」の並びで表示する。 */
@@ -498,24 +499,35 @@ function ManualAddForm({ onAdd }: { onAdd: (entry: BoxEntry) => void }) {
 }
 
 /** 既存のボックス項目の編集フォーム。手入力フォームと同じ入力欄を
- * 現在の値で初期化し、保存するとその場で置き換える。 */
-function EditEntryForm({
+ * 現在の値で初期化する。保存ボタンは無く、フィールドを変更する
+ * たびに onChange で即時保存される（上流 nitoyon の BoxItemEditor
+ * と同じ方式）。閉じるときは「閉じる」だけ。
+ * ボックス一覧の行内編集と、PokedayApp の編成ピッカーから開く
+ * 編集ダイアログで共用する（export してあるのはそのため）。 */
+export function EditEntryForm({
 	entry,
-	onSave,
-	onCancel,
+	onChange,
+	onClose,
 }: {
 	entry: BoxEntry;
-	onSave: (entry: BoxEntry) => void;
-	onCancel: () => void;
+	/** 変更のたびに呼ばれる（即時保存）。 */
+	onChange: (entry: BoxEntry) => void;
+	/** 「閉じる」を押したとき。 */
+	onClose: () => void;
 }): React.JSX.Element {
 	const [values, setValues] = React.useState<BoxEntryFormValues>(() =>
 		boxEntryToFormValues(entry),
 	);
 	const [error, setError] = React.useState("");
 
-	const handleSave = () => {
+	// 変更のたびに、フォームの全値から項目を作り直して即時保存する。
+	// 数値フィールドは入力途中でも NumericTextField 側でクランプ
+	// 済みの値が来るので、そのまま正規化を通して反映される。
+	const handleChange = (patch: Partial<BoxEntryFormValues>) => {
+		const nextValues = { ...values, ...patch };
+		setValues(nextValues);
 		try {
-			onSave(updateBoxEntry(entry, values));
+			onChange(updateBoxEntry(entry, nextValues));
 			setError("");
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "保存できませんでした");
@@ -527,27 +539,14 @@ function EditEntryForm({
 			data-testid="box-edit-form"
 			sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}
 		>
-			<BoxEntryFormFields
-				values={values}
-				onChange={(patch) =>
-					setValues((prev) => ({ ...prev, ...patch }))
-				}
-			/>
-			<Button
-				variant="contained"
-				size="small"
-				sx={{ minHeight: 44, px: 2 }}
-				onClick={handleSave}
-			>
-				保存
-			</Button>
+			<BoxEntryFormFields values={values} onChange={handleChange} />
 			<Button
 				variant="outlined"
 				size="small"
 				sx={{ minHeight: 44, px: 2 }}
-				onClick={onCancel}
+				onClick={onClose}
 			>
-				キャンセル
+				閉じる
 			</Button>
 			{error !== "" && (
 				<Typography variant="body2" color="error">
@@ -666,8 +665,8 @@ const BoxTableRowView = React.memo(function BoxTableRowView({
 					<TableCell colSpan={10}>
 						<EditEntryForm
 							entry={entry}
-							onSave={(next) => handlers.onSaveEdit(index, next)}
-							onCancel={handlers.onCancelEdit}
+							onChange={(next) => handlers.onEditChange(index, next)}
+							onClose={handlers.onCloseEdit}
 						/>
 					</TableCell>
 				</TableRow>
@@ -806,8 +805,8 @@ const BoxCardView = React.memo(function BoxCardView({
 				<Box sx={{ mt: 1 }}>
 					<EditEntryForm
 						entry={entry}
-						onSave={(next) => handlers.onSaveEdit(index, next)}
-						onCancel={handlers.onCancelEdit}
+						onChange={(next) => handlers.onEditChange(index, next)}
+						onClose={handlers.onCloseEdit}
 					/>
 				</Box>
 			)}
@@ -884,15 +883,15 @@ const BoxView = React.memo(function BoxView({
 			onToggleEdit: (index) => {
 				setEditingIndex((prev) => (prev === index ? null : index));
 			},
-			onSaveEdit: (index, nextEntry) => {
+			onEditChange: (index, nextEntry) => {
+				// 即時保存：編集フォームは開いたままにする。
 				onChange(
 					entriesRef.current.map((entry, i) =>
 						i === index ? nextEntry : entry,
 					),
 				);
-				setEditingIndex(null);
 			},
-			onCancelEdit: () => {
+			onCloseEdit: () => {
 				setEditingIndex(null);
 			},
 		}),
@@ -1051,7 +1050,10 @@ const BoxView = React.memo(function BoxView({
 				を貼り付けて取り込むか、下のフォームから手入力で追加できます。
 				「候補」にチェックしたポケモンだけが計算に使われます。
 				一覧の「編集」からレベル・スキルレベル・性格・食材タイプ・
-				サブスキルを変えられます。「コピー」で複製すると、
+				サブスキルを変えられます。編集は変更した瞬間に保存されます
+				（保存ボタンはありません）。手入力の追加だけは、項目を
+				作る起点が要るため「追加する」を押した時点で作成されます。
+				「コピー」で複製すると、
 				そのままコピー側の編集が開きます。
 				★でお気に入りを付けると「★のみ」で絞り込めます。
 				性格無効化ミントはフォームで設定でき、性格の補正が
@@ -1135,7 +1137,11 @@ const BoxView = React.memo(function BoxView({
 						<Stack spacing={1}>
 							{sortedRows.map(({ entry, index }) => (
 								<BoxCardView
-									key={`${entry.item.serialize()}:${index}`}
+									// キーは項目 ID（編集でも保持される）にする。
+									// シリアライズ文字列だと、即時保存のたびに
+									// 変わって行が再マウントし、編集中の入力
+									// フォーカスが外れてしまうため。
+									key={`${entry.item.id}:${index}`}
 									entry={entry}
 									index={index}
 									detailMap={dailySupplyMaps?.get(entry.item.id)}
@@ -1163,7 +1169,8 @@ const BoxView = React.memo(function BoxView({
 							<TableBody>
 								{sortedRows.map(({ entry, index }) => (
 									<BoxTableRowView
-										key={`${entry.item.serialize()}:${index}`}
+										// キーは項目 ID（カード表示と同じ理由）。
+										key={`${entry.item.id}:${index}`}
 										entry={entry}
 										index={index}
 										detailMap={dailySupplyMaps?.get(entry.item.id)}
