@@ -1,4 +1,4 @@
-// ボックス入力 UI：貼り付け取り込み・一覧・手入力フォーム。
+// ボックス入力 UI：貼り付け取り込み・エクスポート・一覧・手入力フォーム。
 // 計算そのものは src/calc/box.ts と src/calc/Pokeday.ts に任せる。
 //
 // パフォーマンス方針（100匹規模で一覧が重くならないように）:
@@ -14,6 +14,7 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
 import Chip from "@mui/material/Chip";
+import Divider from "@mui/material/Divider";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import StarIcon from "@mui/icons-material/Star";
 import StarBorderIcon from "@mui/icons-material/StarBorder";
@@ -42,6 +43,7 @@ import {
 	buildBoxEntryIv,
 	createBoxEntry,
 	duplicateBoxEntry,
+	exportBoxEntriesText,
 	getIngredientSlotNames,
 	isFavoriteEntry,
 	loadBoxSort,
@@ -820,6 +822,7 @@ const BoxView = React.memo(function BoxView({
 	dailySupplyMaps,
 	sortConfig: controlledSortConfig,
 	onSortConfigChange,
+	profileName,
 }: {
 	entries: BoxEntry[];
 	onChange: (entries: BoxEntry[]) => void;
@@ -828,10 +831,15 @@ const BoxView = React.memo(function BoxView({
 	/** 並べ替え設定（親が持つ場合）。渡されない場合は内部で保持する。 */
 	sortConfig?: BoxSortConfig;
 	onSortConfigChange?: (config: BoxSortConfig) => void;
+	/** アクティブプロファイル名。エクスポート対象の表示用。 */
+	profileName?: string;
 }): React.JSX.Element {
 	const [importText, setImportText] = React.useState("");
 	const [importMessage, setImportMessage] = React.useState("");
 	const [importIsError, setImportIsError] = React.useState(false);
+	const [exportMessage, setExportMessage] = React.useState("");
+	// クリップボードコピーに失敗したとき、手動コピー用に表示するテキスト。
+	const [exportFallbackText, setExportFallbackText] = React.useState("");
 	// 編集中の項目（元の配列での位置。並べ替え表示でも位置で扱う）。
 	// 一度に1匹だけ編集できる。
 	const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
@@ -929,6 +937,52 @@ const BoxView = React.memo(function BoxView({
 			setImportMessage("ボックスをすべて削除しました");
 			setImportIsError(false);
 		}
+	};
+
+	// エクスポート：取り込みと同じ PstPokeBox 形式で出力する。
+	// ホーム画面アプリ等、保存場所が別の環境へ移すための手段。
+	const handleExportCopy = async () => {
+		const text = exportBoxEntriesText(entries);
+		try {
+			if (navigator.clipboard?.writeText === undefined) {
+				throw new Error("clipboard unavailable");
+			}
+			await navigator.clipboard.writeText(text);
+			setExportFallbackText("");
+			setExportMessage(
+				`${entries.length}匹分をクリップボードにコピーしました。移行先の取り込みに貼り付けてください。`,
+			);
+		} catch {
+			// コピーできない環境ではテキストを表示して手動コピーに回す。
+			setExportFallbackText(text);
+			setExportMessage(
+				"自動でコピーできませんでした。下のテキストを長押し（または全選択）でコピーしてください。",
+			);
+		}
+	};
+
+	const handleExportDownload = () => {
+		const text = exportBoxEntriesText(entries);
+		const safeProfileName = (profileName ?? "")
+			.replace(/[\\/:*?"<>|\s]+/g, "-")
+			.replace(/^-+|-+$/g, "");
+		const fileName = safeProfileName
+			? `pokeday-box-${safeProfileName}.json`
+			: "pokeday-box.json";
+		const blob = new Blob([text], { type: "application/json" });
+		const url = URL.createObjectURL(blob);
+		const anchor = document.createElement("a");
+		anchor.href = url;
+		anchor.download = fileName;
+		document.body.appendChild(anchor);
+		anchor.click();
+		anchor.remove();
+		// クリック直後の revoke は一部ブラウザでダウンロードを
+		// 妨げることがあるため、少し遅らせる。
+		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+		setExportMessage(
+			`${entries.length}匹分を ${fileName} として保存しました。`,
+		);
 	};
 
 	const enabledCount = entries.filter((entry) => entry.enabled).length;
@@ -1063,7 +1117,9 @@ const BoxView = React.memo(function BoxView({
 
 			<Accordion defaultExpanded>
 				<AccordionSummary expandIcon={<ExpandMoreIcon />}>
-					<Typography variant="subtitle2">取り込み</Typography>
+					<Typography variant="subtitle2">
+						取り込み・エクスポート
+					</Typography>
 				</AccordionSummary>
 				<AccordionDetails>
 					<TextField
@@ -1106,6 +1162,65 @@ const BoxView = React.memo(function BoxView({
 						>
 							{importMessage}
 						</Typography>
+					)}
+					<Divider sx={{ my: 1.5 }} />
+					<Typography variant="subtitle2" gutterBottom>
+						エクスポート
+						{profileName !== undefined && `（${profileName}）`}：
+						{entries.length}匹
+					</Typography>
+					<Typography
+						variant="body2"
+						color="text.secondary"
+						gutterBottom
+					>
+						現在のボックスを取り込みと同じ形式（PstPokeBox
+						のJSON）で出力します。ホーム画面に追加したアプリなど、
+						保存場所が別の環境へ移すときに、移行先の取り込みへ
+						貼り付けてください。候補チェックは引き継がれず、
+						取り込み後は全員候補になります。
+					</Typography>
+					<Box sx={{ display: "flex", gap: 1, mb: 1, flexWrap: "wrap" }}>
+						<Button
+							variant="contained"
+							size="small"
+							sx={{ minHeight: 44, px: 2 }}
+							onClick={handleExportCopy}
+							disabled={entries.length === 0}
+						>
+							クリップボードにコピー
+						</Button>
+						<Button
+							variant="outlined"
+							size="small"
+							sx={{ minHeight: 44, px: 2 }}
+							onClick={handleExportDownload}
+							disabled={entries.length === 0}
+						>
+							ファイルに保存
+						</Button>
+					</Box>
+					{exportMessage !== "" && (
+						<Typography
+							variant="body2"
+							color="text.secondary"
+							sx={{ mb: 1 }}
+						>
+							{exportMessage}
+						</Typography>
+					)}
+					{exportFallbackText !== "" && (
+						<TextField
+							label="エクスポートしたボックスJSON"
+							multiline
+							minRows={3}
+							fullWidth
+							size="small"
+							value={exportFallbackText}
+							slotProps={{ input: { readOnly: true } }}
+							onFocus={(e) => e.target.select()}
+							sx={{ mb: 1 }}
+						/>
 					)}
 				</AccordionDetails>
 			</Accordion>

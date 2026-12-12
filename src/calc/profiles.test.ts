@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { PokemonBoxItem, PokemonIv } from "./upstream";
 import {
+	POKEDAY_FILLER_TEAMS_STORAGE_KEY,
 	loadBoxEntries,
+	loadFillerTeams,
 	loadManualTeams,
 	saveBoxEntries,
 	saveManualTeams,
@@ -211,4 +213,31 @@ describe("ボックスのプロファイル", () => {
 		expect(state.activeId).toBe(firstId);
 		expect(boxNames(loadBoxEntries())).toEqual(["Venusaur"]);
 	});
+	test("スタッシュ内の旧すきま隊形式も、切り替え後に両枠自動で読める", () => {
+		let state = loadBoxProfiles();
+		const firstId = state.activeId;
+		const venusaur = makeEntry("Venusaur");
+		// 旧形式（隊全体の mode）をフラットキーに置き、別プロファイルへ
+		// 切り替えてスタッシュへ退避させる。
+		globalThis.localStorage.setItem(
+			POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				みつあつめチョコワッフル: {
+					slots: [venusaur.item.serialize(), null],
+					mode: "draw",
+				},
+			}),
+		);
+		state = addBoxProfile(state);
+		expect(loadFillerTeams()).toEqual({});
+		// 元のプロファイルへ戻すと、旧 mode は読まず両枠自動になる。
+		state = switchBoxProfile(state, firstId);
+		expect(loadFillerTeams()).toEqual({
+			みつあつめチョコワッフル: {
+				slots: [venusaur.item.serialize(), null],
+				modes: ["auto", "auto"],
+			},
+		});
+	});
+
 });

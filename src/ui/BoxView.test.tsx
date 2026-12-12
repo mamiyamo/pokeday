@@ -324,7 +324,9 @@ describe("BoxView", () => {
 		expect(listSummary.getAttribute("aria-expanded")).toBe("true");
 		fireEvent.click(listSummary);
 		expect(listSummary.getAttribute("aria-expanded")).toBe("false");
-		const importSummary = screen.getByRole("button", { name: "取り込み" });
+		const importSummary = screen.getByRole("button", {
+			name: "取り込み・エクスポート",
+		});
 		expect(importSummary.getAttribute("aria-expanded")).toBe("true");
 		fireEvent.click(importSummary);
 		expect(importSummary.getAttribute("aria-expanded")).toBe("false");
@@ -795,5 +797,177 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 		expect(mint.checked).toBe(false);
 		// 既定の性格は Hardy（中立）なのでミントは使えない。
 		expect(mint.disabled).toBe(true);
+	});
+
+	test("エクスポートでクリップボードに PstPokeBox 形式をコピーできる", async () => {
+		const writeText = vi.fn(async (_text: string) => undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText },
+			configurable: true,
+		});
+		try {
+			const entries: BoxEntry[] = [
+				{
+					item: new PokemonBoxItem(
+						new PokemonIv({
+							pokemonName: "Venusaur",
+							level: 60,
+							skillLevel: 1,
+							ingredient: "AAA",
+						}),
+					),
+					enabled: true,
+				},
+				{
+					item: new PokemonBoxItem(
+						new PokemonIv({
+							pokemonName: "Absol",
+							level: 70,
+							skillLevel: 1,
+							ingredient: "AAA",
+						}),
+					),
+					enabled: false,
+				},
+			];
+			render(
+				<BoxView
+					entries={entries}
+					onChange={vi.fn()}
+					profileName="ボックス1"
+				/>,
+			);
+			// どのプロファイルの何匹分か分かる表示になっている。
+			expect(screen.getByText(/エクスポート（ボックス1）：2匹/)).toBeTruthy();
+			fireEvent.click(
+				screen.getByRole("button", { name: "クリップボードにコピー" }),
+			);
+			await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+			const copied = writeText.mock.calls[0]?.[0] as string;
+			expect(JSON.parse(copied)).toEqual(
+				entries.map((entry) => entry.item.serialize()),
+			);
+			expect(
+				await screen.findByText(/クリップボードにコピーしました/),
+			).toBeTruthy();
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				value: undefined,
+				configurable: true,
+			});
+		}
+	});
+
+	test("クリップボードが使えない場合は手動コピー用テキストを表示する", async () => {
+		Object.defineProperty(navigator, "clipboard", {
+			value: {
+				writeText: vi.fn(async () => {
+					throw new Error("denied");
+				}),
+			},
+			configurable: true,
+		});
+		try {
+			const entries: BoxEntry[] = [
+				{
+					item: new PokemonBoxItem(
+						new PokemonIv({
+							pokemonName: "Venusaur",
+							level: 60,
+							skillLevel: 1,
+							ingredient: "AAA",
+						}),
+					),
+					enabled: true,
+				},
+			];
+			render(<BoxView entries={entries} onChange={vi.fn()} />);
+			fireEvent.click(
+				screen.getByRole("button", { name: "クリップボードにコピー" }),
+			);
+			const field = (await screen.findByLabelText(
+				/エクスポートしたボックスJSON/,
+			)) as HTMLTextAreaElement;
+			expect(JSON.parse(field.value)).toEqual([
+				entries[0]?.item.serialize(),
+			]);
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				value: undefined,
+				configurable: true,
+			});
+		}
+	});
+
+	test("エクスポートでプロファイル名入りのファイルをダウンロードできる", () => {
+		const createObjectURL = vi.fn((_blob: Blob) => "blob:mock");
+		const revokeObjectURL = vi.fn((_url: string) => undefined);
+		Object.defineProperty(URL, "createObjectURL", {
+			value: createObjectURL,
+			configurable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: revokeObjectURL,
+			configurable: true,
+		});
+		let clicked: { href: string; download: string } | undefined;
+		const clickSpy = vi
+			.spyOn(HTMLAnchorElement.prototype, "click")
+			.mockImplementation(function (this: HTMLAnchorElement) {
+				clicked = { href: this.href, download: this.download };
+			});
+		try {
+			const entries: BoxEntry[] = [
+				{
+					item: new PokemonBoxItem(
+						new PokemonIv({
+							pokemonName: "Venusaur",
+							level: 60,
+							skillLevel: 1,
+							ingredient: "AAA",
+						}),
+					),
+					enabled: true,
+				},
+			];
+			render(
+				<BoxView
+					entries={entries}
+					onChange={vi.fn()}
+					profileName="実ボックス"
+				/>,
+			);
+			fireEvent.click(screen.getByRole("button", { name: "ファイルに保存" }));
+			expect(createObjectURL).toHaveBeenCalledTimes(1);
+			expect(clicked?.href).toBe("blob:mock");
+			expect(clicked?.download).toBe("pokeday-box-実ボックス.json");
+			expect(
+				screen.getByText(/pokeday-box-実ボックス\.json として保存しました/),
+			).toBeTruthy();
+		} finally {
+			clickSpy.mockRestore();
+			// @ts-expect-error テスト用モックの後片付け
+			delete URL.createObjectURL;
+			// @ts-expect-error テスト用モックの後片付け
+			delete URL.revokeObjectURL;
+		}
+	});
+
+	test("ボックスが空のときエクスポートボタンは無効", () => {
+		render(<BoxView entries={[]} onChange={vi.fn()} />);
+		expect(
+			(
+				screen.getByRole("button", {
+					name: "クリップボードにコピー",
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+		expect(
+			(
+				screen.getByRole("button", {
+					name: "ファイルに保存",
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
 	});
 });

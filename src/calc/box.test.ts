@@ -45,6 +45,7 @@ import {
 	POKEDAY_POT_TEAMS_STORAGE_KEY,
 	POKEDAY_VIGOR_TEAMS_STORAGE_KEY,
 	adjustFillerCrewBerryBurst,
+	applySurplusWorkCredit,
 	boxEntryToFormValues,
 	buildBoxEntryIv,
 	calculateBoxRecipeResult,
@@ -83,6 +84,7 @@ import {
 	migrateManualTeams,
 	migratePotTeams,
 	migrateVigorTeams,
+	exportBoxEntriesText,
 	parseBoxImportText,
 	prepareAutoCrewCandidates,
 	pruneAutoTeams,
@@ -93,6 +95,7 @@ import {
 	pruneVigorTeams,
 	resolveAutoTeam,
 	resolveChanceTeam,
+	resolveFillerCrew,
 	resolveFillerTeam,
 	resolveManualTeam,
 	resolvePotTeam,
@@ -213,6 +216,50 @@ describe("parseBoxImportText", () => {
 		expect(result.error).toBeUndefined();
 		expect(result.entries).toHaveLength(2);
 		expect(result.skipped).toBe(0);
+	});
+});
+
+describe("exportBoxEntriesText", () => {
+	test("PstPokeBox 形式（文字列の JSON 配列）で出力し、取り込みで往復できる", () => {
+		const entries: BoxEntry[] = [
+			{ item: makeItem("Venusaur"), enabled: true },
+			{
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName: "Blissey",
+						level: 50,
+						skillLevel: 2,
+						ingredient: "AAA",
+					}),
+					"たまご係",
+				),
+				// 候補フラグは形式に無いため引き継がれない（取り込み後は
+				// 全員候補になる）。項目自体は一致すること。
+				enabled: false,
+			},
+			{ item: makeItem("Absol", 70), enabled: true },
+		];
+		const text = exportBoxEntriesText(entries);
+		// 上流 PstPokeBox と同じ「シリアライズ文字列の JSON 配列」。
+		const parsed: unknown = JSON.parse(text);
+		expect(Array.isArray(parsed)).toBe(true);
+		expect(
+			(parsed as unknown[]).every((value) => typeof value === "string"),
+		).toBe(true);
+		// 空のボックスへ取り込み直すと項目が一致する。
+		const result = parseBoxImportText(text);
+		expect(result.error).toBeUndefined();
+		expect(result.skipped).toBe(0);
+		expect(result.entries).toHaveLength(entries.length);
+		expect(result.entries.map((entry) => entry.item.serialize())).toEqual(
+			entries.map((entry) => entry.item.serialize()),
+		);
+		expect(result.entries[1]?.item.nickname).toBe("たまご係");
+		expect(result.entries.every((entry) => entry.enabled)).toBe(true);
+	});
+
+	test("空のボックスは空配列になる", () => {
+		expect(exportBoxEntriesText([])).toBe("[]");
 	});
 });
 
@@ -4684,6 +4731,7 @@ describe("マジカルフレイムの扱い（鍋隊のみ・チャンスは鍋�
 			team: makeBox(),
 			finalEnergy,
 			mealCount: 3,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
 			helpParameter,
 			vigor,
@@ -5566,7 +5614,7 @@ describe("すきま隊の保存（PokedayFillerTeams）", () => {
 		const teams: FillerTeams = {
 			"みつあつめチョコワッフル": {
 				slots: [gardevoir.serialize(), null],
-				mode: "draw",
+				modes: ["draw", "auto"],
 			},
 		};
 		saveFillerTeams(teams);
@@ -5581,7 +5629,7 @@ describe("すきま隊の保存（PokedayFillerTeams）", () => {
 		expect(loadFillerTeams()).toEqual({});
 	});
 
-	test("旧形式（枠の配列だけ）も読み込め、モードだけの設定も残る", () => {
+	test("旧形式は両枠とも自動へ移行し、手動モードだけの設定も残る", () => {
 		const gardevoir = makeItem("Gardevoir");
 		// 初期実装の保存形式：レシピ名 → 枠の配列。
 		globalThis.localStorage.setItem(
@@ -5593,33 +5641,67 @@ describe("すきま隊の保存（PokedayFillerTeams）", () => {
 		expect(loadFillerTeams()).toEqual({
 			"みつあつめチョコワッフル": {
 				slots: [gardevoir.serialize(), null],
-				mode: "sneaky",
+				modes: ["auto", "auto"],
 			},
 		});
-		// 全枠空きでも、モードが既定でなければ設定として保持する。
+		// 全体モード形式も、保存されていた mode によらず両枠自動へ移行。
 		globalThis.localStorage.setItem(
 			POKEDAY_FILLER_TEAMS_STORAGE_KEY,
 			JSON.stringify({
 				"みつあつめチョコワッフル": {
-					slots: [null, null],
+					slots: [gardevoir.serialize(), null],
 					mode: "draw",
 				},
 			}),
 		);
 		expect(loadFillerTeams()).toEqual({
-			"みつあつめチョコワッフル": { slots: [null, null], mode: "draw" },
+			"みつあつめチョコワッフル": {
+				slots: [gardevoir.serialize(), null],
+				modes: ["auto", "auto"],
+			},
 		});
-		// 全枠空き＋既定モードは「未設定」と同じなので落とす。
+		// 全枠空きでも、手動モードがあれば設定として保持する。
 		globalThis.localStorage.setItem(
 			POKEDAY_FILLER_TEAMS_STORAGE_KEY,
 			JSON.stringify({
 				"みつあつめチョコワッフル": {
 					slots: [null, null],
-					mode: "sneaky",
+					modes: ["draw", "sneaky"],
 				},
 			}),
 		);
-		expect(loadFillerTeams()).toEqual({});
+		expect(loadFillerTeams()).toEqual({
+			"みつあつめチョコワッフル": {
+				slots: [null, null],
+				modes: ["draw", "sneaky"],
+			},
+		});
+		// 全枠空き＋全枠自動は「未設定」と同じなので落とす。
+		// 旧全体モードだけの設定も移行後は自動なので落とす。
+		for (const value of [
+			{ slots: [null, null], modes: ["auto", "auto"] },
+			{ slots: [null, null], mode: "draw" },
+		]) {
+			globalThis.localStorage.setItem(
+				POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+				JSON.stringify({ "みつあつめチョコワッフル": value }),
+			);
+			expect(loadFillerTeams()).toEqual({});
+		}
+		// 不正なモード値は自動に丸める。
+		globalThis.localStorage.setItem(
+			POKEDAY_FILLER_TEAMS_STORAGE_KEY,
+			JSON.stringify({
+				"みつあつめチョコワッフル": {
+					slots: [gardevoir.serialize(), null],
+					modes: ["unknown"],
+				},
+			}),
+		);
+		expect(loadFillerTeams()["みつあつめチョコワッフル"]?.modes).toEqual([
+			"auto",
+			"auto",
+		]);
 	});
 
 	test("解決・剪定・移行は鍋要員と同じ規則（対象の制限なし）", () => {
@@ -5642,20 +5724,35 @@ describe("すきま隊の保存（PokedayFillerTeams）", () => {
 		const teams: FillerTeams = {
 			"みつあつめチョコワッフル": {
 				slots: [venusaur.serialize(), null],
-				mode: "sneaky",
+				modes: ["auto", "auto"],
 			},
 		};
+		// 前の枠が解決できなくても、後ろの枠のモードはその枠のまま。
+		const resolvedCrew = resolveFillerCrew(
+			{
+				slots: ["missing", gardevoir.serialize()],
+				modes: ["draw", "sneaky"],
+			},
+			[venusaur, gardevoir],
+		);
+		expect(resolvedCrew).toHaveLength(1);
+		expect(resolvedCrew[0]?.item).toBe(gardevoir);
+		expect(resolvedCrew[0]?.slotIndex).toBe(1);
+		expect(resolvedCrew[0]?.modeSelection).toBe("sneaky");
 		expect(pruneFillerTeams(teams, entries.slice(1))).toEqual({});
 		expect(pruneFillerTeams(teams, entries)).toBe(teams);
-		// モードが既定でなければ、全枠空きになっても設定は残る。
+		// 手動モードがあれば、全枠空きになっても設定は残る。
 		const drawTeams: FillerTeams = {
 			"みつあつめチョコワッフル": {
 				slots: [venusaur.serialize(), null],
-				mode: "draw",
+				modes: ["draw", "sneaky"],
 			},
 		};
 		expect(pruneFillerTeams(drawTeams, entries.slice(1))).toEqual({
-			"みつあつめチョコワッフル": { slots: [null, null], mode: "draw" },
+			"みつあつめチョコワッフル": {
+				slots: [null, null],
+				modes: ["draw", "sneaky"],
+			},
 		});
 		// 編集でシリアライズが変わったら参照を書き換える（モードは保持）。
 		const edited = updateBoxEntry(entries[0] as BoxEntry, {
@@ -5669,7 +5766,10 @@ describe("すきま隊の保存（PokedayFillerTeams）", () => {
 		expect(migrated["みつあつめチョコワッフル"]?.slots[0]).toBe(
 			edited.item.serialize(),
 		);
-		expect(migrated["みつあつめチョコワッフル"]?.mode).toBe("draw");
+		expect(migrated["みつあつめチョコワッフル"]?.modes).toEqual([
+			"draw",
+			"sneaky",
+		]);
 		expect(migrateFillerTeams(teams, entries, entries)).toBe(teams);
 	});
 });
@@ -5690,43 +5790,66 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			mode: "sneaky",
 		});
 		expect(result.remainingDays).toBe(1.5);
-		expect(result.mode).toBe("sneaky");
-		// 1匹目は上限の24時間、2匹目は残りの12時間。
+		expect(result.members.map((member) => member.mode)).toEqual([
+			"sneaky",
+			"sneaky",
+		]);
+		// 充当は枠順ではなく時給換算の高い順：ピカチュウが先に
+		// 上限の24時間、フシギバナは残りの12時間。
+		expect(result.members.map((member) => member.item)).toEqual([
+			pikachu,
+			venusaur,
+		]);
+		expect(result.members.map((member) => member.slotIndex)).toEqual([1, 0]);
 		expect(result.members[0]?.hours).toBe(24);
 		expect(result.members[1]?.hours).toBe(12);
 		expect(result.totalDays).toBeCloseTo(1.5, 9);
 		// エナジーはきのみ分のみ（getSneakySnackingEnergy の
 		// berryEnergy そのまま）。食材は拾わないので隙間食材は0。
-		const sneakyA = getSneakySnackingEnergy(venusaur, helpParameter, 24);
-		expect(result.members[0]?.referenceEnergy).toBeCloseTo(
+		const venusaurResult = result.members.find(
+			(member) => member.item === venusaur,
+		)!;
+		const sneakyA = getSneakySnackingEnergy(venusaur, helpParameter, 12);
+		expect(venusaurResult.referenceEnergy).toBeCloseTo(
 			sneakyA.berryEnergy,
 			6,
 		);
-		expect(result.members[0]?.ingredientEnergy).toBe(0);
+		expect(venusaurResult.ingredientEnergy).toBe(0);
+		expect(venusaurResult.ingredients).toEqual([]);
 		// ピカチュウ（エナジーチャージS持ち）でもスキル抽選が
 		// ないので、スキルエナジーは乗らない。
-		const sneakyB = getSneakySnackingEnergy(pikachu, helpParameter, 12);
+		const pikachuResult = result.members.find(
+			(member) => member.item === pikachu,
+		)!;
+		const sneakyB = getSneakySnackingEnergy(pikachu, helpParameter, 24);
 		expect(sneakyB.skillEnergy).toBeGreaterThan(0);
-		expect(result.members[1]?.referenceEnergy).toBeCloseTo(
+		expect(pikachuResult.referenceEnergy).toBeCloseTo(
 			sneakyB.berryEnergy,
 			6,
 		);
+		expect(pikachuResult.skillEnergy).toBe(0);
 		expect(result.totalIngredientEnergy).toBe(0);
 		expect(result.totalReferenceEnergy).toBeCloseTo(
 			(result.members[0]?.referenceEnergy ?? 0) +
 				(result.members[1]?.referenceEnergy ?? 0),
 			9,
 		);
-		// モード省略時は既定の "sneaky" になる。
+		// モード省略時は既定の自動（この2匹はどちらも抽選が勝つ）。
 		const defaulted = calculateFillerCrewResult({
 			remainingDays: 1.5,
 			crew: [venusaur, pikachu],
 			helpParameter,
 		});
-		expect(defaulted.mode).toBe("sneaky");
-		expect(defaulted.totalReferenceEnergy).toBeCloseTo(
+		expect(defaulted.members.map((member) => member.modeSelection)).toEqual([
+			"auto",
+			"auto",
+		]);
+		expect(defaulted.members.map((member) => member.mode)).toEqual([
+			"draw",
+			"draw",
+		]);
+		expect(defaulted.totalReferenceEnergy).toBeGreaterThan(
 			result.totalReferenceEnergy,
-			9,
 		);
 	});
 
@@ -5772,7 +5895,7 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			mode: "draw",
 			dishParameter: noBonusDish,
 		});
-		expect(result.mode).toBe("draw");
+		expect(result.members[0]?.mode).toBe("draw");
 		expect(result.members[0]?.hours).toBe(24);
 		// きのみ＋スキルは通常の参考エナジー（24h ぶんそのまま）。
 		const stats = getMemberSkillStats(venusaur, helpParameter, 0);
@@ -5809,6 +5932,86 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			stats.berryStrength + stats.skillEnergy + expectedIngredient * 2,
 			6,
 		);
+	});
+
+	test("充当優先順位は枠順ではなく採用モードの時給換算の高い順", () => {
+		// 同じ種族・同じ手動モードでレベルだけ違う2匹を、弱い方を
+		// 枠1、強い方を枠2に置く。枠順と逆に強い方が先に24時間。
+		const low = makeItem("Venusaur", 30);
+		const high = makeItem("Venusaur", 60);
+		const result = calculateFillerCrewResult({
+			remainingDays: 1.5,
+			crew: [
+				{ item: low, slotIndex: 0, modeSelection: "sneaky" },
+				{ item: high, slotIndex: 1, modeSelection: "sneaky" },
+			],
+			helpParameter,
+		});
+		expect(result.members.map((member) => member.item)).toEqual([high, low]);
+		expect(result.members.map((member) => member.slotIndex)).toEqual([1, 0]);
+		expect(result.members.map((member) => member.hours)).toEqual([24, 12]);
+		expect(result.members[0]!.energyPerHour).toBeGreaterThan(
+			result.members[1]!.energyPerHour,
+		);
+	});
+
+	test("自動モードは両方向ともエナジーが高い方を採用し、手動固定が優先する", () => {
+		const venusaur = makeItem("Venusaur");
+		const salamence = makeItem("Salamence");
+		const totalOf = (
+			item: PokemonBoxItem,
+			modeSelection: "auto" | "sneaky" | "draw",
+		) =>
+			calculateFillerCrewResult({
+				remainingDays: 1,
+				crew: [{ item, modeSelection }],
+				helpParameter,
+			}).members[0]!;
+		// フシギバナは抽選、ボーマンダはいつのまに育成が勝つ。
+		expect(totalOf(venusaur, "draw").referenceEnergy).toBeGreaterThan(
+			totalOf(venusaur, "sneaky").referenceEnergy,
+		);
+		expect(totalOf(venusaur, "auto").mode).toBe("draw");
+		expect(totalOf(salamence, "sneaky").referenceEnergy).toBeGreaterThan(
+			totalOf(salamence, "draw").referenceEnergy,
+		);
+		expect(totalOf(salamence, "auto").mode).toBe("sneaky");
+		// 手動固定は自動の判定より優先し、負ける方の値そのままになる。
+		const venusaurSneaky = totalOf(venusaur, "sneaky");
+		expect(venusaurSneaky.modeSelection).toBe("sneaky");
+		expect(venusaurSneaky.mode).toBe("sneaky");
+		expect(venusaurSneaky.ingredients).toEqual([]);
+		const salamenceDraw = totalOf(salamence, "draw");
+		expect(salamenceDraw.modeSelection).toBe("draw");
+		expect(salamenceDraw.mode).toBe("draw");
+		expect(salamenceDraw.ingredients.length).toBeGreaterThan(0);
+	});
+
+	test("枠ごとに違う採用モードでも、時給換算の高い順に充当する", () => {
+		const venusaur = makeItem("Venusaur");
+		const salamence = makeItem("Salamence");
+		const result = calculateFillerCrewResult({
+			remainingDays: 1.5,
+			crew: [
+				{ item: venusaur, slotIndex: 0, modeSelection: "auto" },
+				{ item: salamence, slotIndex: 1, modeSelection: "auto" },
+			],
+			helpParameter,
+		});
+		// ボーマンダ（いつのまに）の時給換算がフシギバナ（抽選）より
+		// 高いため、枠順と逆にボーマンダが先に24時間受け持つ。
+		expect(result.members.map((member) => member.item)).toEqual([
+			salamence,
+			venusaur,
+		]);
+		expect(result.members.map((member) => member.mode)).toEqual([
+			"sneaky",
+			"draw",
+		]);
+		expect(result.members.map((member) => member.hours)).toEqual([24, 12]);
+		expect(result.members[0]?.ingredients).toEqual([]);
+		expect(result.members[1]?.ingredients.length).toBeGreaterThan(0);
+		expect(result.members[1]?.ingredientEnergy).toBeGreaterThan(0);
 	});
 
 	test("余り0・余りが要員の上限を超える・余りが定義できない場合", () => {
@@ -6168,8 +6371,13 @@ describe("要員枠のおてつだいボーナス（隊内の人数で適用）"
 			mode: "sneaky",
 		});
 		const pikachu = makeItem("Pikachu");
-		expect(sneaky.members[1]?.referenceEnergy).toBeCloseTo(
-			getSneakySnackingEnergy(pikachu, helpParameter, 12, 1).berryEnergy,
+		const pikachuResult = sneaky.members.find(
+			(member) => member.item.iv.pokemonName === "Pikachu",
+		)!;
+		// 充当順は時給換算順なので、ピカチュウが先に24時間受け持つ。
+		expect(pikachuResult.hours).toBe(24);
+		expect(pikachuResult.referenceEnergy).toBeCloseTo(
+			getSneakySnackingEnergy(pikachu, helpParameter, 24, 1).berryEnergy,
 			6,
 		);
 		const sneakyWithout = calculateFillerCrewResult({
@@ -6291,6 +6499,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -6379,6 +6588,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -6584,6 +6794,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -6661,6 +6872,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -6731,6 +6943,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter: lapisParameter,
 			vigor,
@@ -6840,6 +7053,7 @@ describe("合計表（calculateCombinedTables）", () => {
 				team: items,
 				finalEnergy,
 				mealCount: 1,
+				recipeIngredients: waffle.ingredients,
 				greatSuccessExpectedEnergy: expectedCooking,
 				helpParameter,
 				dishParameter,
@@ -6950,6 +7164,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -7082,6 +7297,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -7128,6 +7344,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -7229,6 +7446,7 @@ describe("合計表（calculateCombinedTables）", () => {
 				team: items,
 				finalEnergy,
 				mealCount: 1,
+				recipeIngredients: waffle.ingredients,
 				greatSuccessExpectedEnergy: expectedCooking,
 				helpParameter,
 				vigor,
@@ -7255,6 +7473,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor: vigorWithCrew,
@@ -7304,6 +7523,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 3,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
 			helpParameter,
 			vigor,
@@ -7366,6 +7586,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 3,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
 			helpParameter,
 			vigor,
@@ -7385,6 +7606,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor: calculateVigorMaintenanceResult({
@@ -7426,6 +7648,7 @@ describe("合計表（calculateCombinedTables）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: expectedCooking,
 			helpParameter,
 			vigor,
@@ -7451,6 +7674,387 @@ describe("合計表（calculateCombinedTables）", () => {
 			tables[0]?.rows.every((row) => row.cookingEnergy === 0),
 		).toBe(true);
 		expect(tables[0]?.totalEnergy).toBe(0);
+	});
+
+	// あまり食材のマイナス稼働会計：鍋隊（Magnezone/Magneton は
+	// 食材AAAがオイル＝ワッフルのレシピ食材）、チャンス隊
+	// （Dedenne はリンゴ＝レシピ外）、回復隊（Gardevoir は
+	// リンゴ＝レシピ外）のフィクスチャ。
+	const surplusFixture = (mealCount: 1 | 3) => {
+		const items = makeBox();
+		const pot = calculatePotCrewResult({
+			recipe: waffle,
+			mealCount,
+			baseCapacity: 81,
+			isGoodCampTicketSet: false,
+			crew: [makeItem("Magnezone"), makeItem("Magneton")],
+			helpParameter,
+		});
+		const chance = calculateChanceCrewResult({
+			finalEnergy,
+			crew: [dedenne6()],
+			targetActivations: 3,
+			helpParameter,
+		});
+		const vigorArgs = {
+			team: items,
+			recipe: waffle,
+			mealCount,
+			finalEnergy,
+			helpParameter,
+			crew: [gardevoir6()],
+		};
+		const baseVigor = calculateVigorMaintenanceResult(vigorArgs);
+		const vigor = applySurplusWorkCredit({
+			vigor: vigorArgs,
+			vigorResult: baseVigor,
+			otherCrewSurplusMembers: [...pot.members, ...chance.members],
+		});
+		const tables = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount,
+			recipeIngredients: waffle.ingredients,
+			greatSuccessExpectedEnergy: expectedCooking * mealCount,
+			helpParameter,
+			vigor,
+			pot,
+			chance,
+			fillers: fillersOf(noFiller()),
+		});
+		return { items, pot, chance, baseVigor, vigor, tables };
+	};
+
+	test("マイナス稼働：他隊のレシピ食材あまりで本隊日数が減り、按分の合計が浮いた日数に一致する（3シナリオ）", () => {
+		const { baseVigor, vigor, tables } = surplusFixture(3);
+		const scenarios = [
+			{
+				base: baseVigor.maintain95.main.totalDays,
+				credited: vigor.maintain95.main.totalDays,
+				credit: vigor.maintain95.surplusWorkCredit,
+				table: tables[0]!,
+			},
+			{
+				base: baseVigor.maintain61.main.totalDays,
+				credited: vigor.maintain61.main.totalDays,
+				credit: vigor.maintain61.surplusWorkCredit,
+				table: tables[1]!,
+			},
+			{
+				base: baseVigor.noCrewMain.totalDays,
+				credited: vigor.noCrewMain.totalDays,
+				credit: vigor.noCrewSurplusWorkCredit,
+				table: tables[2]!,
+			},
+		];
+		for (const scenario of scenarios) {
+			expect(scenario.base).not.toBeNull();
+			expect(scenario.credited).not.toBeNull();
+			// 本隊日数が減り、減少分＝浮いた日数。
+			expect(scenario.credited!).toBeLessThan(scenario.base!);
+			expect(scenario.credit.savedDays).toBeCloseTo(
+				scenario.base! - scenario.credited!,
+				9,
+			);
+			expect(scenario.credit.savedDays).toBeGreaterThan(0);
+			// 按分の合計が浮いた日数に一致する。
+			const attributed = [...scenario.credit.byMember.values()].reduce(
+				(sum, entry) => sum + entry.days,
+				0,
+			);
+			expect(attributed).toBeCloseTo(scenario.credit.savedDays, 9);
+			// 表の行のマイナス稼働の合計も一致する。
+			const rowCredit = scenario.table.rows.reduce(
+				(sum, row) => sum + row.surplusWorkCreditDays,
+				0,
+			);
+			expect(rowCredit).toBeCloseTo(scenario.credit.savedDays, 9);
+			// 本隊行の日数合計は解き直した本隊日数と一致する。
+			const mainDays = scenario.table.rows
+				.filter((row) => row.role === "main")
+				.reduce((sum, row) => sum + (row.days ?? 0), 0);
+			expect(mainDays).toBeCloseTo(scenario.credited!, 9);
+		}
+		// 回復隊の稼働時間はクレジット適用で変わらない。
+		expect(vigor.maintain95.crewHours).toBe(
+			baseVigor.maintain95.crewHours,
+		);
+		// 代表値（会計変更後。変更前は総エナジー 234,481・
+		// 合計日数 8.12・合算効率 28,867 で、鍋隊のオイルあまりが
+		// 隙間エナジーとして数えられていた）。
+		expect(tables[0]?.totalEnergy).toBeCloseTo(222081.8000441534, 6);
+		expect(tables[0]?.totalDays).toBeCloseTo(7.356515103381254, 9);
+		expect(tables[0]?.combinedEfficiency).toBeCloseTo(
+			30188.451586550622,
+			6,
+		);
+	});
+
+	test("マイナス稼働：レシピ外あまりは従来どおりエナジー計上、レシピあまりはカッコ参考表示のみ", () => {
+		const { tables } = surplusFixture(3);
+		const table = tables[0]!;
+		// 鍋隊（オイル＝レシピ食材）：全量が肩代わりに使われ、
+		// あまり食材エナジーは0、カッコ値だけが出る。
+		const potRows = table.rows.filter((row) => row.role === "pot");
+		expect(potRows).toHaveLength(2);
+		for (const row of potRows) {
+			expect(row.ingredientEnergy).toBe(0);
+			expect(row.surplusIngredients).toEqual([]);
+			expect(row.recipeSurplusIngredients).toHaveLength(1);
+			expect(row.recipeSurplusIngredients[0]?.name).toBe("oil");
+			expect(row.recipeSurplusEnergy).toBeGreaterThan(0);
+			expect(row.surplusWorkCreditDays).toBeGreaterThan(0);
+		}
+		// カッコ値の単価は料理列と同じ単価（大成功込み最終
+		// エナジー合計 ÷ 必要食材エナジー合計）。
+		const requirementEnergy = waffle.ingredients.reduce(
+			(sum, ingredient) =>
+				sum +
+				ingredient.count * 3 * ingredientStrength[ingredient.name],
+			0,
+		);
+		const unitPrice = (expectedCooking * 3) / requirementEnergy;
+		for (const row of potRows) {
+			const expected = row.recipeSurplusIngredients.reduce(
+				(sum, entry) =>
+					sum + entry.count * ingredientStrength[entry.name] * unitPrice,
+				0,
+			);
+			expect(row.recipeSurplusEnergy).toBeCloseTo(expected, 6);
+		}
+		// チャンス隊・回復隊（リンゴ＝レシピ外）：従来どおり
+		// あまり食材エナジーとして計上され、マイナス稼働も
+		// カッコ値も付かない。
+		for (const role of ["chance", "vigor"] as const) {
+			const rows = table.rows.filter((row) => row.role === role);
+			expect(rows.length).toBeGreaterThan(0);
+			for (const row of rows) {
+				expect(row.ingredientEnergy).toBeGreaterThan(0);
+				expect(row.surplusWorkCreditDays).toBe(0);
+				expect(row.recipeSurplusEnergy).toBe(0);
+				expect(row.recipeSurplusIngredients).toEqual([]);
+			}
+		}
+		// カッコ値は合計に入らない：各行の合計は4列の和で、
+		// 総エナジーは行合計の和。
+		for (const row of table.rows) {
+			expect(row.total).toBeCloseTo(
+				row.berryEnergy +
+					row.skillEnergy +
+					row.ingredientEnergy +
+					row.cookingEnergy,
+				6,
+			);
+		}
+		expect(table.totalEnergy).toBeCloseTo(
+			table.rows.reduce((sum, row) => sum + row.total, 0),
+			6,
+		);
+		// 本隊行にはカッコ表示を付けない（あまりは隙間計上のまま）。
+		for (const row of table.rows.filter((row) => row.role === "main")) {
+			expect(row.recipeSurplusEnergy).toBe(0);
+			expect(row.recipeSurplusIngredients).toEqual([]);
+			expect(row.surplusWorkCreditDays).toBe(0);
+		}
+	});
+
+	test("マイナス稼働：行の効率は相殺後の日数で計算される", () => {
+		const { tables } = surplusFixture(3);
+		for (const table of tables) {
+			for (const row of table.rows) {
+				if (row.surplusWorkCreditDays > 0) {
+					expect(row.efficiency).not.toBeNull();
+					expect(row.efficiency!).toBeCloseTo(
+						row.total / (row.days! - row.surplusWorkCreditDays),
+						6,
+					);
+					// 相殺しない場合より効率は高く出る。
+					expect(row.efficiency!).toBeGreaterThan(
+						row.total / row.days!,
+					);
+				}
+			}
+		}
+	});
+
+	test("マイナス稼働：必要量の頭打ちを超えた分は隙間食材としてエナジー計上される", () => {
+		// 鍋容量を小さくして鍋隊を24時間働かせ、オイルのあまりが
+		// 必要量（1食分28個）を超える状況を作る。
+		const items = makeBox();
+		const pot = calculatePotCrewResult({
+			recipe: waffle,
+			mealCount: 1,
+			baseCapacity: 10,
+			isGoodCampTicketSet: false,
+			crew: [makeItem("Magnezone"), makeItem("Magneton")],
+			helpParameter,
+		});
+		const gatheredOil = pot.members.reduce(
+			(sum, member) =>
+				sum +
+				(member.ingredients.find((entry) => entry.name === "oil")
+					?.count ?? 0),
+			0,
+		);
+		expect(gatheredOil).toBeGreaterThan(28);
+		const vigorArgs = {
+			team: items,
+			recipe: waffle,
+			mealCount: 1 as const,
+			finalEnergy,
+			helpParameter,
+			crew: [gardevoir6()],
+		};
+		const vigor = applySurplusWorkCredit({
+			vigor: vigorArgs,
+			vigorResult: calculateVigorMaintenanceResult(vigorArgs),
+			otherCrewSurplusMembers: pot.members,
+		});
+		const credit = vigor.maintain95.surplusWorkCredit;
+		const usedOil = [...credit.byMember.values()].reduce(
+			(sum, entry) =>
+				sum +
+				(entry.usedIngredients.find((used) => used.name === "oil")
+					?.count ?? 0),
+			0,
+		);
+		// 肩代わりに使われるのは必要量まで。
+		expect(usedOil).toBeCloseTo(28, 6);
+		const tables = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
+			greatSuccessExpectedEnergy: expectedCooking,
+			helpParameter,
+			vigor,
+			pot,
+			chance: calculateChanceCrewResult({
+				finalEnergy,
+				crew: [],
+				targetActivations: 3,
+				helpParameter,
+			}),
+			fillers: fillersOf(noFiller()),
+		});
+		// 超えた分はあまり食材欄に残り、エナジー計上される。
+		const potRows = tables[0]!.rows.filter((row) => row.role === "pot");
+		const excessOil = potRows.reduce(
+			(sum, row) =>
+				sum +
+				(row.surplusIngredients.find((entry) => entry.name === "oil")
+					?.count ?? 0),
+			0,
+		);
+		expect(excessOil).toBeCloseTo(gatheredOil - 28, 6);
+		for (const row of potRows) {
+			expect(row.ingredientEnergy).toBeGreaterThan(0);
+		}
+	});
+
+	test("すきま隊のレシピ食材あまりは隙間計上のまま＋カッコ参考表示（合計に二重加算しない）", () => {
+		const { vigor, pot, chance, items } = surplusFixture(3);
+		// すきま隊にオイル持ち（レシピ食材）を抽選モードで入れる。
+		const filler = calculateFillerCrewResult({
+			remainingDays: 1,
+			crew: [{ item: makeItem("Magnezone"), modeSelection: "draw" }],
+			helpParameter,
+		});
+		expect(filler.members[0]?.ingredientEnergy).toBeGreaterThan(0);
+		const tables = calculateCombinedTables({
+			team: items,
+			finalEnergy,
+			mealCount: 3,
+			recipeIngredients: waffle.ingredients,
+			greatSuccessExpectedEnergy: expectedCooking * 3,
+			helpParameter,
+			vigor,
+			pot,
+			chance,
+			fillers: fillersOf(filler),
+		});
+		const fillerRow = tables[0]!.rows.find(
+			(row) => row.role === "filler",
+		)!;
+		// レシピ食材分も含めて従来どおりあまり食材エナジーに計上。
+		expect(fillerRow.ingredientEnergy).toBeCloseTo(
+			filler.members[0]!.ingredientEnergy,
+			6,
+		);
+		expect(
+			fillerRow.surplusIngredients.some(
+				(entry) => entry.name === "oil",
+			),
+		).toBe(true);
+		// カッコ参考表示は付き、マイナス稼働にはならない。
+		expect(fillerRow.recipeSurplusEnergy).toBeGreaterThan(0);
+		expect(
+			fillerRow.recipeSurplusIngredients.every(
+				(entry) => entry.name === "oil",
+			),
+		).toBe(true);
+		expect(fillerRow.surplusWorkCreditDays).toBe(0);
+		// 合計にはカッコ値を加算しない。
+		expect(fillerRow.total).toBeCloseTo(
+			fillerRow.berryEnergy +
+				fillerRow.skillEnergy +
+				fillerRow.ingredientEnergy +
+				fillerRow.cookingEnergy,
+			6,
+		);
+	});
+
+	test("マイナス稼働：すきま隊の余り時間は浮いた日数ぶん増える", () => {
+		const { baseVigor, vigor, pot, chance } = surplusFixture(1);
+		const usedDaysOf = (
+			mainDays: number | null,
+			crewHours: number | null,
+		) =>
+			mainDays === null
+				? null
+				: mainDays +
+					pot.members.reduce((sum, member) => sum + member.hours, 0) /
+						24 +
+					chance.totalCrewHours / 24 +
+					(crewHours ?? 24) / 24;
+		const baseUsed = usedDaysOf(
+			baseVigor.maintain95.main.totalDays,
+			baseVigor.maintain95.crewHours,
+		);
+		const creditedUsed = usedDaysOf(
+			vigor.maintain95.main.totalDays,
+			vigor.maintain95.crewHours,
+		);
+		expect(baseUsed).not.toBeNull();
+		expect(creditedUsed).not.toBeNull();
+		// 余り時間（5人日 − 使用日数）が浮いた日数ぶん増える。
+		expect(5 - creditedUsed! - (5 - baseUsed!)).toBeCloseTo(
+			vigor.maintain95.surplusWorkCredit.savedDays,
+			9,
+		);
+		expect(vigor.maintain95.surplusWorkCredit.savedDays).toBeGreaterThan(
+			0,
+		);
+	});
+
+	test("マイナス稼働：他隊も回復隊もいなければクレジットは付かない", () => {
+		const items = makeBox();
+		const vigorArgs = {
+			team: items,
+			recipe: waffle,
+			mealCount: 3 as const,
+			finalEnergy,
+			helpParameter,
+			crew: [] as ReturnType<typeof gardevoir6>[],
+		};
+		const base = calculateVigorMaintenanceResult(vigorArgs);
+		const applied = applySurplusWorkCredit({
+			vigor: vigorArgs,
+			vigorResult: base,
+			otherCrewSurplusMembers: [],
+		});
+		expect(applied).toBe(base);
+		expect(base.maintain95.surplusWorkCredit.savedDays).toBe(0);
 	});
 });
 
@@ -7523,6 +8127,7 @@ describe("合計表の集めた食材（表示専用）", () => {
 			team: items,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: waffle.ingredients,
 			greatSuccessExpectedEnergy: finalEnergy * 1.1,
 			helpParameter,
 			vigor,
@@ -7678,7 +8283,6 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 		mealCount: 1 | 3;
 		potCapacity?: number;
 		chanceTargetActivations?: number;
-		fillerMode?: "sneaky" | "draw";
 	}) {
 		const mainResult = calculateBoxRecipeResult({
 			items: args.items,
@@ -7705,7 +8309,6 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 			potCapacity: args.potCapacity ?? 81,
 			isGoodCampTicketSet: false,
 			chanceTargetActivations: args.chanceTargetActivations ?? 3,
-			fillerMode: args.fillerMode ?? "sneaky",
 		});
 		return { mainResult, candidates, selection };
 	}
@@ -7841,10 +8444,21 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 		// 容量200では鍋拡張が不要 → 鍋隊は空。
 		expect(selection.potCrew).toEqual([]);
 		expect(names(selection.chanceCrew)).toEqual(["Dedenne"]);
-		// すきま隊：いつのまに育成の24時間エナジーが大きい順の2匹。
+		// すきま隊：各候補が自動で選ぶモード（両モードの高い方）の
+		// 24時間エナジーが大きい順の2匹。
+		for (const candidate of candidates.filler) {
+			expect(candidate.autoEnergyPerDay).toBe(
+				Math.max(candidate.sneakyEnergyPerDay, candidate.drawEnergyPerDay),
+			);
+			expect(candidate.autoMode).toBe(
+				candidate.drawEnergyPerDay > candidate.sneakyEnergyPerDay
+					? "draw"
+					: "sneaky",
+			);
+		}
 		const top2 = candidates.filler
 			.slice()
-			.sort((a, b) => b.sneakyEnergyPerDay - a.sneakyEnergyPerDay)
+			.sort((a, b) => b.autoEnergyPerDay - a.autoEnergyPerDay)
 			.slice(0, 2)
 			.map((candidate) => candidate.item.iv.pokemonName);
 		expect(names(selection.fillerCrew)).toEqual(top2);
@@ -8197,6 +8811,7 @@ describe("きのみバースト系の実編成評価", () => {
 			team,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: recipe.ingredients,
 			greatSuccessExpectedEnergy: finalEnergy * 1.1,
 			helpParameter,
 			vigor,
@@ -8313,6 +8928,7 @@ describe("きのみバースト系の実編成評価", () => {
 			team,
 			finalEnergy,
 			mealCount: 1,
+			recipeIngredients: recipe.ingredients,
 			greatSuccessExpectedEnergy: finalEnergy * 1.1,
 			helpParameter,
 			vigor,
