@@ -1356,6 +1356,18 @@ export function createBoxEntry(iv: PokemonIv, nickname = ""): BoxEntry {
 }
 
 /**
+ * ボックス項目を複製する。全項目（種族・レベル・性格・サブスキル・
+ * スキルレベル・オールマイティーのセット先・ニックネーム・お気に入り
+ * 属性・フォームにない項目まで）を引き継ぎ、セッション内 ID だけが
+ * 新しくなる（上流 PokemonBoxItem.clone の仕様）。候補フラグも
+ * 引き継ぐ。複製は元の項目とは独立で、編集・削除しても元の項目に
+ * 影響しない。
+ */
+export function duplicateBoxEntry(entry: BoxEntry): BoxEntry {
+	return { item: entry.item.clone(), enabled: entry.enabled };
+}
+
+/**
  * ボックス項目の編集フォームの値（手入力フォームと編集フォームで共通）。
  * フォームにない項目（色違い・リボン・幻の食材など）は
  * ここには含めず、updateBoxEntry が元の項目から引き継ぐ。
@@ -1399,7 +1411,9 @@ export function buildBoxEntryIv(values: BoxEntryFormValues): PokemonIv {
 	}
 	return new PokemonIv({
 		pokemonName: values.pokemonName,
-		level: Math.max(1, Math.min(60, values.level || 1)),
+		// レベルの範囲は上流 PokemonIv のクランプ [1, 100] に合わせる
+		// （本家の現行上限は70だが、上流は100までの仮定値を持つ仕様）。
+		level: Math.max(1, Math.min(100, values.level || 1)),
 		skillLevel: Math.max(1, Math.min(8, values.skillLevel || 1)),
 		ingredient: values.ingredient as (typeof IngredientTypes)[number],
 		// ミントは上流の Nature の 1bit フラグで、シリアライズ文字列に
