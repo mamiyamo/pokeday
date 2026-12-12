@@ -29,6 +29,7 @@ import {
 } from "../calc/box";
 import { createPokedayHelpParameterWith } from "../calc/Pokeday";
 import { loadCheckedRecipes, saveCheckedRecipes } from "../calc/recipeChecks";
+import { SECTION_COLLAPSED_STORAGE_KEY } from "../calc/sectionCollapse";
 import { FIELD_SETTINGS_STORAGE_KEY } from "../calc/settings";
 import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 
@@ -1414,8 +1415,10 @@ describe("PokedayApp", () => {
 		// 詳細は開いたカードだけ描画されるので、チョコワッフルの
 		// カードを開いてからピッカーを確認する。
 		openRecipeCard("みつあつめチョコワッフル");
-		const picker = screen.getByTestId("team-picker-みつあつめチョコワッフル");
-		const detail = picker.parentElement as HTMLElement;
+		// 本隊（自分のチーム＋チーム選択）が折り畳みセクションに
+		// 入ったため、ピッカーの親要素では詳細全体を指せない。
+		// カード全体を範囲にする。
+		const detail = recipeCard("みつあつめチョコワッフル");
 		const accordion = within(detail)
 			.getByText("基準ポケモン")
 			.closest(".MuiAccordion-root") as HTMLElement;
@@ -2311,4 +2314,131 @@ describe("PokedayApp のボックスプロファイル", () => {
 		).toBe(baselineEfficiencyBefore);
 		// アプリ全体の描画が重い環境では既定の5秒を超えるため制限を緩める。
 	}, 30000);
+
+	test("各隊セクションは折り畳めて、サマリーは残り、状態は全レシピ共通で保存される", async () => {
+		const entries = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(pokemonName) => ({
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName,
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(entries),
+		);
+		const first = render(<PokedayApp />);
+		fireEvent.click(await screen.findByRole("button", { name: "自動編成" }));
+		openRecipeCard("みつあつめチョコワッフル");
+		const mainSection = screen.getByTestId(
+			"main-team-みつあつめチョコワッフル",
+		);
+		// 見出しに1行サマリー（稼働日数・効率）が出て、既定は展開。
+		expect(mainSection.textContent).toMatch(/\d+\.\d\d日・効率 [\d,]+/);
+		expect(within(mainSection).getByText("チーム選択")).toBeTruthy();
+		// 鍋隊を折り畳むとピッカーは外れ、サマリーだけ残る。
+		const potSection = screen.getByTestId("pot-crew-みつあつめチョコワッフル");
+		fireEvent.click(within(potSection).getByText("鍋要員"));
+		// 閉じたら中身はアンマウントされる（遷移の完了を待つ）。
+		await waitFor(() =>
+			expect(within(potSection).queryAllByText("鍋要員1")).toHaveLength(0),
+		);
+		expect(potSection.textContent).toMatch(
+			/鍋拡張は不要|まかなえます|未設定|到達|届きません/,
+		);
+		// 本隊を折り畳むと中身は外れ、サマリーだけ残る。
+		fireEvent.click(within(mainSection).getByText("本隊"));
+		await waitFor(() =>
+			expect(within(mainSection).queryByText("チーム選択")).toBeNull(),
+		);
+		expect(mainSection.textContent).toMatch(/\d+\.\d\d日・効率 [\d,]+/);
+		// 折り畳み状態は全体設定として保存される。
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(SECTION_COLLAPSED_STORAGE_KEY) ??
+					"{}",
+			),
+		).toMatchObject({ main: true, pot: true, chance: false });
+		// 別のレシピでも本隊は折り畳まれたまま（全レシピ共通）。
+		openRecipeCard("しんりょくアボカドグラタン");
+		const otherMain = screen.getByTestId(
+			"main-team-しんりょくアボカドグラタン",
+		);
+		expect(within(otherMain).queryByText("チーム選択")).toBeNull();
+		expect(otherMain.textContent).toMatch(/日・効率|チーム未設定|集め切れません/);
+		// 再描画（リロード相当）でも折り畳みが復元される。
+		first.unmount();
+		render(<PokedayApp />);
+		await screen.findByText("みつあつめチョコワッフル");
+		openRecipeCard("みつあつめチョコワッフル");
+		const restoredMain = screen.getByTestId(
+			"main-team-みつあつめチョコワッフル",
+		);
+		expect(within(restoredMain).queryByText("チーム選択")).toBeNull();
+		// 見出しを押すと展開に戻り、保存も戻る。
+		fireEvent.click(within(restoredMain).getByText("本隊"));
+		expect(within(restoredMain).getByText("チーム選択")).toBeTruthy();
+		expect(
+			JSON.parse(
+				globalThis.localStorage.getItem(SECTION_COLLAPSED_STORAGE_KEY) ??
+					"{}",
+			),
+		).toMatchObject({ main: false });
+	}, 30000);
+
+	test("カード上部の合算効率は合計表（95維持）の総合効率と一致する", async () => {
+		const entries = ["Venusaur", "Bewear", "Toxicroak", "Absol"].map(
+			(pokemonName) => ({
+				item: new PokemonBoxItem(
+					new PokemonIv({
+						pokemonName,
+						level: 60,
+						skillLevel: 1,
+						ingredient: "AAA",
+					}),
+				),
+				enabled: true,
+			}),
+		);
+		globalThis.localStorage.setItem(
+			POKEDAY_BOX_STORAGE_KEY,
+			serializeBoxEntries(entries),
+		);
+		render(<PokedayApp />);
+		fireEvent.click(await screen.findByRole("button", { name: "自動編成" }));
+		// カードを開かなくても合算効率が出る。
+		const cardValue = cardStatValue("みつあつめチョコワッフル", "合算効率");
+		expect(cardValue).toBeTruthy();
+		expect(cardValue).not.toBe("—");
+		// 合計表の95維持の総合効率と一致する。
+		openRecipeCard("みつあつめチョコワッフル");
+		const combined = screen.getByTestId(
+			"combined-summary-みつあつめチョコワッフル",
+		);
+		const maintain95Line = [...combined.querySelectorAll("p")]
+			.map((p) => p.textContent ?? "")
+			.find((text) => text.startsWith("95維持："));
+		expect(maintain95Line).toBeTruthy();
+		const tableEfficiency = /総合効率 ([\d,]+)/.exec(maintain95Line ?? "")?.[1];
+		expect(tableEfficiency).toBe(cardValue);
+		// 「5人日を超過」の注記は、合計表の95維持が超過しているときだけ付く。
+		const statBox = within(recipeCard("みつあつめチョコワッフル"))
+			.getByText("合算効率")
+			.closest("div") as HTMLElement;
+		expect(statBox.textContent?.includes("5人日を超過")).toBe(
+			(maintain95Line ?? "").includes("5人日を超過"),
+		);
+	}, 30000);
+
+	test("ボックスが空のとき合算効率は「—」", async () => {
+		render(<PokedayApp />);
+		await screen.findByText("みつあつめチョコワッフル");
+		expect(cardStatValue("みつあつめチョコワッフル", "合算効率")).toBe("—");
+	});
 });
