@@ -72,6 +72,7 @@ import {
 	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	calculateNightChanceSources,
 	calculateNightCrewResult,
 	calculatePotVigorPair,
 	type CollectedIngredient,
@@ -79,6 +80,7 @@ import {
 	type CombinedScenarioTable,
 	type CombinedTableRole,
 	type CombinedTableRow,
+	type NightRecipientYieldCache,
 	type VigorCrewMemberResult,
 	type VigorScenarioMain,
 	getIngredientSlotNames,
@@ -408,7 +410,7 @@ type RecipeRow = {
 			recoveryOutput: number;
 		}[];
 		/** げんきチャージSの自己回復の合計（元気ポイント/日）。
-		 * 本人の必要回復量から相殺される分で、回復出力には入らない。 */
+		 * 必要回復量の総量から相殺される分で、回復出力には入らない。 */
 		selfRecoveryTotal: number;
 		/** 自己回復を持つ本隊メンバーごとの内訳（自己回復量>0のみ）。 */
 		selfRecoveryMembers: {
@@ -432,8 +434,12 @@ type RecipeRow = {
 		floors: {
 			/** 維持する下限。 */
 			floor: number;
-			/** 必要回復量（元気ポイント/日）。 */
+			/** 必要回復量（元気ポイント/日。低下総量465 − 無料分）。 */
 			requiredRecovery: number;
+			/** 全隊の顔ぶれの無料分の合計。 */
+			faceFreeAllowance: number;
+			/** 実際に働いた顔ぶれの異なり数。 */
+			faceCount: number;
 			/** 回復要員がまかなう残り。 */
 			remainder: number;
 			/** 回復要員が24時間以内にまかなえるかどうか。 */
@@ -527,6 +533,23 @@ type RecipeRow = {
 		potTeamAccrualAtMeals: number[];
 		/** 鍋隊のマジカルフレイム持ちごとの表示情報。 */
 		potTeamMembers: {
+			name: string;
+			idForm: number;
+			level: number;
+			chancePerActivation: number;
+			hours: number;
+			activations: number;
+		}[];
+		/** 夜間隊のチャンスによる増加期待値（1日分）。 */
+		nightChanceGain: number;
+		/** 夜間隊のチャンス持ちの推定発動回数合計（寝時間内）。 */
+		nightTeamActivations: number;
+		/** 夜間隊だけで積み上がる確率の合計（%ポイント）。 */
+		nightTeamAccrual: number;
+		/** 夜間隊だけで食事ごとに積み上がっている確率。 */
+		nightTeamAccrualAtMeals: number[];
+		/** 夜間隊のチャンス持ちごとの表示情報。 */
+		nightTeamMembers: {
 			name: string;
 			idForm: number;
 			level: number;
@@ -669,9 +692,10 @@ function chanceSectionSummary(row: RecipeRow): SectionSummary {
 		return {
 			text:
 				chance.mainTeamMembers.length === 0 &&
-				chance.potTeamMembers.length === 0
+				chance.potTeamMembers.length === 0 &&
+				chance.nightTeamMembers.length === 0
 					? "未設定"
-					: "要員未設定（本隊・鍋隊分のみ）",
+					: "要員未設定（本隊・鍋隊・夜間隊分のみ）",
 		};
 	}
 	const efficiency =
@@ -700,7 +724,8 @@ function vigorSectionSummary(row: RecipeRow): SectionSummary {
 		return {
 			text:
 				vigor.potCrewRecoveryCredit > 0 &&
-				vigor.memberRecoveryOutput < floor95.requiredRecovery
+				vigor.memberRecoveryOutput + vigor.selfRecoveryTotal <
+					floor95.requiredRecovery
 					? "95維持：本隊と鍋隊でまかなえます"
 					: "95維持：本隊でまかなえます",
 		};
@@ -1383,7 +1408,8 @@ type ChanceCrewSectionProps = {
  * ここには混ぜず、本隊の参考エナジー側に加算する。
  * 鍋隊にマジカルフレイム持ちがいる場合も、鍋隊だけで
  * 積み上がる量を同じ形で出す（マジカルフレイムは鍋隊でのみ
- * 選択でき、そのチャンス効果がここに反映される）。 */
+ * 選択でき、そのチャンス効果がここに反映される）。夜間隊の
+ * チャンス発動は翌朝の開始ボーナスとして同じ形で出す。 */
 const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 	row,
 	chancePickerItems,
@@ -1507,9 +1533,59 @@ const RecipeChanceCrew = React.memo(function RecipeChanceCrew({
 					</Box>
 				</>
 			)}
+			{chance.nightTeamMembers.length > 0 && (
+				<>
+					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+						夜間隊のチャンス：寝時間に約
+						{formatShortfallCount(chance.nightTeamActivations)}
+						回発動・翌朝の開始確率 +
+						{formatShortfallCount(chance.nightTeamAccrual)}
+						%（朝食 +
+						{formatShortfallCount(chance.nightTeamAccrualAtMeals[0] ?? 0)}
+						%／昼食 +
+						{formatShortfallCount(chance.nightTeamAccrualAtMeals[1] ?? 0)}
+						%／夕食 +
+						{formatShortfallCount(chance.nightTeamAccrualAtMeals[2] ?? 0)}
+						%・大成功でリセット・増加期待値 +
+						{formatNumber(chance.nightChanceGain)}）
+					</Typography>
+					<Box
+						sx={{
+							display: "flex",
+							flexWrap: "wrap",
+							gap: 1,
+							alignItems: "center",
+							mt: 0.25,
+						}}
+					>
+						{chance.nightTeamMembers.map((member) => (
+							<Box
+								key={member.idForm + member.name + member.level}
+								sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
+							>
+								<PokemonIconView
+									idForm={member.idForm}
+									size={28}
+									label={member.name}
+								/>
+								<Typography variant="body2">
+									{member.name} Lv{member.level}（夜間隊）
+								</Typography>
+								<Typography variant="body2">
+									+{member.chancePerActivation}%/回
+								</Typography>
+								<Typography variant="body2">
+									{member.hours.toFixed(1)}時間
+								</Typography>
+							</Box>
+						))}
+					</Box>
+				</>
+			)}
 			{chance.members.length === 0 ? (
 				chance.mainTeamMembers.length === 0 &&
-				chance.potTeamMembers.length === 0 ? (
+				chance.potTeamMembers.length === 0 &&
+				chance.nightTeamMembers.length === 0 ? (
 					<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
 						料理チャンス要員が未設定です。
 					</Typography>
@@ -1825,7 +1901,7 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 							>
 								げんきチャージSの自己回復：合計{" "}
 								{formatShortfallCount(vigor.selfRecoveryTotal)}
-								ポイント/日（本人の必要回復量から相殺）
+								ポイント/日（必要回復量から相殺）
 							</Typography>
 							<Box
 								sx={{
@@ -1919,8 +1995,12 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 							<Typography variant="body2" color="text.secondary">
 								{floorResult.floor}維持：必要回復量{" "}
 								{formatShortfallCount(floorResult.requiredRecovery)}
-								（本隊の回復 −
+								（465 − 顔ぶれ{floorResult.faceCount}匹の無料分 −
+								{formatShortfallCount(floorResult.faceFreeAllowance)}
+								・本隊の回復 −
 								{formatShortfallCount(vigor.memberRecoveryOutput)}
+								{vigor.selfRecoveryTotal > 0 &&
+									`・自己回復 −${formatShortfallCount(vigor.selfRecoveryTotal)}`}
 								{vigor.potCrewRecoveryCredit > 0 &&
 									`・鍋隊のマイナス分 −${formatShortfallCount(vigor.potCrewRecoveryCredit)}`}
 								）
@@ -1928,7 +2008,8 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 							{floorResult.remainder <= 0 ? (
 								<Typography variant="body2" color="text.secondary">
 									{vigor.potCrewRecoveryCredit > 0 &&
-									vigor.memberRecoveryOutput <
+									vigor.memberRecoveryOutput +
+										vigor.selfRecoveryTotal <
 										floorResult.requiredRecovery
 										? "本隊と鍋隊の回復でまかなえます。"
 										: "本隊の回復でまかなえます。"}
@@ -2756,8 +2837,9 @@ function CombinedScenarioTableView({
 			skill: acc.skill + row.skillEnergy,
 			ingredient: acc.ingredient + row.ingredientEnergy,
 			cooking: acc.cooking + row.cookingEnergy,
+			nightSkillCredit: acc.nightSkillCredit + row.nightSkillWorkCreditDays,
 		}),
-		{ berry: 0, skill: 0, ingredient: 0, cooking: 0 },
+		{ berry: 0, skill: 0, ingredient: 0, cooking: 0, nightSkillCredit: 0 },
 	);
 	// 列ごとの最大値（表示中の行だけが対象）。最大の行の数字を
 	// 太字＋アクセント色にして、列の中での大小が目で分かる
@@ -3222,6 +3304,17 @@ function CombinedScenarioTableView({
 												日
 											</Typography>
 										)}
+										{tableRow.nightSkillWorkCreditDays > 0 && (
+											<Typography
+												component="span"
+												variant="caption"
+												color="text.secondary"
+												title={`夜間隊のスキル効果で浮く稼働（鍋拡張 -${tableRow.nightSkillWorkCreditBreakdown.pot.toFixed(2)}日・元気回復 -${tableRow.nightSkillWorkCreditBreakdown.vigor.toFixed(2)}日・付与食材 -${tableRow.nightSkillWorkCreditBreakdown.memberDependent.toFixed(2)}日。行の効率と合計日数は相殺後）`}
+											>
+												スキルによる稼働 -
+												{tableRow.nightSkillWorkCreditDays.toFixed(2)}日
+											</Typography>
+										)}
 									</Box>
 								</TableCell>
 								<TableCell
@@ -3278,7 +3371,26 @@ function CombinedScenarioTableView({
 								{formatNumber(table.totalEnergy)}
 							</TableCell>
 							<TableCell align="right">
-								{daysCell(table.totalDays)}
+								<Box
+									sx={{
+										display: "flex",
+										flexDirection: "column",
+										alignItems: "flex-end",
+										gap: 0.25,
+									}}
+								>
+									<Box component="span">{daysCell(table.totalDays)}</Box>
+									{sums.nightSkillCredit > 0 && (
+										<Typography
+											component="span"
+											variant="caption"
+											color="text.secondary"
+											title="夜間隊のスキル効果によるマイナス稼働を差し引いた合計日数"
+										>
+											スキルによる稼働 -{sums.nightSkillCredit.toFixed(2)}日込み
+										</Typography>
+									)}
+								</Box>
 							</TableCell>
 							<TableCell
 								align="right"
@@ -3310,6 +3422,12 @@ function CombinedScenarioTableView({
 			{table.exceedsFiveDays && (
 				<Typography variant="body2" color="error.main">
 					合計稼働日数が5人日を超えています。
+				</Typography>
+			)}
+			{table.combinedEfficiencyFlooredToFiveDays === true && (
+				<Typography variant="body2" color="text.secondary">
+					合計が5人日未満のため、総合効率は5人日換算
+					（総エナジー ÷ 5日）で表示しています。
 				</Typography>
 			)}
 			{visibleRows.some((tableRow) => tableRow.ingredients.length > 0) && (
@@ -3739,6 +3857,7 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 						}}
 					>
 						<MenuItem value="none">上限なし</MenuItem>
+						<MenuItem value="1">1日</MenuItem>
 						<MenuItem value="1.5">1.5日</MenuItem>
 						<MenuItem value="2">2日</MenuItem>
 					</Select>
@@ -5066,6 +5185,10 @@ function PokedayAppInner({
 		parameter: StrengthParameter | null;
 		cache: Map<string, PokedayMemberScenarioData>;
 	}>({ parameter: null, cache: new Map() });
+	const nightRecipientYieldCacheRef = React.useRef<{
+		parameter: StrengthParameter | null;
+		cache: NightRecipientYieldCache;
+	}>({ parameter: null, cache: new Map() });
 
 	// 食材の集める／持ち越し：localStorage（キー PokedayIngredientEnabled）
 	// から読み込み、変更時に保存する。既定はすべて ON。
@@ -5109,6 +5232,14 @@ function PokedayAppInner({
 	const nightResult = React.useMemo(
 		() =>
 			calculateNightCrewResult({
+				crew: nightCrewItems,
+				helpParameter,
+			}),
+		[nightCrewItems, helpParameter],
+	);
+	const nightChanceSources = React.useMemo(
+		() =>
+			calculateNightChanceSources({
 				crew: nightCrewItems,
 				helpParameter,
 			}),
@@ -5241,6 +5372,7 @@ function PokedayAppInner({
 						resolveChanceTeam(chanceSetting, checkedBoxItems)
 							.targetActivations,
 					nightCrew: nightCrewItems,
+					dishParameter: parameter,
 					vigorDataCache,
 				});
 				const slotsOf = (crew: PokemonBoxItem[]) => [
@@ -5384,29 +5516,21 @@ function PokedayAppInner({
 				vigor: resolveSlots(row.vigorSlots),
 				filler: resolveSlots(row.fillerSlots),
 			};
-			const snapshot = autoTeams[recipe.name];
-			const teamRecipe = row.isManual
-				? {
-						...recipe,
-						ingredients: filterEnabledIngredients(
-							recipe,
-							ingredientEnabled[recipe.name],
-						),
-					}
-				: snapshot === undefined
-					? {
-							...recipe,
-							ingredients: filterEnabledIngredients(
-								recipe,
-								ingredientEnabled[recipe.name],
-							),
-						}
-					: {
-							...recipe,
-							ingredients: recipe.ingredients.filter((ingredient) =>
-								snapshot.ingredients.includes(ingredient.name),
-							),
-						};
+			// 食材の集める／持ち越しは、軽い自動編成
+			// スナップショットの顔ぶれではなく現在のスイッチで
+			// 計算する（備蓄オプション「スイッチ通り」の意味
+			// どおり）。スナップショット基準のまま探索すると、
+			// 結果どおりに手動編成した途端に表示側が現在の
+			// スイッチ基準へ切り替わり、本隊の鍋クレジット→
+			// 鍋隊の稼働→マイナスからの回復クレジット経由で
+			// 回復隊の稼働までずれてしまう。
+			const teamRecipe = {
+				...recipe,
+				ingredients: filterEnabledIngredients(
+					recipe,
+					ingredientEnabled[recipe.name],
+				),
+			};
 			const detailMapsSnapshot = boxDetailMaps;
 			const awakeDetailMapsSnapshot = awakeBoxDetailMaps;
 			const vigorDataCache =
@@ -5462,6 +5586,7 @@ function PokedayAppInner({
 						isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
 						chanceTargetActivations: current.chanceTarget,
 						nightCrew: nightCrewItems,
+						dishParameter: parameter,
 						vigorDataCache,
 					});
 					const light: HeavyComposition = {
@@ -5530,7 +5655,6 @@ function PokedayAppInner({
 			checkedBoxItems,
 			boxDetailMaps,
 			awakeBoxDetailMaps,
-			autoTeams,
 			ingredientEnabled,
 			helpParameter,
 			parameter,
@@ -5782,27 +5906,10 @@ function PokedayAppInner({
 					helpParameter,
 					mainTeamChance: boxResult.mainTeamChanceSources,
 					potTeamChance: potResult.mysticalFireChanceSources,
+					nightTeamChance: nightChanceSources,
 				});
-				// 他隊（鍋・チャンス・回復）のあまり食材による
-				// マイナス稼働クレジット：レシピ食材のあまりを
-				// 本隊の必要量から差し引いて本隊日数を減らす
-				// （合計表の会計。チャンス隊の結果が確定してから
-				// 適用する。すきま隊の余り時間も減った本隊日数を
-				// 前提に計算される）。
-				const vigorResult = applySurplusWorkCredit({
-					vigor: vigorArgs,
-					vigorResult: vigorBaseResult,
-					otherCrewSurplusMembers: [
-						...potResult.members,
-						...chanceResult.members,
-						...nightResult.members,
-					],
-				});
-				// すきま隊（参考値）：シナリオごとに「使った日数の
-				// 合計」を出し、5人日から引いた残りを余り時間と
-				// する。本隊の日数が出ないシナリオでは余りも
-				// 定義できない。すきま隊セクションの表示には主表
-				// （95維持）の結果を使う。
+				// すきま隊の編成は必要回復量の顔ぶれにも入るため、
+				// 元気維持の最終計算より先に解決する。
 				const fillerSetting = fillerTeams[recipe.name];
 				const fillerCrew = resolveFillerCrew(
 					fillerSetting,
@@ -5814,6 +5921,47 @@ function PokedayAppInner({
 						0,
 					) / 24;
 				const chanceUsedDays = chanceResult.totalCrewHours / 24;
+				// 他隊（鍋・チャンス・回復）のあまり食材による
+				// マイナス稼働クレジット：レシピ食材のあまりを
+				// 本隊の必要量から差し引いて本隊日数を減らす
+				// （合計表の会計。チャンス隊の結果が確定してから
+				// 適用する。すきま隊の余り時間も減った本隊日数を
+				// 前提に計算される）。必要回復量の顔ぶれは全隊分を
+				// 渡す（自動編成の評価と同じ渡し方）。
+				const vigorResult = applySurplusWorkCredit({
+					vigor: vigorArgs,
+					vigorResult: vigorBaseResult,
+					otherCrewSurplusMembers: [
+						...potResult.members,
+						...chanceResult.members,
+						...nightResult.members,
+					],
+					otherFaceWorkDays: [
+						...potResult.members.map((member) => ({
+							item: member.item,
+							days: member.hours / 24,
+						})),
+						...chanceResult.members.map((member) => ({
+							item: member.item,
+							days: member.hours / 24,
+						})),
+						...nightResult.members.map((member) => ({
+							item: member.item,
+							days: member.hours / 24,
+						})),
+					],
+					fillerFace: {
+						crew: fillerCrew,
+						usedDaysExcludingMainAndVigor:
+							potUsedDays + chanceUsedDays + nightResult.totalDays,
+						dishParameter: parameter,
+					},
+				});
+				// すきま隊（参考値）：シナリオごとに「使った日数の
+				// 合計」を出し、5人日から引いた残りを余り時間と
+				// する。本隊の日数が出ないシナリオでは余りも
+				// 定義できない。すきま隊セクションの表示には主表
+				// （95維持）の結果を使う。
 				const fillerForScenario = (
 					main: VigorScenarioMain,
 					crew: VigorCrewMemberResult[],
@@ -5889,6 +6037,14 @@ function PokedayAppInner({
 					],
 					helpParameter,
 				});
+				if (
+					nightRecipientYieldCacheRef.current.parameter !== helpParameter
+				) {
+					nightRecipientYieldCacheRef.current = {
+						parameter: helpParameter,
+						cache: new Map(),
+					};
+				}
 				// 合計表（参考値）：ポケモン × 項目の表を
 				// シナリオ別に作る。見出しの数字には一切入れない。
 				const tables = calculateCombinedTables({
@@ -5903,6 +6059,8 @@ function PokedayAppInner({
 					pot: potResult,
 					chance: chanceResult,
 					night: nightResult,
+					nightRecipientYieldCache:
+						nightRecipientYieldCacheRef.current.cache,
 					fillers: {
 						maintain95: filler95,
 						maintain61: filler61,
@@ -6031,6 +6189,8 @@ function PokedayAppInner({
 							(floorResult) => ({
 								floor: floorResult.floor,
 								requiredRecovery: floorResult.requiredRecovery,
+								faceFreeAllowance: floorResult.faceFreeAllowance,
+								faceCount: floorResult.faceCount,
 								remainder: floorResult.remainder,
 								crewFeasible: floorResult.crewFeasible,
 								crewHours: floorResult.crewHours,
@@ -6104,6 +6264,21 @@ function PokedayAppInner({
 								activations: member.activations,
 							}),
 						),
+						nightChanceGain: chanceResult.nightChanceGain,
+						nightTeamActivations: chanceResult.nightTeamActivations,
+						nightTeamAccrual: chanceResult.nightTeamAccrual,
+						nightTeamAccrualAtMeals:
+							chanceResult.nightTeamAccrualAtMeals,
+						nightTeamMembers: chanceResult.nightTeamMembers.map(
+							(member) => ({
+								name: boxItemLabel(member.item),
+								idForm: member.item.iv.idForm,
+								level: member.item.iv.level,
+								chancePerActivation: member.chancePerActivation,
+								hours: member.hours,
+								activations: member.activations,
+							}),
+						),
 					},
 					// 合計表（参考値）：ポケモン × 項目の表
 					// （シナリオ別）。見出しの数字には一切入れない。
@@ -6162,6 +6337,7 @@ function PokedayAppInner({
 		vigorTeams,
 		fillerTeams,
 		nightResult,
+		nightChanceSources,
 		potCapacity,
 		helpSettings.isGoodCampTicketSet,
 		recipeCategoryFilter,
