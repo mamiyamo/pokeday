@@ -563,24 +563,30 @@ describe("PokedayApp", () => {
 		expect(block.textContent).toContain(
 			"95維持 4.41日 / 61維持 5.12日 / 回復隊なし 6.14日",
 		);
-		// 必要回復量は下限95で 78 × 4匹 = 312、下限61で
-		// 44 × 4匹 = 176。本隊の回復は 0。
-		expect(block.textContent).toContain("95維持：必要回復量 312（本隊の回復 −0）");
-		expect(block.textContent).toContain("61維持：必要回復量 176（本隊の回復 −0）");
+		// 必要回復量は低下総量465から顔ぶれの無料分を引く。
+		// 本隊4匹＋回復隊1匹＝5匹が十分働くため、
+		// 下限95で440（無料分25）、下限61で270（無料分195）。
+		// 本隊の回復は 0。
+		expect(block.textContent).toContain(
+			"95維持：必要回復量 440（465 − 顔ぶれ5匹の無料分 −25・本隊の回復 −0）",
+		);
+		expect(block.textContent).toContain(
+			"61維持：必要回復量 270（465 − 顔ぶれ5匹の無料分 −195・本隊の回復 −0）",
+		);
 		// 本隊の回復出力の合計も独立した行で明示する（この編成では0）。
 		expect(block.textContent).toContain("本隊の回復出力：合計 0ポイント/日");
 		// げんきチャージS持ちがいない編成では、自己回復の行は出ない。
 		expect(block.textContent).not.toContain("げんきチャージSの自己回復");
 		// 回復要員（ニックネーム「まもり」）Lv6：全体回復 18 × 本隊
 		// 4匹 = 72/回。表示名はニックネーム優先になる。
-		// 61維持は約14.3時間で到達できるが、95維持は24時間でも
+		// 61維持は約21.9時間で到達できるが、95維持は24時間でも
 		// 足りない（正直に不足が出る）。
 		expect(block.textContent).toContain("まもり");
 		expect(block.textContent).not.toContain("サーナイト");
 		expect(block.textContent).toContain("回復72/回");
-		expect(block.textContent).toMatch(/回復要員：約14\.3時間/);
-		// 稼働時間はのべ人日・合計時間でも出す（1匹×14.3時間）。
-		expect(block.textContent).toMatch(/のべ0\.59人日・合計14\.3時間/);
+		expect(block.textContent).toMatch(/回復要員：約21\.9時間/);
+		// 稼働時間はのべ人日・合計時間でも出す（1匹×21.9時間）。
+		expect(block.textContent).toMatch(/のべ0\.91人日・合計21\.9時間/);
 		expect(block.textContent).toMatch(/24時間でも[\d.]+ポイント足りません/);
 		// 差し引き・貢献の表示は廃止（回復の差額は合計に加算しない）。
 		expect(block.textContent).not.toContain("差し引き");
@@ -919,7 +925,7 @@ describe("PokedayApp", () => {
 		// 自己回復の合計行（相殺である旨のラベルつき）と、内訳
 		// チップ（メンバー名・1日あたりの自己回復量）が出る。
 		expect(block.textContent).toMatch(/げんきチャージSの自己回復：合計 [1-9]/);
-		expect(block.textContent).toContain("本人の必要回復量から相殺");
+		expect(block.textContent).toContain("必要回復量から相殺");
 		expect(block.textContent).toContain("カイリュー");
 		expect(block.textContent).toMatch(/自己回復[\d.]+\/日/);
 		// 回復出力のほうは0のまま（自己回復はプールに入らない）。
@@ -2649,6 +2655,12 @@ describe("自動編成（480回試行・2400回試行）（合計表セクショ
 				"combobox",
 			),
 		);
+		// 選択肢は上限なし／1日／1.5日／2日。
+		expect(
+			within(screen.getByRole("listbox")).getByRole("option", {
+				name: "1日",
+			}),
+		).toBeTruthy();
 		fireEvent.click(
 			within(screen.getByRole("listbox")).getByRole("option", {
 				name: "1.5日",

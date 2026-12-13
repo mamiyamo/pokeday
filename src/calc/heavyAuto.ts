@@ -30,6 +30,7 @@ import {
 	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	calculateNightChanceSources,
 	calculateNightCrewResult,
 	calculatePotVigorPair,
 	clampChanceTargetActivations,
@@ -40,6 +41,7 @@ import {
 	type AutoCrewCandidates,
 	type BoxDetailMaps,
 	type CombinedScenarioTable,
+	type NightRecipientYieldCache,
 } from "./box";
 import {
 	getDailyIngredientDetailMap,
@@ -119,9 +121,20 @@ export const HEAVY_AUTO_OPTIONS_STORAGE_KEY = "PokedayHeavyAutoOptions";
 /** 選択できる稼働上限（日）。null は上限なし。 */
 export const HEAVY_AUTO_WORK_DAYS_CAPS: readonly (number | null)[] = [
 	null,
+	1,
 	1.5,
 	2,
 ];
+
+/**
+ * 合算効率の分母の下限（人日）。合計がこれ未満の編成は
+ * 分母をこの値に切り上げて評価する。すきま隊を空にして
+ * 合計を縮めても効率は上がらず、すきまに生産のある
+ * ポケモンを入れれば分子が増える分だけ得になるため、
+ * 探索が自然にすきまを埋める（「5日未満ですきま隊なし」
+ * が最適解になるのを防ぐ）。
+ */
+export const HEAVY_AUTO_EFFICIENCY_FLOOR_DAYS = 5;
 
 /** オプションを正規化する（壊れた値は既定に寄せる）。 */
 export function normalizeHeavyAutoOptions(
@@ -131,7 +144,7 @@ export function normalizeHeavyAutoOptions(
 	const count = options?.stockpileCount;
 	return {
 		workDaysCap:
-			cap === 1.5 || cap === 2 ? cap : null,
+			cap === 1 || cap === 1.5 || cap === 2 ? cap : null,
 		stockpileCount:
 			typeof count === "number" && Number.isFinite(count)
 				? Math.max(0, Math.floor(count))
@@ -214,7 +227,12 @@ export type HeavyAutoContext = {
 	items: PokemonBoxItem[];
 	/** レシピ本来の食材（鍋判定用。ON/OFF を見ない）。 */
 	recipe: PokedayRecipe;
-	/** 本隊の計算に使うレシピ（食材 ON/OFF・スナップショット反映済み）。 */
+	/**
+	 * 本隊の計算に使うレシピ（開始時点の集める／持ち越し
+	 * スイッチ反映済み）。軽い自動編成スナップショットの
+	 * 食材の顔ぶれではなく現在のスイッチを使うことで、
+	 * 結果どおりに手動編成したときの表示と数字を合わせる。
+	 */
 	teamRecipe: PokedayRecipe;
 	/** レシピ側の計算条件。 */
 	parameter: StrengthParameter;
@@ -248,7 +266,11 @@ export type HeavyEvaluation = {
 	composition: HeavyComposition;
 	/** 95維持の合計表。 */
 	table: CombinedScenarioTable;
-	/** 合算効率（目的関数）。集め切れないとき null。 */
+	/**
+	 * 合算効率（目的関数）。集め切れないとき null。
+	 * 合計5人日未満の編成では分母を5人日に切り上げた値
+	 * （table.combinedEfficiency と同じ）。
+	 */
 	efficiency: number | null;
 	/** 硬い制約（鍋・回復・食材）をすべて満たすか。 */
 	feasible: boolean;
@@ -260,14 +282,30 @@ export type HeavyEvaluation = {
 	ingredientsFeasible: boolean;
 };
 
-/** 隊内の重複を取り除き、人数上限に収める。 */
+/**
+ * 隊内の重複を取り除き、人数上限に収める。鍋・チャンス・
+ * 回復隊は対象外スキル持ちも落とす。各隊の結果計算は
+ * 対象外メンバーを黙って除外するため、初期解（保存済み枠）に
+ * 対象外が残っていると、結果の編成表示には出るのに合計表には
+ * 行が無く、手動ピッカーでも選べない編成になってしまう。
+ * 正規化の時点で落として、編成表示・合計表・手動編成を
+ * 一致させる（数字自体は対象外メンバーが元々数えられて
+ * いないため変わらない）。
+ */
 export function normalizeHeavyComposition(
 	composition: HeavyComposition,
 ): HeavyComposition {
-	const dedupe = (items: PokemonBoxItem[], cap: number) => {
+	const dedupe = (
+		items: PokemonBoxItem[],
+		cap: number,
+		isCandidate: (item: PokemonBoxItem) => boolean = () => true,
+	) => {
 		const seen = new Set<string>();
 		const result: PokemonBoxItem[] = [];
 		for (const item of items) {
+			if (!isCandidate(item)) {
+				continue;
+			}
 			const key = item.serialize();
 			if (seen.has(key)) {
 				continue;
@@ -282,10 +320,14 @@ export function normalizeHeavyComposition(
 	};
 	return {
 		main: dedupe(composition.main, ROLE_CAPS.main),
-		pot: dedupe(composition.pot, ROLE_CAPS.pot),
-		chance: dedupe(composition.chance, ROLE_CAPS.chance),
+		pot: dedupe(composition.pot, ROLE_CAPS.pot, isPotCrewCandidate),
+		chance: dedupe(
+			composition.chance,
+			ROLE_CAPS.chance,
+			isChanceCrewCandidate,
+		),
 		chanceTarget: clampChanceTargetActivations(composition.chanceTarget),
-		vigor: dedupe(composition.vigor, ROLE_CAPS.vigor),
+		vigor: dedupe(composition.vigor, ROLE_CAPS.vigor, isVigorCrewCandidate),
 		filler: dedupe(composition.filler, ROLE_CAPS.filler),
 		stockpiledIngredients: [
 			...new Set(composition.stockpiledIngredients ?? []),
@@ -383,6 +425,11 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 		crew: context.nightCrew ?? [],
 		helpParameter: context.helpParameter,
 	});
+	const nightChanceSources = calculateNightChanceSources({
+		crew: context.nightCrew ?? [],
+		helpParameter: context.helpParameter,
+	});
+	const nightRecipientYieldCache: NightRecipientYieldCache = new Map();
 	// オプション（開始時点のスナップショット）。備蓄が数値指定の
 	// ときは料理に必要な全食材が候補で、種類数は全食材の
 	// 種類数で頭打ちする。null（スイッチ通り）では備蓄なし。
@@ -478,7 +525,26 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			helpParameter: context.helpParameter,
 			mainTeamChance: mainResult.mainTeamChanceSources,
 			potTeamChance: potResult.mysticalFireChanceSources,
+			nightTeamChance: nightChanceSources,
 		});
+		// 必要回復量の顔ぶれは全隊分を渡す（本隊・回復隊は
+		// 元気維持の計算の中で、すきま隊は割り当て込みで数える）。
+		// 表示側（現在の編成）も同じ渡し方をするため、結果
+		// どおり手動編成したときと数字が合う。
+		const otherFaceWorkDays = [
+			...potResult.members.map((member) => ({
+				item: member.item,
+				days: member.hours / 24,
+			})),
+			...chanceResult.members.map((member) => ({
+				item: member.item,
+				days: member.hours / 24,
+			})),
+			...nightResult.members.map((member) => ({
+				item: member.item,
+				days: member.hours / 24,
+			})),
+		];
 		const vigorResult = applySurplusWorkCredit({
 			vigor: vigorArgs,
 			vigorResult: vigorBase,
@@ -487,6 +553,20 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 				...chanceResult.members,
 				...nightResult.members,
 			],
+			otherFaceWorkDays,
+			fillerFace: {
+				crew: composition.filler.map((item, slotIndex) => ({
+					item,
+					slotIndex,
+					modeSelection: "auto" as const,
+				})),
+				usedDaysExcludingMainAndVigor:
+					potResult.members.reduce((sum, m) => sum + m.hours, 0) /
+						24 +
+					chanceResult.totalCrewHours / 24 +
+					nightResult.totalDays,
+				dishParameter: context.parameter,
+			},
 		});
 		const mainDays = vigorResult.maintain95.main.totalDays;
 		const usedDays =
@@ -524,6 +604,7 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			pot: potResult,
 			chance: chanceResult,
 			night: nightResult,
+			nightRecipientYieldCache,
 			fillers: {
 				maintain95: fillerResult,
 				maintain61: fillerResult,
@@ -531,7 +612,23 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			},
 			scenarios: ["maintain95"],
 		});
-		const table = tables[0]!;
+		const rawTable = tables[0]!;
+		// 合算効率の分母は5人日を下回らないようにする
+		// （HEAVY_AUTO_EFFICIENCY_FLOOR_DAYS の説明参照）。
+		// 結果タブはこの表をそのまま出すため、評価と表示の
+		// 効率は一致する。制約判定や不足量には影響しない。
+		const flooredToFiveDays =
+			rawTable.totalDays !== null &&
+			rawTable.totalDays > 0 &&
+			rawTable.totalDays < HEAVY_AUTO_EFFICIENCY_FLOOR_DAYS;
+		const table: CombinedScenarioTable = flooredToFiveDays
+			? {
+				...rawTable,
+				combinedEfficiency:
+					rawTable.totalEnergy / HEAVY_AUTO_EFFICIENCY_FLOOR_DAYS,
+				combinedEfficiencyFlooredToFiveDays: true,
+			}
+			: rawTable;
 		const potShortfall = potResult.feasible
 			? 0
 			: Math.max(0, potResult.remainingShortfall);
