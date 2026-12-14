@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest";
 import {
 	PokemonBoxItem,
 	PokemonIv,
+	SubSkill,
+	SubSkillList,
 	createStrengthParameter,
 } from "./upstream";
 import {
@@ -11,15 +13,14 @@ import {
 	type PokedayMemberScenarioData,
 } from "./Pokeday";
 import {
-	applySurplusWorkCredit,
 	calculateBoxRecipeResult,
-	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
 	calculateNightChanceSources,
 	calculateNightCrewResult,
-	calculatePotVigorPair,
+	calculateSupportCrews,
 	calculateVigorMaintenanceResult,
+	fillerHelpingBonusExpectedCount,
 	prepareAutoCrewCandidates,
 	selectRecipeCrews,
 	selectRecipeTeam,
@@ -30,6 +31,7 @@ import {
 	HEAVY_AUTO_EFFICIENCY_FLOOR_DAYS,
 	HEAVY_AUTO_OPTIONS_STORAGE_KEY,
 	HEAVY_AUTO_WORK_DAYS_CAPS,
+	calculateWorkCapExcessHours,
 	compareHeavyEvaluations,
 	createHeavyEvaluator,
 	loadHeavyAutoOptions,
@@ -45,6 +47,21 @@ import { pokedayRecipeGroups } from "../data/pokedayRecipes";
 function makeItem(name: string, level = 60, skillLevel = 6): PokemonBoxItem {
 	return new PokemonBoxItem(
 		new PokemonIv({ pokemonName: name, level, skillLevel, ingredient: "AAA" }),
+	);
+}
+
+/** おてつだいボーナス持ち（連隊・すきま隊おてぼの評価＝表示用）。 */
+function makeBonusItem(name: string): PokemonBoxItem {
+	return new PokemonBoxItem(
+		new PokemonIv({
+			pokemonName: name,
+			level: 60,
+			skillLevel: 6,
+			ingredient: "AAA",
+			subSkills: new SubSkillList({
+				lv10: new SubSkill("Helping Bonus"),
+			}),
+		}),
 	);
 }
 
@@ -286,14 +303,16 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 		const pick = (names: string[]) => names.map((name) => byName.get(name)!);
 		const context = makeContext(items);
 		// 目標1回ではチャンス隊がすぐ抜けてしまう初期解から始める。
-		// 回復は必要量をまかなえる2匹で固定し、探索が
-		// チャンス目標の調整に集中できる状態にする。
+		// 回復隊1枠化後は、回復が足りる編成でないと不足解消が
+		// 探索を支配してしまうため、95維持が届く編成（マイナスが
+		// 鍋隊と回復隊を兼ねる）から始め、探索がチャンス目標の
+		// 調整に集中できる状態にする。
 		const current: HeavyComposition = {
-			main: pick(["Venusaur", "Bewear", "Toxicroak", "Absol"]),
-			pot: pick(["Magnezone", "Magneton"]),
-			chance: pick(["Dedenne"]),
+			main: pick(["Venusaur", "Bewear", "Toxicroak", "Absol", "Shuckle"]),
+			pot: pick(["Magnezone", "Minun"]),
+			chance: pick(["Dedenne", "Heracross"]),
 			chanceTarget: 1,
-			vigor: pick(["Gardevoir", "Shuckle"]),
+			vigor: pick(["Minun"]),
 			filler: [],
 		};
 		const result = await searchHeavyAuto({
@@ -329,7 +348,13 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 	}, 60000);
 
 	test("評価器の95維持表は表示計算（3シナリオ）の95維持と一致する", () => {
-		const items = NAMES.map((name) => makeItem(name));
+		// チャンス隊・すきま隊におてぼ持ちを入れて、連隊おてぼと
+		// すきま隊の期待所持者数を含めて評価＝表示を固定する。
+		const items = NAMES.map((name) =>
+			name === "Dedenne" || name === "Raichu"
+				? makeBonusItem(name)
+				: makeItem(name),
+		);
 		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
 		const pick = (names: string[]) => names.map((name) => byName.get(name)!);
 		const context = makeContext(items);
@@ -354,15 +379,7 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 			detailMaps: context.detailMaps,
 			team: composition.main,
 		});
-		const vigorArgs = {
-			team: composition.main,
-			recipe,
-			mealCount: 3 as const,
-			finalEnergy,
-			helpParameter,
-			crew: composition.vigor,
-		};
-		const { potResult, vigorResult: vigorBase } = calculatePotVigorPair({
+		const support = calculateSupportCrews({
 			pot: {
 				recipe,
 				mealCount: 3,
@@ -372,62 +389,37 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 				helpParameter,
 				mainTeamCredit: mainResult.potExpansionCredit,
 			},
-			vigor: vigorArgs,
-		});
-		const chanceResult = calculateChanceCrewResult({
-			finalEnergy,
-			crew: composition.chance,
-			targetActivations: composition.chanceTarget,
-			helpParameter,
-			mainTeamChance: mainResult.mainTeamChanceSources,
-			potTeamChance: potResult.mysticalFireChanceSources,
-		});
-		const vigorResult = applySurplusWorkCredit({
-			vigor: vigorArgs,
-			vigorResult: vigorBase,
-			otherCrewSurplusMembers: [
-				...potResult.members,
-				...chanceResult.members,
-			],
-			otherFaceWorkDays: [
-				...potResult.members.map((member) => ({
-					item: member.item,
-					days: member.hours / 24,
-				})),
-				...chanceResult.members.map((member) => ({
-					item: member.item,
-					days: member.hours / 24,
-				})),
-			],
+			chance: {
+				finalEnergy,
+				crew: composition.chance,
+				targetActivations: composition.chanceTarget,
+				helpParameter,
+				mainTeamChance: mainResult.mainTeamChanceSources,
+			},
+			vigor: {
+				team: composition.main,
+				recipe,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew: composition.vigor,
+			},
 			fillerFace: {
 				crew: composition.filler.map((item, slotIndex) => ({
 					item,
 					slotIndex,
 					modeSelection: "auto" as const,
 				})),
-				usedDaysExcludingMainAndVigor:
-					potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
-					chanceResult.totalCrewHours / 24,
 				dishParameter: parameter,
 			},
-		});
-		// maintain95Only の元気計算が通常計算の95維持と一致すること。
-		// pair の途中計算は鍋隊の顔ぶれまで数えるため、単独計算側にも
-		// 同じ顔ぶれを渡す。
-		const vigor95Only = calculateVigorMaintenanceResult({
-			...vigorArgs,
-			maintain95Only: true,
-			otherFaceWorkDays: potResult.members.map((member) => ({
-				item: member.item,
-				days: member.hours / 24,
+			mainWorkHours: composition.main.map((item, index) => ({
+				item,
+				hours: mainResult.hoursByPokemon[index] ?? 0,
 			})),
 		});
-		expect(vigor95Only.maintain95.main.totalDays).toBe(
-			vigorBase.maintain95.main.totalDays,
-		);
-		expect(vigor95Only.maintain95.remainder).toBe(
-			vigorBase.maintain95.remainder,
-		);
+		const { potResult, chanceResult, vigorResult } = support;
+		// 連隊内に所持者がいるので反復が回っていること。
+		expect(support.iterations).toBeGreaterThan(1);
 		const usedDays =
 			(vigorResult.maintain95.main.totalDays ?? 0) +
 			potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
@@ -442,6 +434,19 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 			})),
 			helpParameter,
 			dishParameter: parameter,
+			helpingBonusExpectedCount: fillerHelpingBonusExpectedCount({
+				fillerItems: composition.filler,
+				pool: [
+					...composition.main.map((item, index) => ({
+						item,
+						hours:
+							(vigorResult.maintain95.main.workDaysByPokemon[
+								index
+							] ?? 0) * 24,
+					})),
+					...support.supportMembers,
+				],
+			}),
 		});
 		const tables = calculateCombinedTables({
 			team: composition.main,
@@ -468,7 +473,13 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 	});
 
 	test("回復隊が稼働し鍋隊マイナスのクレジットも効く編成で評価と表示が一致する", () => {
-		const items = NAMES.map((name) => makeItem(name));
+		// チャンス隊・すきま隊におてぼ持ちを入れて、連隊おてぼと
+		// すきま隊の期待所持者数を含めて評価＝表示を固定する。
+		const items = NAMES.map((name) =>
+			name === "Dedenne" || name === "Raichu"
+				? makeBonusItem(name)
+				: makeItem(name),
+		);
 		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
 		const pick = (names: string[]) => names.map((name) => byName.get(name)!);
 		// 本隊に回復出力が無く、必要回復量を本隊＋鍋隊マイナスの
@@ -518,16 +529,11 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 			detailMaps: context.detailMaps,
 			team: composition.main,
 		});
-		const vigorArgs = {
-			team: composition.main,
-			recipe,
-			mealCount: 3 as const,
-			finalEnergy,
+		const nightResult = calculateNightCrewResult({
+			crew: nightCrew,
 			helpParameter,
-			crew: composition.vigor,
-			dataCache: sharedCache,
-		};
-		const { potResult, vigorResult: vigorBase } = calculatePotVigorPair({
+		});
+		const support = calculateSupportCrews({
 			pot: {
 				recipe,
 				mealCount: 3,
@@ -537,59 +543,47 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 				helpParameter,
 				mainTeamCredit: mainResult.potExpansionCredit,
 			},
-			vigor: vigorArgs,
-		});
-		const chanceResult = calculateChanceCrewResult({
-			finalEnergy,
-			crew: composition.chance,
-			targetActivations: composition.chanceTarget,
-			helpParameter,
-			mainTeamChance: mainResult.mainTeamChanceSources,
-			potTeamChance: potResult.mysticalFireChanceSources,
-			nightTeamChance: calculateNightChanceSources({
-				crew: nightCrew,
+			chance: {
+				finalEnergy,
+				crew: composition.chance,
+				targetActivations: composition.chanceTarget,
 				helpParameter,
-			}),
-		});
-		const nightResult = calculateNightCrewResult({
-			crew: nightCrew,
-			helpParameter,
-		});
-		const vigorResult = applySurplusWorkCredit({
-			vigor: vigorArgs,
-			vigorResult: vigorBase,
-			otherCrewSurplusMembers: [
-				...potResult.members,
-				...chanceResult.members,
-				...nightResult.members,
-			],
-			otherFaceWorkDays: [
-				...potResult.members.map((member) => ({
-					item: member.item,
-					days: member.hours / 24,
-				})),
-				...chanceResult.members.map((member) => ({
-					item: member.item,
-					days: member.hours / 24,
-				})),
-				...nightResult.members.map((member) => ({
-					item: member.item,
-					days: member.hours / 24,
-				})),
-			],
+				mainTeamChance: mainResult.mainTeamChanceSources,
+				nightTeamChance: calculateNightChanceSources({
+					crew: nightCrew,
+					helpParameter,
+				}),
+			},
+			vigor: {
+				team: composition.main,
+				recipe,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew: composition.vigor,
+				dataCache: sharedCache,
+			},
+			extraSurplusMembers: nightResult.members,
+			extraFaceWorkDays: nightResult.members.map((member) => ({
+				item: member.item,
+				days: member.hours / 24,
+			})),
 			fillerFace: {
 				crew: composition.filler.map((item, slotIndex) => ({
 					item,
 					slotIndex,
 					modeSelection: "auto" as const,
 				})),
-				usedDaysExcludingMainAndVigor:
-					potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
-					chanceResult.totalCrewHours / 24 +
-					nightResult.totalDays,
+				extraUsedDays: nightResult.totalDays,
 				dishParameter: parameter,
 			},
+			mainWorkHours: composition.main.map((item, index) => ({
+				item,
+				hours: mainResult.hoursByPokemon[index] ?? 0,
+			})),
 		});
+		const { potResult, chanceResult, vigorResult } = support;
+		expect(support.iterations).toBeGreaterThan(1);
 		// 前提の確認：必要回復量が残り、鍋隊マイナスのクレジットが
 		// 効いたうえで回復隊が0より大きく24時間未満働く。
 		expect(vigorResult.maintain95.requiredRecovery).toBeGreaterThan(0);
@@ -614,6 +608,19 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 			})),
 			helpParameter,
 			dishParameter: parameter,
+			helpingBonusExpectedCount: fillerHelpingBonusExpectedCount({
+				fillerItems: composition.filler,
+				pool: [
+					...composition.main.map((item, index) => ({
+						item,
+						hours:
+							(vigorResult.maintain95.main.workDaysByPokemon[
+								index
+							] ?? 0) * 24,
+					})),
+					...support.supportMembers,
+				],
+			}),
 		});
 		const tables = calculateCombinedTables({
 			team: composition.main,
@@ -731,16 +738,7 @@ describe("軽い自動編成のすきま隊選定（マイナス稼働の反映�
 			chanceTargetActivations: 10,
 		});
 		// クレジット前の余り時間が無いことを確認する。
-		const vigorArgs = {
-			team,
-			recipe: teamRecipe,
-			mealCount: 1 as const,
-			finalEnergy: getRecipeFinalEnergy(recipe, parameter),
-			helpParameter,
-			crew: selection.vigorCrew,
-			maintain95Only: true,
-		};
-		const { potResult, vigorResult: vigorBase } = calculatePotVigorPair({
+		const support = calculateSupportCrews({
 			pot: {
 				recipe,
 				mealCount: 1,
@@ -750,24 +748,26 @@ describe("軽い自動編成のすきま隊選定（マイナス稼働の反映�
 				helpParameter,
 				mainTeamCredit: mainResult.potExpansionCredit,
 			},
-			vigor: vigorArgs,
+			chance: {
+				finalEnergy: getRecipeFinalEnergy(recipe, parameter),
+				crew: selection.chanceCrew,
+				targetActivations: 10,
+				helpParameter,
+				mainTeamChance: mainResult.mainTeamChanceSources,
+			},
+			vigor: {
+				team,
+				recipe: teamRecipe,
+				mealCount: 1,
+				finalEnergy: getRecipeFinalEnergy(recipe, parameter),
+				helpParameter,
+				crew: selection.vigorCrew,
+				maintain95Only: true,
+			},
 		});
-		const chanceResult = calculateChanceCrewResult({
-			finalEnergy: getRecipeFinalEnergy(recipe, parameter),
-			crew: selection.chanceCrew,
-			targetActivations: 10,
-			helpParameter,
-			mainTeamChance: mainResult.mainTeamChanceSources,
-			potTeamChance: potResult.mysticalFireChanceSources,
-		});
-		const credited = applySurplusWorkCredit({
-			vigor: vigorArgs,
-			vigorResult: vigorBase,
-			otherCrewSurplusMembers: [
-				...potResult.members,
-				...chanceResult.members,
-			],
-		});
+		const { potResult, chanceResult } = support;
+		const vigorBase = support.vigorBaseResult;
+		const credited = support.vigorResult;
 		const crewDays =
 			potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
 			chanceResult.totalCrewHours / 24 +
@@ -852,6 +852,9 @@ describe("自動編成のオプション（稼働上限・食材の備蓄）", (
 			heavyCompositionKey(base.composition),
 		);
 		expect(base.composition.stockpiledIngredients).toEqual([]);
+		// 上限なしでは個体合計の超過は常に0。
+		expect(base.workCapExcessHours).toBe(0);
+		expect(explicit.workCapExcessHours).toBe(0);
 	});
 
 	test("稼働上限1.5日で本隊の割り当てが上限を超えない", async () => {
@@ -931,6 +934,111 @@ describe("自動編成のオプション（稼働上限・食材の備蓄）", (
 		// 辞書式比較でも、集め切れる候補が上に来る。
 		expect(compareHeavyEvaluations(uncapped, capped)).toBeGreaterThan(0);
 	});
+
+	test("稼働上限は同一個体の全隊合計（起き・寝それぞれ）に効く", () => {
+		const items = NAMES.map((name) => makeItem(name));
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		const window = { awakeHours: 15.5, asleepHours: 8.5 };
+		const minun = byName.get("Minun")!;
+		// 本隊で1日（起き15.5時間・寝8.5時間）使い切った個体が
+		// 鍋隊で6時間働くと、起き時間が6時間超過する。
+		const mainFullPlusPot = [
+			{ item: minun, role: "main" as const, days: 1 },
+			{ item: minun, role: "pot" as const, days: 6 / 24 },
+		];
+		expect(calculateWorkCapExcessHours(mainFullPlusPot, window, 1)).toBeCloseTo(
+			6,
+			9,
+		);
+		// 上限1.5日なら起き23.25時間・寝12.75時間まで収まる。
+		expect(
+			calculateWorkCapExcessHours(mainFullPlusPot, window, 1.5),
+		).toBe(0);
+		// 起き時間だけの超過：鍋20時間（起き15.5・寝4.5）＋
+		// チャンス10時間（起き10）で起きが10時間超過し、
+		// 寝時間は予算内。
+		const awakeOnly = [
+			{ item: minun, role: "pot" as const, days: 20 / 24 },
+			{ item: minun, role: "chance" as const, days: 10 / 24 },
+		];
+		expect(calculateWorkCapExcessHours(awakeOnly, window, 1)).toBeCloseTo(
+			10,
+			9,
+		);
+		// 夜間隊だけなら寝8.5時間で上限1日でもちょうど収まる。
+		const nightOnly = [
+			{ item: minun, role: "night" as const, days: 8.5 / 24 },
+		];
+		expect(calculateWorkCapExcessHours(nightOnly, window, 1)).toBe(0);
+		// 夜間隊員が回復隊で24時間働くと寝時間が8.5時間超過する
+		// （起きは15.5時間で予算内）。
+		const nightPlusVigor = [
+			{ item: minun, role: "night" as const, days: 8.5 / 24 },
+			{ item: minun, role: "vigor" as const, days: 1 },
+		];
+		expect(
+			calculateWorkCapExcessHours(nightPlusVigor, window, 1),
+		).toBeCloseTo(8.5, 9);
+		// 別個体同士は合計しない。
+		const separate = [
+			{ item: minun, role: "main" as const, days: 1 },
+			{ item: byName.get("Magneton")!, role: "pot" as const, days: 1 },
+		];
+		expect(calculateWorkCapExcessHours(separate, window, 1)).toBe(0);
+	});
+
+	test("夜間隊員が他隊にもいると上限超過で不足扱いになる", () => {
+		const items = NAMES.map((name) => makeItem(name));
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		const composition = fixtureComposition(items);
+		// 回復隊のサーナイトが夜間隊にもいる。回復隊で24時間
+		// （起き15.5・寝8.5）＋夜間8.5時間で、上限1.5日でも
+		// 寝時間が17 − 12.75 = 4.25時間超過する。
+		const nightCrew = [byName.get("Gardevoir")!];
+		const uncapped = createHeavyEvaluator({
+			...makeContext(items),
+			nightCrew,
+		}).evaluate(composition);
+		expect(uncapped.workCapExcessHours).toBe(0);
+		const capped = createHeavyEvaluator({
+			...makeContext(items),
+			nightCrew,
+			options: { workDaysCap: 1.5, stockpileCount: null },
+		}).evaluate(composition);
+		expect(capped.workCapExcessHours).toBeCloseTo(4.25, 6);
+		expect(capped.feasible).toBe(false);
+		// 辞書式比較でも超過のない候補が上に来る。
+		expect(compareHeavyEvaluations(uncapped, capped)).toBeGreaterThan(0);
+	});
+
+	test("稼働上限1日の探索結果は個体合計でも上限を超えない", async () => {
+		const items = NAMES.map((name) => makeItem(name));
+		const composition = fixtureComposition(items);
+		const uncapped = await searchHeavyAuto({
+			context: makeContext(items),
+			initials: [composition],
+			yieldControl: () => Promise.resolve(),
+		});
+		const capped = await searchHeavyAuto({
+			context: {
+				...makeContext(items),
+				options: { workDaysCap: 1, stockpileCount: null },
+			},
+			initials: [composition],
+			yieldControl: () => Promise.resolve(),
+		});
+		expect(capped.best.feasible).toBe(true);
+		expect(capped.best.workCapExcessHours).toBeLessThanOrEqual(1e-9);
+		for (const row of capped.best.table.rows.filter(
+			(entry) => entry.role === "main",
+		)) {
+			expect(row.days ?? 0).toBeLessThanOrEqual(1 + 1e-9);
+		}
+		// 制約を足した分、上限なしの最良を超えることはない。
+		expect(capped.best.efficiency!).toBeLessThanOrEqual(
+			uncapped.best.efficiency!,
+		);
+	}, 60000);
 
 	test("合計5人日未満は分母5人日換算で、すきまを埋めた方が高く評価される", () => {
 		const items = NAMES.map((name) => makeItem(name));
