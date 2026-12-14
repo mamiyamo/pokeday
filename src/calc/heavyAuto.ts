@@ -25,27 +25,31 @@
 // ため決定的（同じ入力で同じ結果）。分割実行して進捗を
 // 返し、中止もできる。
 import {
-	applySurplusWorkCredit,
 	calculateBoxRecipeResult,
-	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	fillerHelpingBonusExpectedCount,
 	calculateNightChanceSources,
 	calculateNightCrewResult,
-	calculatePotVigorPair,
+	calculateSupportCrews,
 	clampChanceTargetActivations,
 	isChanceCrewCandidate,
 	isPotCrewCandidate,
 	isVigorCrewCandidate,
 	prepareAutoCrewCandidates,
+	splitWindowUsage,
 	type AutoCrewCandidates,
 	type BoxDetailMaps,
 	type CombinedScenarioTable,
+	type CombinedTableRow,
+	type CrewMemberDataCache,
 	type NightRecipientYieldCache,
 } from "./box";
 import {
+	getAwakeAsleepWindow,
 	getDailyIngredientDetailMap,
 	getRecipeFinalEnergy,
+	type AwakeAsleepWindow,
 	type PokedayMemberScenarioData,
 } from "./Pokeday";
 import type {
@@ -65,7 +69,7 @@ export type HeavyComposition = {
 	chance: PokemonBoxItem[];
 	/** チャンス隊の目標発動回数（1〜30）。 */
 	chanceTarget: number;
-	/** 回復隊（最大2匹）。 */
+	/** 回復隊（最大1匹）。 */
 	vigor: PokemonBoxItem[];
 	/** すきま隊（最大2匹、モードは自動）。 */
 	filler: PokemonBoxItem[];
@@ -83,7 +87,7 @@ const ROLE_CAPS: Record<HeavyRole, number> = {
 	main: 5,
 	pot: 2,
 	chance: 2,
-	vigor: 2,
+	vigor: 1,
 	filler: 2,
 };
 
@@ -93,8 +97,14 @@ const ROLE_CAPS: Record<HeavyRole, number> = {
  */
 export type HeavyAutoOptions = {
 	/**
-	 * 本隊1匹の割り当て日数の上限（日）。null は上限なし
-	 * （従来）。上限つきで集め切れない候補は不足扱いになる。
+	 * 1匹の稼働上限（日）。null は上限なし（従来）。
+	 * 本隊1匹の割り当て日数の上限として効くのに加え、
+	 * 同一個体の全隊合計（鍋・チャンス・回復・すきま・
+	 * 夜間隊を含む）でも、起き時間は awakeHours × 上限、
+	 * 寝時間は asleepHours × 上限を超えられない制約に
+	 * なる。各隊の稼働は起き時間を先に使う分解のため、
+	 * 隊を分けて日中レートを何度も使う編成は不足扱いに
+	 * なる（超過分を夜間レートで計算し直すことはしない）。
 	 */
 	workDaysCap: number | null;
 	/**
@@ -272,12 +282,19 @@ export type HeavyEvaluation = {
 	 * （table.combinedEfficiency と同じ）。
 	 */
 	efficiency: number | null;
-	/** 硬い制約（鍋・回復・食材）をすべて満たすか。 */
+	/** 硬い制約（鍋・回復・食材・稼働上限）をすべて満たすか。 */
 	feasible: boolean;
 	/** 鍋拡張の不足量（0なら満たす。到達不能な編成では正の値）。 */
 	potShortfall: number;
 	/** 95維持の回復不足ポイント（0なら満たす）。 */
 	vigorShortfall: number;
+	/**
+	 * 稼働上限の超過時間（時間）。同一個体の全隊合計で、
+	 * 起き時間・寝時間それぞれの予算（時間帯の長さ × 上限）を
+	 * 超えた分を全個体で合計したもの。0なら満たす。
+	 * 上限なしのときは常に0。
+	 */
+	workCapExcessHours: number;
 	/** 食材を集め切れるか（本隊LPが解けるか）。 */
 	ingredientsFeasible: boolean;
 };
@@ -356,6 +373,53 @@ export function heavyCompositionKey(composition: HeavyComposition): string {
 }
 
 /**
+ * 稼働上限に対する超過時間（時間）を合計表の行から求める。
+ * 同一個体（item.id で判定。顔ぶれの無料分と同じ）の行を
+ * 全隊で集計し、起き時間・寝時間それぞれについて
+ * 「時間帯の長さ × 上限」を超えた分を合計する。
+ * 各行の起き・寝分解は生産レートの分解と同じ
+ * splitWindowUsage（起き時間を先に使う）で、本隊は
+ * 日数 × 24時間、各隊は稼働時間を分解する。夜間隊は
+ * 寝時間だけを消費する（行の日数 × 24時間がそのまま
+ * 寝時間）。日数が出ていない行（本隊が集め切れない場合）
+ * は数えない（その候補は食材不足で既に最下位になる）。
+ */
+export function calculateWorkCapExcessHours(
+	rows: readonly Pick<CombinedTableRow, "item" | "role" | "days">[],
+	window: AwakeAsleepWindow,
+	workDaysCap: number,
+): number {
+	const usageByItemId = new Map<
+		number,
+		{ awakeUsed: number; asleepUsed: number }
+	>();
+	for (const row of rows) {
+		if (row.days === null || row.days <= 0) {
+			continue;
+		}
+		const hours = row.days * 24;
+		const usage =
+			row.role === "night"
+				? { awakeUsed: 0, asleepUsed: hours }
+				: splitWindowUsage(hours, window.awakeHours, window.asleepHours);
+		const total = usageByItemId.get(row.item.id) ?? {
+			awakeUsed: 0,
+			asleepUsed: 0,
+		};
+		total.awakeUsed += usage.awakeUsed;
+		total.asleepUsed += usage.asleepUsed;
+		usageByItemId.set(row.item.id, total);
+	}
+	let excess = 0;
+	for (const total of usageByItemId.values()) {
+		excess +=
+			Math.max(0, total.awakeUsed - window.awakeHours * workDaysCap) +
+			Math.max(0, total.asleepUsed - window.asleepHours * workDaysCap);
+	}
+	return excess;
+}
+
+/**
  * 評価の優劣比較（a が良ければ正）。硬い制約を優先し、
  * 満たす候補同士では合算効率で比べる。制約を満たす候補が
  * 無い場合は不足量が小さい方を優先する（鍋が到達不能な
@@ -373,6 +437,9 @@ export function compareHeavyEvaluations(
 	}
 	if (Math.abs(a.vigorShortfall - b.vigorShortfall) > 1e-9) {
 		return b.vigorShortfall - a.vigorShortfall;
+	}
+	if (Math.abs(a.workCapExcessHours - b.workCapExcessHours) > 1e-9) {
+		return b.workCapExcessHours - a.workCapExcessHours;
 	}
 	const effA = a.efficiency ?? Number.NEGATIVE_INFINITY;
 	const effB = b.efficiency ?? Number.NEGATIVE_INFINITY;
@@ -418,6 +485,10 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 		);
 	const vigorDataCache =
 		context.vigorDataCache ?? new Map<string, PokedayMemberScenarioData>();
+	// 連隊・すきま隊の要員生産データ（おてぼ人数ごと）の
+	// キャッシュ。評価をまたいで使い回し、連隊の反復でも
+	// 同じ人数の再計算を避ける（おてつだい条件は評価器で固定）。
+	const memberDataCache: CrewMemberDataCache = new Map();
 	const cache = new Map<string, HeavyEvaluation>();
 	let evaluations = 0;
 	// 夜間隊は固定枠なので、結果は評価をまたいで1回だけ計算する。
@@ -493,20 +564,11 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			awakeDetailMaps: context.awakeDetailMaps,
 			team: composition.main,
 		});
-		const vigorArgs = {
-			team: composition.main,
-			recipe: effectiveRecipe,
-			mealCount: context.mealCount,
-			finalEnergy,
-			helpParameter: context.helpParameter,
-			crew: composition.vigor,
-			dataCache: vigorDataCache,
-			maintain95Only: true,
-			// 1匹の稼働上限（オプション）。結果タブの表もこの
-			// 評価の表をそのまま出すため、評価と表示は一致する。
-			mainWorkDaysCap: options.workDaysCap ?? undefined,
-		};
-		const { potResult, vigorResult: vigorBase } = calculatePotVigorPair({
+		// 鍋・チャンス・回復は「連隊」としてまとめて計算する
+		// （表示側と同じ calculateSupportCrews。評価＝表示）。
+		// 必要回復量の顔ぶれは全隊分を渡す（本隊・回復隊は
+		// 元気維持の計算の中で、すきま隊は割り当て込みで数える）。
+		const supportResult = calculateSupportCrews({
 			pot: {
 				recipe: context.recipe,
 				mealCount: context.mealCount,
@@ -516,58 +578,48 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 				helpParameter: context.helpParameter,
 				mainTeamCredit: mainResult.potExpansionCredit,
 			},
-			vigor: vigorArgs,
-		});
-		const chanceResult = calculateChanceCrewResult({
-			finalEnergy,
-			crew: composition.chance,
-			targetActivations: composition.chanceTarget,
-			helpParameter: context.helpParameter,
-			mainTeamChance: mainResult.mainTeamChanceSources,
-			potTeamChance: potResult.mysticalFireChanceSources,
-			nightTeamChance: nightChanceSources,
-		});
-		// 必要回復量の顔ぶれは全隊分を渡す（本隊・回復隊は
-		// 元気維持の計算の中で、すきま隊は割り当て込みで数える）。
-		// 表示側（現在の編成）も同じ渡し方をするため、結果
-		// どおり手動編成したときと数字が合う。
-		const otherFaceWorkDays = [
-			...potResult.members.map((member) => ({
+			chance: {
+				finalEnergy,
+				crew: composition.chance,
+				targetActivations: composition.chanceTarget,
+				helpParameter: context.helpParameter,
+				mainTeamChance: mainResult.mainTeamChanceSources,
+				nightTeamChance: nightChanceSources,
+			},
+			vigor: {
+				team: composition.main,
+				recipe: effectiveRecipe,
+				mealCount: context.mealCount,
+				finalEnergy,
+				helpParameter: context.helpParameter,
+				crew: composition.vigor,
+				dataCache: vigorDataCache,
+				maintain95Only: true,
+				// 1匹の稼働上限（オプション）。結果タブの表もこの
+				// 評価の表をそのまま出すため、評価と表示は一致する。
+				mainWorkDaysCap: options.workDaysCap ?? undefined,
+			},
+			extraSurplusMembers: nightResult.members,
+			extraFaceWorkDays: nightResult.members.map((member) => ({
 				item: member.item,
 				days: member.hours / 24,
 			})),
-			...chanceResult.members.map((member) => ({
-				item: member.item,
-				days: member.hours / 24,
-			})),
-			...nightResult.members.map((member) => ({
-				item: member.item,
-				days: member.hours / 24,
-			})),
-		];
-		const vigorResult = applySurplusWorkCredit({
-			vigor: vigorArgs,
-			vigorResult: vigorBase,
-			otherCrewSurplusMembers: [
-				...potResult.members,
-				...chanceResult.members,
-				...nightResult.members,
-			],
-			otherFaceWorkDays,
 			fillerFace: {
 				crew: composition.filler.map((item, slotIndex) => ({
 					item,
 					slotIndex,
 					modeSelection: "auto" as const,
 				})),
-				usedDaysExcludingMainAndVigor:
-					potResult.members.reduce((sum, m) => sum + m.hours, 0) /
-						24 +
-					chanceResult.totalCrewHours / 24 +
-					nightResult.totalDays,
+				extraUsedDays: nightResult.totalDays,
 				dishParameter: context.parameter,
 			},
+			mainWorkHours: composition.main.map((item, index) => ({
+				item,
+				hours: mainResult.hoursByPokemon[index] ?? 0,
+			})),
+			memberDataCache,
 		});
+		const { potResult, chanceResult, vigorResult } = supportResult;
 		const mainDays = vigorResult.maintain95.main.totalDays;
 		const usedDays =
 			mainDays === null
@@ -591,6 +643,22 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			})),
 			helpParameter: context.helpParameter,
 			dishParameter: context.parameter,
+			// 期待所持者数：残りの枠が本隊＋連隊のメンバーで
+			// 埋まっている前提（表示側と同じ母集団）。
+			helpingBonusExpectedCount: fillerHelpingBonusExpectedCount({
+				fillerItems: composition.filler,
+				pool: [
+					...composition.main.map((item, index) => ({
+						item,
+						hours:
+							(vigorResult.maintain95.main.workDaysByPokemon[
+								index
+							] ?? 0) * 24,
+					})),
+					...supportResult.supportMembers,
+				],
+			}),
+			memberDataCache,
 		});
 		const tables = calculateCombinedTables({
 			team: composition.main,
@@ -637,14 +705,30 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			: Math.max(0, vigorResult.maintain95.crewRemainingPoints);
 		const ingredientsFeasible =
 			mainDays !== null && table.combinedEfficiency !== null;
+		// 稼働上限は同一個体の全隊合計にも効く。合計表の行は
+		// 評価と結果タブで共通なので、行から集計すれば
+		// 評価と表示の条件が一致する。上限なしでは常に0で、
+		// 従来の評価と完全に一致する。
+		const workCapExcessHours =
+			options.workDaysCap === null
+				? 0
+				: calculateWorkCapExcessHours(
+					table.rows,
+					getAwakeAsleepWindow(context.helpParameter),
+					options.workDaysCap,
+				);
 		const evaluation: HeavyEvaluation = {
 			composition,
 			table,
 			efficiency: table.combinedEfficiency,
 			feasible:
-				ingredientsFeasible && potShortfall <= 1e-9 && vigorShortfall <= 1e-9,
+				ingredientsFeasible &&
+				potShortfall <= 1e-9 &&
+				vigorShortfall <= 1e-9 &&
+				workCapExcessHours <= 1e-9,
 			potShortfall,
 			vigorShortfall,
+			workCapExcessHours,
 			ingredientsFeasible,
 		};
 		cache.set(key, evaluation);
@@ -1151,7 +1235,11 @@ export async function searchHeavyAuto(args: {
 		return (
 			base -
 			300 * evaluation.potShortfall -
-			50 * evaluation.vigorShortfall
+			50 * evaluation.vigorShortfall -
+			// 稼働上限の超過は1時間あたり2000。初期温度
+			// （合算効率の約1.2%）と同程度の悪化として、
+			// 序盤は越えられても終盤は避ける大きさにする。
+			2000 * evaluation.workCapExcessHours
 		);
 	};
 

@@ -986,11 +986,22 @@ export function migrateChanceTeams(
 	return changed ? migrated : teams;
 }
 
-/** 回復要員の保存キー（レシピ名 → 最大2枠分のシリアライズ文字列）。 */
+/** 回復要員の保存キー（レシピ名 → 枠分のシリアライズ文字列）。 */
 export const POKEDAY_VIGOR_TEAMS_STORAGE_KEY = "PokedayVigorTeams";
 
-/** 回復要員の枠数（最大2匹まで同時にセットできる）。 */
-export const VIGOR_TEAM_SIZE = 2;
+/**
+ * 回復要員の枠数（1匹だけセットできる）。
+ * 鍋隊2枠＋チャンス隊2枠＋回復隊1枠＝最大5枠を、本隊と
+ * 同じ5匹編成（連隊）として扱うための枠数（2026-12-14）。
+ */
+export const VIGOR_TEAM_SIZE = 1;
+
+/**
+ * 保存データとして保持する回復要員の枠数。以前の仕様では
+ * 2枠あったため、保存済みの2枠目はデータとしては残し、
+ * 計算対象外として表示だけする（書き換えない）。
+ */
+export const VIGOR_STORED_SLOT_COUNT = 2;
 
 /** 回復要員：レシピ名 → 枠順のシリアライズ文字列（null は空き枠）。 */
 export type VigorTeams = Record<string, (string | null)[]>;
@@ -1011,8 +1022,9 @@ export function loadVigorTeams(): VigorTeams {
 			if (!Array.isArray(slots)) {
 				continue;
 			}
+			// 旧仕様の2枠目も保持する（計算対象外・表示のみ）。
 			const normalized = slots
-				.slice(0, VIGOR_TEAM_SIZE)
+				.slice(0, VIGOR_STORED_SLOT_COUNT)
 				.map((slot) => (typeof slot === "string" ? slot : null));
 			// 全枠空きのレシピは「回復要員なし」と同じなので保持しない。
 			if (normalized.some((slot) => slot !== null)) {
@@ -1042,42 +1054,23 @@ export function saveVigorTeams(teams: VigorTeams): void {
 
 /**
  * 保存された回復要員を現在のチェック済みボックスに照らして解決する。
- * 鍋要員と同じ規則：枠の順序のまま、ボックスにない・空き枠は
- * 飛ばし、同じシリアライズ文字列の重複は1匹として扱う。
+ * 回復要員は1枠だけなので、1枠目だけが対象になる。旧仕様で
+ * 保存された2枠目は、1枠目が空き・未解決でも繰り上がらず、
+ * 計算対象外として扱う（保存データ自体は書き換えない。
+ * UI では対象外として表示する）。
  */
 export function resolveVigorTeam(
 	storedSlots: readonly (string | null)[] | undefined,
 	checkedItems: PokemonBoxItem[],
 ): PokemonBoxItem[] {
-	if (storedSlots === undefined || storedSlots.length === 0) {
+	const slot = storedSlots?.[0];
+	if (typeof slot !== "string") {
 		return [];
 	}
-	const bySerialized = new Map<string, PokemonBoxItem>();
-	for (const item of checkedItems) {
-		if (!bySerialized.has(item.serialize())) {
-			bySerialized.set(item.serialize(), item);
-		}
-	}
-	const team: PokemonBoxItem[] = [];
-	const used = new Set<string>();
-	for (const slot of storedSlots) {
-		if (typeof slot !== "string") {
-			continue;
-		}
-		if (used.has(slot)) {
-			continue;
-		}
-		const item = bySerialized.get(slot);
-		if (item === undefined) {
-			continue;
-		}
-		used.add(slot);
-		team.push(item);
-		if (team.length >= VIGOR_TEAM_SIZE) {
-			break;
-		}
-	}
-	return team;
+	const item = checkedItems.find(
+		(candidate) => candidate.serialize() === slot,
+	);
+	return item === undefined ? [] : [item];
 }
 
 /**
@@ -3060,6 +3053,227 @@ function crewHelpingBonusEffect(
 }
 
 /**
+ * おてつだいボーナスの有効人数ごとの重み（人数 → その人数で
+ * 働く時間の割合。合計1）。連隊（鍋隊＋チャンス隊＋回復隊）
+ * の在籍時間の重なりや、すきま隊の期待所持者数（小数）を、
+ * 人数ごとの生産データの混合として表すために使う。
+ */
+export type HelpingBonusCountWeights = ReadonlyMap<number, number>;
+
+/** 連隊を構成する隊（鍋隊・チャンス隊・回復隊）。 */
+export type SupportCrewRole = "pot" | "chance" | "vigor";
+
+/**
+ * 連隊メンバーごとのおてぼ重み（隊ごとに、ポケモン → 重み）。
+ * calculateSupportCrews が稼働時間の重なりから作って各隊の
+ * 計算に渡す。渡されない隊・メンバーは従来どおり隊内の
+ * 所持者数だけで計算する。
+ */
+export type SupportHelpingBonusWeights = Partial<
+	Record<
+		SupportCrewRole,
+		ReadonlyMap<PokemonBoxItem, HelpingBonusCountWeights>
+	>
+>;
+
+/**
+ * 要員1匹の生産データ（発動レート・参考エナジー基礎値・
+ * 食材マップ）。おてぼ有効人数の重みで混合した値を持つ。
+ * 鍋・チャンス・回復・すきま（抽選モード）の各隊で共有する。
+ */
+type CrewMemberProductionData = {
+	awakeRate: number;
+	asleepRate: number;
+	/** 1日のスキル発動回数（期待値）。 */
+	skillCount: number;
+	/** 起きている時間帯ぶんのスキル発動回数（期待値）。 */
+	awakeSkillCount: number;
+	fullEnergy: number;
+	awakeEnergy: number;
+	asleepEnergy: number;
+	berryTotal: number;
+	skillTotal: number;
+	awakeBerry: number;
+	awakeSkill: number;
+	detailMap: Partial<Record<IngredientName, PokedayIngredientDailyDetail>>;
+	awakeDetailMap: Partial<
+		Record<IngredientName, PokedayIngredientDailyDetail>
+	>;
+};
+
+/**
+ * 要員生産データのキャッシュ（シリアライズ文字列＋おてぼ人数が
+ * キー）。同じおてつだい条件の範囲で使い回す前提で、条件が
+ * 変わったら呼び出し側で破棄する（元気シナリオの dataCache と
+ * 同じ流儀）。連隊の反復や自動編成の評価をまたぐ再計算を避ける。
+ */
+export type CrewMemberDataCache = Map<string, CrewMemberProductionData>;
+
+/** おてぼ有効人数 count（0〜4）での要員生産データ。 */
+function crewMemberProductionDataAtCount(
+	item: PokemonBoxItem,
+	helpParameter: StrengthParameter,
+	count: number,
+	cache?: CrewMemberDataCache,
+): CrewMemberProductionData {
+	const clamped = Math.max(0, Math.min(4, Math.floor(count)));
+	const cacheKey = `${clamped}:${item.id}:${item.serialize()}`;
+	const cached = cache?.get(cacheKey);
+	if (cached !== undefined) {
+		return cached;
+	}
+	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
+	const stats = getMemberSkillStats(item, helpParameter, clamped);
+	const awakeCount = getMemberAwakeSkillCount(
+		item,
+		helpParameter,
+		clamped,
+	);
+	const asleepCount = Math.max(0, stats.skillCount - awakeCount);
+	const fullEnergy = stats.berryStrength + stats.skillEnergy;
+	const awakeSplit = getMemberAwakeEnergySplit(
+		item,
+		helpParameter,
+		clamped,
+	);
+	const awakeEnergy = awakeSplit.berry + awakeSplit.skill;
+	const data: CrewMemberProductionData = {
+		awakeRate: awakeHours > 0 ? awakeCount / awakeHours : 0,
+		asleepRate: asleepHours > 0 ? asleepCount / asleepHours : 0,
+		skillCount: stats.skillCount,
+		awakeSkillCount: awakeCount,
+		fullEnergy,
+		awakeEnergy,
+		asleepEnergy: Math.max(0, fullEnergy - awakeEnergy),
+		berryTotal: stats.berryStrength,
+		skillTotal: stats.skillEnergy,
+		awakeBerry: awakeSplit.berry,
+		awakeSkill: awakeSplit.skill,
+		detailMap: getDailyIngredientDetailMapWithStrengthParameter(
+			item,
+			helpParameter,
+			clamped,
+		),
+		awakeDetailMap: getDailyIngredientAwakeDetailMap(
+			item,
+			helpParameter,
+			clamped,
+		),
+	};
+	cache?.set(cacheKey, data);
+	return data;
+}
+
+/**
+ * おてぼ有効人数の重みで混合した要員生産データ。重みが1つの
+ * 人数に集中している場合はその人数のデータをそのまま返す
+ * （従来の隊内人数だけの計算と完全に一致させるため）。
+ */
+function crewMemberProductionData(
+	item: PokemonBoxItem,
+	helpParameter: StrengthParameter,
+	weights: HelpingBonusCountWeights,
+	cache?: CrewMemberDataCache,
+): CrewMemberProductionData {
+	const entries = [...weights.entries()].filter(
+		([, weight]) => weight > 0,
+	);
+	if (entries.length === 0) {
+		return crewMemberProductionDataAtCount(item, helpParameter, 0, cache);
+	}
+	if (entries.length === 1 && Math.abs(entries[0]![1] - 1) <= 1e-12) {
+		return crewMemberProductionDataAtCount(
+			item,
+			helpParameter,
+			entries[0]![0],
+			cache,
+		);
+	}
+	const totalWeight = entries.reduce((sum, [, weight]) => sum + weight, 0);
+	const parts = entries.map(([count, weight]) => ({
+		data: crewMemberProductionDataAtCount(item, helpParameter, count, cache),
+		weight: weight / totalWeight,
+	}));
+	const sum = (
+		pick: (data: CrewMemberProductionData) => number,
+	): number =>
+		parts.reduce((acc, part) => acc + pick(part.data) * part.weight, 0);
+	return {
+		awakeRate: sum((data) => data.awakeRate),
+		asleepRate: sum((data) => data.asleepRate),
+		skillCount: sum((data) => data.skillCount),
+		awakeSkillCount: sum((data) => data.awakeSkillCount),
+		fullEnergy: sum((data) => data.fullEnergy),
+		awakeEnergy: sum((data) => data.awakeEnergy),
+		asleepEnergy: sum((data) => data.asleepEnergy),
+		berryTotal: sum((data) => data.berryTotal),
+		skillTotal: sum((data) => data.skillTotal),
+		awakeBerry: sum((data) => data.awakeBerry),
+		awakeSkill: sum((data) => data.awakeSkill),
+		detailMap: mixIngredientDetailMaps(
+			parts.map((part) => ({ map: part.data.detailMap, weight: part.weight })),
+		),
+		awakeDetailMap: mixIngredientDetailMaps(
+			parts.map((part) => ({
+				map: part.data.awakeDetailMap,
+				weight: part.weight,
+			})),
+		),
+	};
+}
+
+/** 期待所持者数 k（小数可）から人数ごとの重みを作る（上限4）。 */
+function helpingBonusWeightsForExpectedCount(
+	expectedCount: number,
+): HelpingBonusCountWeights {
+	const clamped = Math.max(0, Math.min(4, expectedCount));
+	const lower = Math.floor(clamped);
+	const fraction = clamped - lower;
+	if (fraction <= 1e-12 || lower >= 4) {
+		return new Map([[Math.min(4, lower), 1]]);
+	}
+	return new Map([
+		[lower, 1 - fraction],
+		[lower + 1, fraction],
+	]);
+}
+
+/**
+ * すきま隊の期待所持者数 k。フィールド5枠＝すきま隊メンバー
+ * 本人＋相方（すきま隊のもう1枠、いる場合）＋残り枠は
+ * 本隊＋連隊のメンバーを稼働時間で重み付け平均した仮想
+ * メンバー、とみなす：
+ *   k = すきま隊内の所持者数
+ *     ＋ 仮想枠数 ×（本隊＋連隊の稼働時間に占める所持者の割合）
+ * 上限4で頭打ち。夜間隊は寝時間の別チームなので母集団に
+ * 入れない（呼び出し側で除く）。
+ */
+export function fillerHelpingBonusExpectedCount(args: {
+	/** すきま隊メンバー（最大2匹）。 */
+	fillerItems: readonly PokemonBoxItem[];
+	/** 本隊＋連隊のメンバーと稼働時間（仮想メンバーの母集団）。 */
+	pool: readonly { item: PokemonBoxItem; hours: number }[];
+}): number {
+	const realHolders = args.fillerItems.filter(
+		(item) => item.iv.hasHelpingBonusInActiveSubSkills,
+	).length;
+	const virtualSlots = Math.max(0, 5 - args.fillerItems.length);
+	let totalHours = 0;
+	let holderHours = 0;
+	for (const entry of args.pool) {
+		if (!(entry.hours > 0)) {
+			continue;
+		}
+		totalHours += entry.hours;
+		if (entry.item.iv.hasHelpingBonusInActiveSubSkills) {
+			holderHours += entry.hours;
+		}
+	}
+	const share = totalHours > 0 ? holderHours / totalHours : 0;
+	return Math.min(4, realHolders + virtualSlots * share);
+}
+
+/**
  * 稼働時間 hours を「起きている時間帯の使用時間」と「寝ている
  * 時間帯の使用時間」に分ける。24時間までは従来どおり、起きて
  * いる時間帯から先に使う。24時間を超えた分は1日のパターンを
@@ -3069,7 +3283,7 @@ function crewHelpingBonusEffect(
  * 按分が破綻しないための一般化で、24時間以下では従来の
  * min / max の計算と完全に一致する。
  */
-function splitWindowUsage(
+export function splitWindowUsage(
 	hours: number,
 	awakeHours: number,
 	asleepHours: number,
@@ -4034,6 +4248,17 @@ export function calculatePotCrewResult(args: {
 		total: number;
 		members: PotVigorCreditMember[];
 	};
+	/**
+	 * 連隊（鍋＋チャンス＋回復）の在籍時間の重なりから出した
+	 * メンバーごとのおてぼ重み。省略時は鍋隊内の所持者数だけ
+	 * で計算する（従来）。calculateSupportCrews が渡す。
+	 */
+	helpingBonusWeights?: ReadonlyMap<
+		PokemonBoxItem,
+		HelpingBonusCountWeights
+	>;
+	/** 要員生産データのキャッシュ（同じおてつだい条件で使い回す）。 */
+	memberDataCache?: CrewMemberDataCache;
 }): PotCrewResult {
 	const { recipe, mealCount, baseCapacity, isGoodCampTicketSet, crew } =
 		args;
@@ -4151,59 +4376,23 @@ export function calculatePotCrewResult(args: {
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 	const dayHours = awakeHours + asleepHours;
 	// メンバーごとの発動レート（回/時）とエナジー基礎値。
-	// おてつだいボーナスはクルー内の所持者数で数える（クルーは
-	// 独立した参考枠組みで、本隊の人数は持ち込まない・持ち出さ
-	// ない）。要員は全員が [0, T] を一緒に働くモデルなので、
-	// 在籍時間の重なりは完全で、人数の按分は不要。
+	// おてつだいボーナスは連隊（鍋＋チャンス＋回復）の在籍
+	// 時間の重なりで数える（重みが渡された場合）。渡されない
+	// 場合は従来どおり鍋隊内の所持者数だけ（本隊の人数は
+	// 持ち込まない）。
 	const crewHelpBonusCount = countTeamHelpingBonus(
 		eligible.map((entry) => entry.item),
 	);
-	const memberData = eligible.map((entry) => {
-		const stats = getMemberSkillStats(
+	const memberData = eligible.map((entry) => ({
+		...entry,
+		...crewMemberProductionData(
 			entry.item,
 			helpParameter,
-			crewHelpBonusCount,
-		);
-		const awakeCount = getMemberAwakeSkillCount(
-			entry.item,
-			helpParameter,
-			crewHelpBonusCount,
-		);
-		const asleepCount = Math.max(0, stats.skillCount - awakeCount);
-		const fullEnergy = stats.berryStrength + stats.skillEnergy;
-		const awakeEnergy = getMemberAwakeEnergy(
-			entry.item,
-			helpParameter,
-			crewHelpBonusCount,
-		);
-		const awakeSplit = getMemberAwakeEnergySplit(
-			entry.item,
-			helpParameter,
-			crewHelpBonusCount,
-		);
-		return {
-			...entry,
-			awakeRate: awakeHours > 0 ? awakeCount / awakeHours : 0,
-			asleepRate: asleepHours > 0 ? asleepCount / asleepHours : 0,
-			fullEnergy,
-			awakeEnergy,
-			asleepEnergy: Math.max(0, fullEnergy - awakeEnergy),
-			berryTotal: stats.berryStrength,
-			skillTotal: stats.skillEnergy,
-			awakeBerry: awakeSplit.berry,
-			awakeSkill: awakeSplit.skill,
-			detailMap: getDailyIngredientDetailMapWithStrengthParameter(
-				entry.item,
-				helpParameter,
-				crewHelpBonusCount,
-			),
-			awakeDetailMap: getDailyIngredientAwakeDetailMap(
-				entry.item,
-				helpParameter,
-				crewHelpBonusCount,
-			),
-		};
-	});
+			args.helpingBonusWeights?.get(entry.item) ??
+				new Map([[crewHelpBonusCount, 1]]),
+			args.memberDataCache,
+		),
+	}));
 	const activationsAt = (
 		data: (typeof memberData)[number],
 		hours: number,
@@ -4799,6 +4988,17 @@ export function calculateChanceCrewResult(args: {
 	 * チャンス要員の目標・稼働時間の決め方は変えない。
 	 */
 	nightTeamChance?: readonly MainTeamChanceSource[];
+	/**
+	 * 連隊（鍋＋チャンス＋回復）の在籍時間の重なりから出した
+	 * メンバーごとのおてぼ重み。省略時はチャンス隊内の
+	 * 所持者数だけで計算する（従来）。
+	 */
+	helpingBonusWeights?: ReadonlyMap<
+		PokemonBoxItem,
+		HelpingBonusCountWeights
+	>;
+	/** 要員生産データのキャッシュ（同じおてつだい条件で使い回す）。 */
+	memberDataCache?: CrewMemberDataCache;
 }): ChanceCrewResult {
 	const { finalEnergy, crew, helpParameter } = args;
 	const target = clampChanceTargetActivations(args.targetActivations);
@@ -4993,58 +5193,22 @@ export function calculateChanceCrewResult(args: {
 		};
 	}
 	// メンバーごとの発動レート（回/時）とエナジー基礎値。
-	// おてつだいボーナスは鍋要員と同じく、クルー内の所持者数で
-	// 数える（本隊の人数は持ち込まない）。要員は全員が [0, T] を
-	// 一緒に働くため、在籍時間の重なりは完全で按分は不要。
+	// おてつだいボーナスは連隊（鍋＋チャンス＋回復）の在籍
+	// 時間の重なりで数える（重みが渡された場合）。渡されない
+	// 場合は従来どおりチャンス隊内の所持者数だけ。
 	const crewHelpBonusCount = countTeamHelpingBonus(
 		eligible.map((entry) => entry.item),
 	);
-	const memberData = eligible.map((entry) => {
-		const stats = getMemberSkillStats(
+	const memberData = eligible.map((entry) => ({
+		...entry,
+		...crewMemberProductionData(
 			entry.item,
 			helpParameter,
-			crewHelpBonusCount,
-		);
-		const awakeCount = getMemberAwakeSkillCount(
-			entry.item,
-			helpParameter,
-			crewHelpBonusCount,
-		);
-		const asleepCount = Math.max(0, stats.skillCount - awakeCount);
-		const fullEnergy = stats.berryStrength + stats.skillEnergy;
-		const awakeEnergy = getMemberAwakeEnergy(
-			entry.item,
-			helpParameter,
-			crewHelpBonusCount,
-		);
-		const awakeSplit = getMemberAwakeEnergySplit(
-			entry.item,
-			helpParameter,
-			crewHelpBonusCount,
-		);
-		return {
-			...entry,
-			awakeRate: awakeHours > 0 ? awakeCount / awakeHours : 0,
-			asleepRate: asleepHours > 0 ? asleepCount / asleepHours : 0,
-			fullEnergy,
-			awakeEnergy,
-			asleepEnergy: Math.max(0, fullEnergy - awakeEnergy),
-			berryTotal: stats.berryStrength,
-			skillTotal: stats.skillEnergy,
-			awakeBerry: awakeSplit.berry,
-			awakeSkill: awakeSplit.skill,
-			detailMap: getDailyIngredientDetailMapWithStrengthParameter(
-				entry.item,
-				helpParameter,
-				crewHelpBonusCount,
-			),
-			awakeDetailMap: getDailyIngredientAwakeDetailMap(
-				entry.item,
-				helpParameter,
-				crewHelpBonusCount,
-			),
-		};
-	});
+			args.helpingBonusWeights?.get(entry.item) ??
+				new Map([[crewHelpBonusCount, 1]]),
+			args.memberDataCache,
+		),
+	}));
 	const activationsAt = (
 		data: (typeof memberData)[number],
 		hours: number,
@@ -5546,6 +5710,11 @@ export type VigorFillerFaceInput = {
 	usedDaysExcludingMainAndVigor: number;
 	/** レシピ側の計算条件（すきま隊の採用モード判定用）。 */
 	dishParameter?: StrengthParameter;
+	/**
+	 * すきま隊の期待所持者数（充当順・モード判定を表示計算と
+	 * 揃えるため）。省略時はすきま隊内の所持者数だけ。
+	 */
+	helpingBonusExpectedCount?: number;
 };
 
 /**
@@ -5750,7 +5919,7 @@ export type VigorPotCreditMember = {
  * 回復要員がまかなう。要員は下限ごとに別々に解く（必要時間
  * T が下限で変わるため）。
  *
- * 回復要員：最大2匹、全員0時間目から同時に働き、合計の
+ * 回復要員：1匹だけ（鍋2枠＋チャンス2枠＋回復1枠の連隊で最大5枠に収めるため）。0時間目から働き、合計の
  * 回復ポイントが残りに到達した時点で全員が抜ける（全員
  * 同じ時間 T。発動レートは鍋要員と同じ区分線形で、
  * おてつだいボーナス0・現在の設定の独立した参考枠組み）。
@@ -5807,7 +5976,7 @@ export function calculateVigorMaintenanceResult(args: {
 	finalEnergy: number;
 	/** 現在のおてつだい条件（シナリオの土台と回復要員の基礎値に使う）。 */
 	helpParameter: StrengthParameter;
-	/** 回復要員（最大2匹。対象外のポケモンはここで落とす）。 */
+	/** 回復要員（1匹だけ。対象外のポケモンはここで落とす）。 */
 	crew: PokemonBoxItem[];
 	/**
 	 * 鍋隊からの回復クレジット（鍋隊にいるマイナス等が、鍋隊の
@@ -5866,6 +6035,18 @@ export function calculateVigorMaintenanceResult(args: {
 	 * （不足扱い）。省略時は従来どおり上限なし。
 	 */
 	mainWorkDaysCap?: number;
+	/**
+	 * 連隊（鍋＋チャンス＋回復）の在籍時間の重なりから出した
+	 * 回復要員のおてぼ重み。省略時は回復隊内の所持者数だけ
+	 * で計算する（従来）。95維持の稼働で決めた重みを61維持
+	 * にも使う（鍋・チャンスの数字がシナリオ共通のため）。
+	 */
+	helpingBonusWeights?: ReadonlyMap<
+		PokemonBoxItem,
+		HelpingBonusCountWeights
+	>;
+	/** 要員生産データのキャッシュ（同じおてつだい条件で使い回す）。 */
+	memberDataCache?: CrewMemberDataCache;
 }): VigorMaintenanceResult {
 	const { team, recipe, mealCount, helpParameter } = args;
 	const emptyMain: VigorScenarioMain = {
@@ -6613,12 +6794,26 @@ export function calculateVigorMaintenanceResult(args: {
 				entry.info !== null,
 		)
 		.slice(0, VIGOR_TEAM_SIZE);
-	// おてつだいボーナスはクルー内の所持者数で数える（本隊の
-	// 人数は持ち込まない）。要員は全員が [0, T] を一緒に働く
-	// ため、在籍時間の重なりは完全で按分は不要。
+	// おてつだいボーナスは連隊（鍋＋チャンス＋回復）の在籍
+	// 時間の重なりで数える（重みが渡された場合）。渡されない
+	// 場合は従来どおり回復隊内の所持者数だけ（本隊の人数は
+	// 持ち込まない）。
 	const crewHelpBonusCount = countTeamHelpingBonus(
 		eligible.map((entry) => entry.item),
 	);
+	// 要員の生産データは下限・反復によらず同じなので、ここで
+	// 1回だけ作る（従来は solveCrew のたびに作り直していた）。
+	const crewMemberData = eligible.map(({ item, info }) => ({
+		item,
+		pointsPerActivation: vigorPointsPerActivation(info, teamSize, "crew"),
+		...crewMemberProductionData(
+			item,
+			helpParameter,
+			args.helpingBonusWeights?.get(item) ??
+				new Map([[crewHelpBonusCount, 1]]),
+			args.memberDataCache,
+		),
+	}));
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 	const dayHours = awakeHours + asleepHours;
 	const solveCrew = (
@@ -6669,57 +6864,7 @@ export function calculateVigorMaintenanceResult(args: {
 				crewTotalReferenceEnergy: 0,
 			};
 		}
-		const memberData = eligible.map(({ item, info }) => {
-			const stats = getMemberSkillStats(
-				item,
-				helpParameter,
-				crewHelpBonusCount,
-			);
-			const awakeCount = getMemberAwakeSkillCount(
-				item,
-				helpParameter,
-				crewHelpBonusCount,
-			);
-			const asleepCount = Math.max(0, stats.skillCount - awakeCount);
-			const fullEnergy = stats.berryStrength + stats.skillEnergy;
-			const awakeEnergy = getMemberAwakeEnergy(
-				item,
-				helpParameter,
-				crewHelpBonusCount,
-			);
-			const awakeSplit = getMemberAwakeEnergySplit(
-				item,
-				helpParameter,
-				crewHelpBonusCount,
-			);
-			return {
-				item,
-				pointsPerActivation: vigorPointsPerActivation(
-					info,
-					teamSize,
-					"crew",
-				),
-				awakeRate: awakeHours > 0 ? awakeCount / awakeHours : 0,
-				asleepRate: asleepHours > 0 ? asleepCount / asleepHours : 0,
-				fullEnergy,
-				awakeEnergy,
-				asleepEnergy: Math.max(0, fullEnergy - awakeEnergy),
-				berryTotal: stats.berryStrength,
-				skillTotal: stats.skillEnergy,
-				awakeBerry: awakeSplit.berry,
-				awakeSkill: awakeSplit.skill,
-				detailMap: getDailyIngredientDetailMapWithStrengthParameter(
-					item,
-					helpParameter,
-					crewHelpBonusCount,
-				),
-				awakeDetailMap: getDailyIngredientAwakeDetailMap(
-					item,
-					helpParameter,
-					crewHelpBonusCount,
-				),
-			};
-		});
+		const memberData = crewMemberData;
 		const pointsAt = (hours: number): number =>
 			memberData.reduce(
 				(sum, data) =>
@@ -6886,6 +7031,9 @@ export function calculateVigorMaintenanceResult(args: {
 								crew: args.fillerFace.crew,
 								helpParameter,
 								dishParameter: args.fillerFace.dishParameter,
+								helpingBonusExpectedCount:
+									args.fillerFace.helpingBonusExpectedCount,
+								memberDataCache: args.memberDataCache,
 							}).members.map((member) => ({
 								item: member.item,
 								days: member.hours / 24,
@@ -7018,10 +7166,11 @@ export function calculatePotVigorPair(args: {
 	// 要員1匹の、T 時間働いたときの推定発動回数（期待値）。
 	// 鍋・回復どちらの枠とも同じ区分線形レート（起きている
 	// 時間帯／寝ている時間帯）で按分する。
-	// 発動回数の按分にも、各隊の中のおてつだいボーナス人数を
-	// 反映する（クレジット元の隊の人数で数え、相手の隊の人数は
-	// 持ち込まない）。鍋隊の人数は鍋隊の働くメンバー（potBase
-	// の members）から、回復隊の人数は95維持の回復隊から数える。
+	// 発動回数の按分にもおてつだいボーナスを反映する。連隊の
+	// 重みが渡されている場合はそのレートで、渡されていない
+	// 場合はクレジット元の隊の中の所持者数で数える（鍋隊の
+	// 人数は鍋隊の働くメンバー（potBase の members）から、
+	// 回復隊の人数は95維持の回復隊から数える）。
 	const potCrewHelpBonusCount = countTeamHelpingBonus(
 		potBase.members.map((member) => member.item),
 	);
@@ -7031,23 +7180,20 @@ export function calculatePotVigorPair(args: {
 	const activationsAt = (
 		item: PokemonBoxItem,
 		hours: number,
-		helpBonusCount: number,
+		weights: HelpingBonusCountWeights,
 	): number => {
 		if (hours <= 0) {
 			return 0;
 		}
-		const stats = getMemberSkillStats(item, helpParameter, helpBonusCount);
-		const awakeCount = getMemberAwakeSkillCount(
+		const data = crewMemberProductionData(
 			item,
 			helpParameter,
-			helpBonusCount,
+			weights,
+			args.pot.memberDataCache ?? args.vigor.memberDataCache,
 		);
-		const asleepCount = Math.max(0, stats.skillCount - awakeCount);
-		const awakeRate = awakeHours > 0 ? awakeCount / awakeHours : 0;
-		const asleepRate = asleepHours > 0 ? asleepCount / asleepHours : 0;
 		return (
-			awakeRate * Math.min(hours, awakeHours) +
-			asleepRate * Math.max(0, hours - awakeHours)
+			data.awakeRate * Math.min(hours, awakeHours) +
+			data.asleepRate * Math.max(0, hours - awakeHours)
 		);
 	};
 	// 鍋隊 → 元気維持：鍋隊メンバーの元気回復の副成分を、
@@ -7062,7 +7208,8 @@ export function calculatePotVigorPair(args: {
 		const activations = activationsAt(
 			member.item,
 			potHours,
-			potCrewHelpBonusCount,
+			args.pot.helpingBonusWeights?.get(member.item) ??
+				new Map([[potCrewHelpBonusCount, 1]]),
 		);
 		if (activations <= 0) {
 			continue;
@@ -7097,7 +7244,8 @@ export function calculatePotVigorPair(args: {
 			const activations = activationsAt(
 				member.item,
 				vigorHours,
-				vigorCrewHelpBonusCount,
+				args.vigor.helpingBonusWeights?.get(member.item) ??
+					new Map([[vigorCrewHelpBonusCount, 1]]),
 			);
 			if (activations <= 0) {
 				continue;
@@ -7191,6 +7339,326 @@ export function applySurplusWorkCredit(args: {
 			args.otherFaceWorkDays ?? args.vigor.otherFaceWorkDays,
 		fillerFace: args.fillerFace ?? args.vigor.fillerFace,
 	});
+}
+
+/** 連隊（鍋＋チャンス＋回復）の計算結果一式。 */
+export type SupportCrewsResult = {
+	potResult: PotCrewResult;
+	chanceResult: ChanceCrewResult;
+	/** マイナス稼働クレジット適用後の元気維持結果。 */
+	vigorResult: VigorMaintenanceResult;
+	/** クレジット適用前（鍋⇔回復の相互クレジット確定直後）の結果。 */
+	vigorBaseResult: VigorMaintenanceResult;
+	/**
+	 * 連隊メンバーと稼働時間（95維持基準。すきま隊の期待
+	 * 所持者数の母集団や顔ぶれの材料に使う）。
+	 */
+	supportMembers: {
+		role: SupportCrewRole;
+		item: PokemonBoxItem;
+		hours: number;
+	}[];
+	/** 連隊おてぼの反復回数（1なら反復なし＝従来計算）。 */
+	iterations: number;
+};
+
+/**
+ * 連隊（鍋隊2枠＋チャンス隊2枠＋回復隊1枠＝最大5枠）の
+ * おてつだいボーナスを、本隊と同じ「在籍時間の重なり」
+ * モデルで計算する入口。
+ *
+ * 各隊の稼働時間 T は生産レートで決まり、レートは連隊内の
+ * 所持者が働いている時間の重なりで決まるため、反復で解く：
+ * 1回目は従来どおり隊内の所持者数だけで解き、その稼働時間
+ * から連隊の重なり（メンバーごとの有効人数の重み）を出して
+ * 解き直す。稼働時間と重みの変化が十分小さくなったら打ち
+ * 切る（最大5回）。連隊内に所持者がいない場合や、重みが
+ * 隊内人数と一致する場合は1回で終わり、従来の計算と完全に
+ * 一致する。本隊・夜間隊との間ではおてぼは効かない
+ * （本隊は本隊内、夜間隊は夜間隊内）。
+ *
+ * 回復隊の重みは95維持の稼働で決め、61維持にも同じ重みを
+ * 使う（鍋・チャンスの数字がシナリオ共通のため）。
+ * 同一個体が連隊内の複数隊にいる場合は、各隊の区間で
+ * それぞれ在席として数える（所持者なら各区間で1人分。
+ * 上限4は区間ごとに適用）。
+ *
+ * すきま隊の顔ぶれ（fillerFace）の期待所持者数は、本隊の
+ * 稼働（mainWorkHours）と連隊の稼働からここで確定して
+ * 元気維持の最終計算に渡す（充当順・モード判定を表示計算と
+ * 揃えるため）。
+ */
+export function calculateSupportCrews(args: {
+	pot: Omit<
+		Parameters<typeof calculatePotCrewResult>[0],
+		"helpingBonusWeights" | "memberDataCache"
+	>;
+	chance: Omit<
+		Parameters<typeof calculateChanceCrewResult>[0],
+		"potTeamChance" | "helpingBonusWeights" | "memberDataCache"
+	>;
+	vigor: Omit<
+		Parameters<typeof calculateVigorMaintenanceResult>[0],
+		"helpingBonusWeights" | "memberDataCache" | "fillerFace"
+	>;
+	/**
+	 * 鍋・チャンス以外のマイナス稼働クレジット対象（夜間隊の
+	 * 要員結果など）。鍋・チャンス分はここで加える。
+	 */
+	extraSurplusMembers?: readonly { ingredients: CollectedIngredient[] }[];
+	/**
+	 * 鍋・チャンス以外の顔ぶれの稼働日数（夜間隊など）。
+	 * 鍋・チャンス分はここで加える。
+	 */
+	extraFaceWorkDays?: readonly VigorFaceWorkDay[];
+	/**
+	 * すきま隊の顔ぶれ（期待所持者数と鍋・チャンスの使用日数は
+	 * ここで確定する。extraUsedDays は夜間隊の使用日数）。
+	 */
+	fillerFace?: Omit<
+		VigorFillerFaceInput,
+		"helpingBonusExpectedCount" | "usedDaysExcludingMainAndVigor"
+	> & { extraUsedDays?: number };
+	/** 本隊メンバーの稼働時間（すきま隊の期待所持者数の母集団）。 */
+	mainWorkHours?: readonly { item: PokemonBoxItem; hours: number }[];
+	/** 要員生産データのキャッシュ（同じおてつだい条件で使い回す）。 */
+	memberDataCache?: CrewMemberDataCache;
+}): SupportCrewsResult {
+	const memberDataCache = args.memberDataCache ?? new Map();
+	// 連隊の対象メンバー（各隊の対象スキル持ち・枠数まで）。
+	// 各隊の結果関数の eligible の切り出しと同じ規則。
+	const eligibleByRole: Record<SupportCrewRole, PokemonBoxItem[]> = {
+		pot: args.pot.crew
+			.filter((item) => getPotExpansionAmount(item) !== null)
+			.slice(0, POT_TEAM_SIZE),
+		chance: args.chance.crew
+			.filter((item) => getChanceCrewAmount(item) !== null)
+			.slice(0, CHANCE_TEAM_SIZE),
+		vigor: args.vigor.crew
+			.filter((item) => getVigorRecoveryInfo(item) !== null)
+			.slice(0, VIGOR_TEAM_SIZE),
+	};
+	const roles: SupportCrewRole[] = ["pot", "chance", "vigor"];
+	const hasHolder = roles.some((role) =>
+		eligibleByRole[role].some(
+			(item) => item.iv.hasHelpingBonusInActiveSubSkills,
+		),
+	);
+	// 隊内人数だけの重み（1回目・従来計算）。
+	const ownWeights = (): SupportHelpingBonusWeights => {
+		const weights: SupportHelpingBonusWeights = {};
+		for (const role of roles) {
+			const count = countTeamHelpingBonus(eligibleByRole[role]);
+			weights[role] = new Map(
+				eligibleByRole[role].map((item) => [
+					item,
+					new Map([[count, 1]]),
+				]),
+			);
+		}
+		return weights;
+	};
+	type PassResult = Omit<SupportCrewsResult, "iterations">;
+	// full=false の途中パスでは、あまり食材のマイナス稼働
+	// クレジット（元気維持の解き直し）を省き、稼働時間の
+	// 推定だけを行う（最終パスで必ず full にする）。
+	const runPass = (
+		weights: SupportHelpingBonusWeights,
+		full: boolean,
+	): PassResult => {
+		const vigorArgs = {
+			...args.vigor,
+			helpingBonusWeights: weights.vigor,
+			memberDataCache,
+		};
+		const { potResult, vigorResult: vigorBaseResult } =
+			calculatePotVigorPair({
+				pot: {
+					...args.pot,
+					helpingBonusWeights: weights.pot,
+					memberDataCache,
+				},
+				vigor: vigorArgs,
+			});
+		const chanceResult = calculateChanceCrewResult({
+			...args.chance,
+			potTeamChance: potResult.mysticalFireChanceSources,
+			helpingBonusWeights: weights.chance,
+			memberDataCache,
+		});
+		const supportMembers: SupportCrewsResult["supportMembers"] = [
+			...potResult.members.map((member) => ({
+				role: "pot" as const,
+				item: member.item,
+				hours: member.hours,
+			})),
+			...chanceResult.members.map((member) => ({
+				role: "chance" as const,
+				item: member.item,
+				hours: member.hours,
+			})),
+			...(vigorBaseResult.hasTeam
+				? vigorBaseResult.maintain95.crew.map((member) => ({
+						role: "vigor" as const,
+						item: member.item,
+						hours: member.hours,
+					}))
+				: []),
+		];
+		const vigorResult = full
+			? applySurplusWorkCredit({
+			vigor: vigorArgs,
+			vigorResult: vigorBaseResult,
+			otherCrewSurplusMembers: [
+				...potResult.members,
+				...chanceResult.members,
+				...(args.extraSurplusMembers ?? []),
+			],
+			otherFaceWorkDays: [
+				...potResult.members.map((member) => ({
+					item: member.item,
+					days: member.hours / 24,
+				})),
+				...chanceResult.members.map((member) => ({
+					item: member.item,
+					days: member.hours / 24,
+				})),
+				...(args.extraFaceWorkDays ?? []),
+			],
+			fillerFace:
+				args.fillerFace === undefined
+					? undefined
+					: {
+							crew: args.fillerFace.crew,
+							dishParameter: args.fillerFace.dishParameter,
+							usedDaysExcludingMainAndVigor:
+								potResult.members.reduce(
+									(sum, member) => sum + member.hours,
+									0,
+								) /
+									24 +
+								chanceResult.totalCrewHours / 24 +
+								(args.fillerFace.extraUsedDays ?? 0),
+							helpingBonusExpectedCount:
+								fillerHelpingBonusExpectedCount({
+									fillerItems: args.fillerFace.crew.map(
+										(entry) =>
+											entry instanceof PokemonBoxItem
+												? entry
+												: entry.item,
+									),
+									pool: [
+										...(args.mainWorkHours ?? []),
+										...supportMembers,
+									],
+								}),
+						},
+				})
+			: vigorBaseResult;
+		return {
+			potResult,
+			chanceResult,
+			vigorResult,
+			vigorBaseResult,
+			supportMembers,
+		};
+	};
+	// 連隊の稼働時間から、メンバーごとの有効人数の重みを出す
+	// （本隊の helpingBonusWeightsByCount と同じ区間分割。
+	// 稼働0のメンバーはフル人数に倒すが、生産は稼働0で消える）。
+	const weightsFromHours = (
+		supportMembers: SupportCrewsResult["supportMembers"],
+	): SupportHelpingBonusWeights => {
+		const hoursList = supportMembers.map((member) => member.hours);
+		const holderIndexes = supportMembers.flatMap((member, index) =>
+			member.item.iv.hasHelpingBonusInActiveSubSkills ? [index] : [],
+		);
+		const fullCount = Math.min(4, holderIndexes.length);
+		const weightsList = helpingBonusWeightsByCount(
+			hoursList,
+			holderIndexes,
+			fullCount,
+		);
+		const weights: SupportHelpingBonusWeights = {};
+		supportMembers.forEach((member, index) => {
+			let byRole = weights[member.role] as
+				| Map<PokemonBoxItem, HelpingBonusCountWeights>
+				| undefined;
+			if (byRole === undefined) {
+				byRole = new Map();
+				weights[member.role] = byRole;
+			}
+			byRole.set(member.item, weightsList[index]!);
+		});
+		return weights;
+	};
+	const weightsDifference = (
+		a: SupportHelpingBonusWeights,
+		b: SupportHelpingBonusWeights,
+	): number => {
+		let max = 0;
+		for (const role of roles) {
+			for (const item of eligibleByRole[role]) {
+				const weightsA = a[role]?.get(item);
+				const weightsB = b[role]?.get(item);
+				const counts = new Set([
+					...(weightsA?.keys() ?? []),
+					...(weightsB?.keys() ?? []),
+				]);
+				for (const count of counts) {
+					max = Math.max(
+						max,
+						Math.abs(
+							(weightsA?.get(count) ?? 0) -
+								(weightsB?.get(count) ?? 0),
+						),
+					);
+				}
+			}
+		}
+		return max;
+	};
+	let appliedWeights = ownWeights();
+	let result = runPass(appliedWeights, !hasHolder);
+	let full = !hasHolder;
+	let iterations = 1;
+	if (!hasHolder) {
+		return { ...result, iterations };
+	}
+	const MAX_ITERATIONS = 5;
+	while (iterations < MAX_ITERATIONS) {
+		const targetWeights = weightsFromHours(result.supportMembers);
+		if (weightsDifference(appliedWeights, targetWeights) <= 1e-9) {
+			break;
+		}
+		const previousHours = result.supportMembers.map(
+			(member) => member.hours,
+		);
+		appliedWeights = targetWeights;
+		iterations += 1;
+		full = iterations >= MAX_ITERATIONS;
+		result = runPass(appliedWeights, full);
+		// 稼働時間の変化が十分小さい場合は打ち切る（重みの
+		// 変化も次回判定でほぼ止まる）。
+		const hoursChange = Math.max(
+			0,
+			...result.supportMembers.map((member, index) => {
+				const previous = previousHours[index] ?? 0;
+				return previous > 0
+					? Math.abs(member.hours - previous) / previous
+					: Math.abs(member.hours - previous);
+			}),
+		);
+		if (hoursChange < 0.001) {
+			break;
+		}
+	}
+	if (!full) {
+		// 最終パス：確定した重みでマイナス稼働クレジットまで
+		// 含めて解き直す（稼働時間は途中パスと一致する）。
+		result = runPass(appliedWeights, true);
+	}
+	return { ...result, iterations };
 }
 
 /** すきま隊計算への入力（枠番号と枠ごとのモード選択つき）。 */
@@ -7302,8 +7770,10 @@ export type FillerCrewResult = {
  *     の式に倣ってフィールドボーナスとイベントの料理
  *     ボーナスは合計にかかるため、その倍率を掛けた分を
  *     この要員のエナジーとする。
- * - おてつだいボーナスは他の要員枠と同じく、クルー内の
- *   所持者数で数えて適用する（本隊の人数は持ち込まない）。
+ * - おてつだいボーナスは、残りの枠が本隊＋連隊のメンバーで
+ *   埋まっている前提の期待所持者数で適用する（呼び出し側が
+ *   fillerHelpingBonusExpectedCount で渡す。渡されない場合は
+ *   すきま隊内の所持者数だけ）。
  *   独立した参考枠組みで、見出しの数字・供給には一切
  *   入らない（すきま隊の要員の自動選択には、自動で選ばれる
  *   モードのエナジーレートが selectRecipeCrews の物差しとして
@@ -7328,6 +7798,15 @@ export function calculateFillerCrewResult(args: {
 	 * 倍率なし（フィールドボーナス0・イベントなし相当）。
 	 */
 	dishParameter?: StrengthParameter;
+	/**
+	 * すきま隊の期待所持者数 k（小数可。fillerHelpingBonus
+	 * ExpectedCount で本隊＋連隊の稼働時間から出す）。渡すと
+	 * その人数でおてぼを適用する。省略時は従来どおり
+	 * すきま隊内の所持者数だけ。
+	 */
+	helpingBonusExpectedCount?: number;
+	/** 要員生産データのキャッシュ（同じおてつだい条件で使い回す）。 */
+	memberDataCache?: CrewMemberDataCache;
 }): FillerCrewResult {
 	const inputs: Required<FillerCrewMemberInput>[] = args.crew
 		.slice(0, FILLER_TEAM_SIZE)
@@ -7348,13 +7827,21 @@ export function calculateFillerCrewResult(args: {
 							DEFAULT_FILLER_MODE_SELECTION,
 					},
 		);
-	// おてつだいボーナスはクルー内の所持者数で数える（本隊の
-	// 人数は持ち込まない）。すきま隊の要員は余り時間を順に埋める
-	// モデルだが、ボーナスは隊として一緒にいる前提で全員に
-	// 人数分を適用する（他の要員枠と同じ扱い）。
+	// おてつだいボーナスは、すきま隊メンバーがフィールドにいる
+	// 間、残りの枠が本隊＋連隊のメンバーで埋まっている前提の
+	// 期待所持者数で数える（helpingBonusExpectedCount が渡された
+	// 場合）。渡されない場合は従来どおりすきま隊内の所持者数
+	// だけ。要員は余り時間を順に埋めるモデルだが、ボーナスは
+	// 全員に同じ期待人数を適用する。
 	const crewHelpBonusCount = countTeamHelpingBonus(
 		inputs.map((input) => input.item),
 	);
+	const helpingBonusWeights: HelpingBonusCountWeights =
+		args.helpingBonusExpectedCount === undefined
+			? new Map([[crewHelpBonusCount, 1]])
+			: helpingBonusWeightsForExpectedCount(
+					args.helpingBonusExpectedCount,
+				);
 	const { remainingDays } = args;
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(
 		args.helpParameter,
@@ -7410,12 +7897,18 @@ export function calculateFillerCrewResult(args: {
 			// いつのまに育成：全部きのみ。スキル抽選もないので
 			// スキルエナジーは上乗せしない（本家同様）。
 			// 食材も集めない。
-			const { berryEnergy } = getSneakySnackingEnergy(
-				item,
-				args.helpParameter,
-				hours,
-				crewHelpBonusCount,
-			);
+			// 期待所持者数が小数のときは、人数ごとの値を重みで混ぜる。
+			let berryEnergy = 0;
+			for (const [count, weight] of helpingBonusWeights) {
+				berryEnergy +=
+					weight *
+					getSneakySnackingEnergy(
+						item,
+						args.helpParameter,
+						hours,
+						count,
+					).berryEnergy;
+			}
 			return {
 				...emptyEnergy(hours),
 				referenceEnergy: berryEnergy,
@@ -7425,47 +7918,25 @@ export function calculateFillerCrewResult(args: {
 		// モード "draw"：通常の抽選。きのみ＋スキルは参考
 		// エナジーの按分、食材は隙間食材として素のエナジー
 		// × 料理の倍率で数える。
-		const stats = getMemberSkillStats(
+		const data = crewMemberProductionData(
 			item,
 			args.helpParameter,
-			crewHelpBonusCount,
-		);
-		const awakeEnergy = getMemberAwakeEnergy(
-			item,
-			args.helpParameter,
-			crewHelpBonusCount,
+			helpingBonusWeights,
+			args.memberDataCache,
 		);
 		const berrySkillEnergy = prorate(
-			stats.berryStrength + stats.skillEnergy,
-			awakeEnergy,
+			data.fullEnergy,
+			data.awakeEnergy,
 			hours,
 		);
-		const awakeSplit = getMemberAwakeEnergySplit(
-			item,
-			args.helpParameter,
-			crewHelpBonusCount,
-		);
 		const split = splitProratedEnergy(
-			{
-				berryTotal: stats.berryStrength,
-				skillTotal: stats.skillEnergy,
-				awakeBerry: awakeSplit.berry,
-				awakeSkill: awakeSplit.skill,
-			},
+			data,
 			hours,
 			awakeHours,
 			asleepHours,
 		);
-		const detailDay = getDailyIngredientDetailMapWithStrengthParameter(
-			item,
-			args.helpParameter,
-			crewHelpBonusCount,
-		);
-		const detailAwake = getDailyIngredientAwakeDetailMap(
-			item,
-			args.helpParameter,
-			crewHelpBonusCount,
-		);
+		const detailDay = data.detailMap;
+		const detailAwake = data.awakeDetailMap;
 		let ingredientEnergy = 0;
 		const ingredients: CollectedIngredient[] = [];
 		const skillIngredients: CollectedIngredient[] = [];
@@ -7505,12 +7976,8 @@ export function calculateFillerCrewResult(args: {
 		skillIngredients.sort((a, b) => b.count - a.count);
 		const breakdown = getBerryBurstBreakdown(item, args.helpParameter);
 		const skillActivations = prorate(
-			stats.skillCount,
-			getMemberAwakeSkillCount(
-				item,
-				args.helpParameter,
-				crewHelpBonusCount,
-			),
+			data.skillCount,
+			data.awakeSkillCount,
 			hours,
 		);
 		const skillBerryCount =
@@ -7817,13 +8284,13 @@ export type AutoCrewCandidateRates = {
  * では単体＋ペアの組み合わせ評価を純粋な算術だけで行う
  * （ボックス100体規模でも重くならないための構成）。
  *
- * 発動レートはクルー内のおてつだいボーナス人数（0〜2。
- * クルーは最大2匹なので取りうるのはこの範囲）ごとに持つ。
+ * 発動レートはおてつだいボーナス人数（0〜4。連隊＝鍋＋
+ * チャンス＋回復の最大5枠で取りうる範囲）ごとに持つ。
  * 各隊の結果関数の内部計算と同じ基礎値
  * （getMemberSkillStats / getMemberAwakeSkillCount）から出す。
  */
 export type AutoCrewCandidates = {
-	/** 鍋隊の候補（対象スキル持ち）。rates はインデックス＝クルー内おてボ人数。 */
+	/** 鍋隊の候補（対象スキル持ち）。rates はインデックス＝おてボ人数。 */
 	pot: {
 		item: PokemonBoxItem;
 		/** 1回の発動の鍋拡張量。 */
@@ -7864,10 +8331,10 @@ export function prepareAutoCrewCandidates(args: {
 	const { items, helpParameter, dishParameter } = args;
 	const { awakeHours, asleepHours } = getAwakeAsleepWindow(helpParameter);
 	const dayHours = awakeHours + asleepHours;
-	// クルー内おてボ人数 0・1・2 のときの発動レート。
+	// おてボ人数 0〜4 のときの発動レート（連隊の人数まで）。
 	// 各隊の結果関数の memberData と同じ基礎値の取り方。
 	const ratesOf = (item: PokemonBoxItem): AutoCrewCandidateRates[] =>
-		[0, 1, 2].map((count) => {
+		[0, 1, 2, 3, 4].map((count) => {
 			const stats = getMemberSkillStats(item, helpParameter, count);
 			const awakeCount = getMemberAwakeSkillCount(
 				item,
@@ -7939,11 +8406,20 @@ export function prepareAutoCrewCandidates(args: {
 	return { pot, chance, vigor, filler };
 }
 
-/** 単体＋ペアの組み合わせ（候補の並び順を保つ）。 */
-function crewCombinations<T>(candidates: readonly T[]): T[][] {
+/**
+ * 単体＋ペアの組み合わせ（候補の並び順を保つ）。
+ * maxSize が1の隊（回復隊）では単体だけを返す。
+ */
+function crewCombinations<T>(
+	candidates: readonly T[],
+	maxSize: number = 2,
+): T[][] {
 	const combos: T[][] = [];
 	for (let i = 0; i < candidates.length; i++) {
 		combos.push([candidates[i]!]);
+	}
+	if (maxSize < 2) {
+		return combos;
 	}
 	for (let i = 0; i < candidates.length; i++) {
 		for (let j = i + 1; j < candidates.length; j++) {
@@ -7981,7 +8457,7 @@ function crewActivationsAt(
  * 3. 回復隊：主シナリオ（95維持）で、低下総量465から全隊の
  *    顔ぶれの無料分を引き、本隊の回復出力 M と鍋隊の回復
  *    クレジットを差し引いた残りの必要回復量を、最小の
- *    のべ人日でまかなう単体またはペア。候補自身の無料分も
+ *    のべ人日でまかなう1匹（回復隊は1枠）。候補自身の無料分も
  *    稼働に応じて数える。残りが0以下の場合は空。24時間でも
  *    届かない場合は不足ポイントが最小の組み合わせを選ぶ。
  *    すきま隊の顔ぶれは選定後に決まるため、すきま隊が
@@ -8058,9 +8534,11 @@ export function selectRecipeCrews(args: {
 			remainingShortfall: number;
 		} | null = null;
 		for (const combo of crewCombinations(candidates.pot)) {
+			// 連隊のうち後続の隊（チャンス・回復）はまだ決まって
+			// いないため、鍋隊内の所持者数だけで近似する。
 			const count = countTeamHelpingBonus(combo.map((c) => c.item));
 			const rates = combo.map(
-				(c) => c.rates[Math.min(count, 2)] ?? c.rates[0]!,
+				(c) => c.rates[Math.min(count, 4)] ?? c.rates[0]!,
 			);
 			const minAmount = Math.min(...combo.map((c) => c.amount));
 			const requiredActivations =
@@ -8194,9 +8672,16 @@ export function selectRecipeCrews(args: {
 			usedDays: number;
 		} | null = null;
 		for (const combo of crewCombinations(candidates.chance)) {
-			const count = countTeamHelpingBonus(combo.map((c) => c.item));
+			// 連隊の近似：決まっている鍋隊と候補の所持者合計で
+			// レートを読む（在籍時間の重なりは表示計算で正確に
+			// 扱う。回復隊はまだ決まっていない）。
+			const count =
+				countTeamHelpingBonus(potCrew) +
+				combo.filter(
+					(c) => c.item.iv.hasHelpingBonusInActiveSubSkills,
+				).length;
 			const rates = combo.map(
-				(c) => c.rates[Math.min(count, 2)] ?? c.rates[0]!,
+				(c) => c.rates[Math.min(count, 4)] ?? c.rates[0]!,
 			);
 			const combinedAt = (t: number) =>
 				rates.reduce(
@@ -8317,6 +8802,22 @@ export function selectRecipeCrews(args: {
 						})),
 						usedDaysExcludingMainAndVigor,
 						dishParameter: args.dishParameter,
+						// すきま隊の期待所持者数の近似（本隊＋鍋・
+						// チャンスの稼働。回復隊の稼働は未確定）。
+						helpingBonusExpectedCount:
+							fillerHelpingBonusExpectedCount({
+								fillerItems: fillerCrew,
+								pool: [
+									...team.map((item, index) => ({
+										item,
+										hours:
+											(mainResult.hoursByPokemon[index] ??
+												0),
+									})),
+									...potResult.members,
+									...(chanceResult?.members ?? []),
+								],
+							}),
 					},
 		dataCache: args.vigorDataCache,
 		maintain95Only: true,
@@ -8345,10 +8846,17 @@ export function selectRecipeCrews(args: {
 			crewDays: number;
 			remainingPoints: number;
 		} | null = null;
-		for (const combo of crewCombinations(candidates.vigor)) {
-			const count = countTeamHelpingBonus(combo.map((c) => c.item));
+		for (const combo of crewCombinations(candidates.vigor, VIGOR_TEAM_SIZE)) {
+			// 連隊の近似：鍋隊・チャンス隊・候補の所持者合計で
+			// レートを読む（在籍時間の重なりは表示計算で正確に扱う）。
+			const count =
+				countTeamHelpingBonus(potCrew) +
+				countTeamHelpingBonus(chanceCrew) +
+				combo.filter(
+					(c) => c.item.iv.hasHelpingBonusInActiveSubSkills,
+				).length;
 			const rates = combo.map(
-				(c) => c.rates[Math.min(count, 2)] ?? c.rates[0]!,
+				(c) => c.rates[Math.min(count, 4)] ?? c.rates[0]!,
 			);
 			const pointsAt = (t: number) =>
 				combo.reduce(
@@ -8484,10 +8992,39 @@ export function selectRecipeCrews(args: {
 			mainDays95 + usedDaysExcludingMainAndVigor + vigorDays;
 		const leftoverDays = Math.max(0, 5 - usedDays);
 		if (leftoverDays > 0) {
+			// 候補の24時間エナジーは自分1匹ぶんのおてぼ人数で
+			// 出ているため、期待所持者数の倍率で割り直して
+			// 順位付けする（表示計算の充当順に近づける近似）。
+			const fillerPool = [
+				...team.map((item, index) => ({
+					item,
+					hours: mainResult.hoursByPokemon[index] ?? 0,
+				})),
+				...potResult.members,
+				...(chanceResult?.members ?? []),
+				...vigorCredited.maintain95.crew,
+			];
+			const scaledEnergy = (candidate: {
+				item: PokemonBoxItem;
+				autoEnergyPerDay: number;
+			}): number => {
+				const ownCount = candidate.item.iv
+					.hasHelpingBonusInActiveSubSkills
+					? 1
+					: 0;
+				const expected = fillerHelpingBonusExpectedCount({
+					fillerItems: [candidate.item],
+					pool: fillerPool,
+				});
+				return (
+					(candidate.autoEnergyPerDay * (1 - 0.05 * ownCount)) /
+					(1 - 0.05 * expected)
+				);
+			};
 			fillerCrew = candidates.filler
 				.filter((candidate) => candidate.autoEnergyPerDay > 0)
 				.slice()
-				.sort((a, b) => b.autoEnergyPerDay - a.autoEnergyPerDay)
+				.sort((a, b) => scaledEnergy(b) - scaledEnergy(a))
 				.slice(0, FILLER_TEAM_SIZE)
 				.map((candidate) => candidate.item);
 			// 充当はエナジーレート順に最大1日ずつ（表示計算と同じ）。
@@ -8509,6 +9046,48 @@ export function selectRecipeCrews(args: {
 }
 
 /** 合計表の行の区分。 */
+/**
+ * 合計表の行効率を表示する実質稼働の下限（時間）。
+ * 実質稼働（稼働日数 − マイナス稼働）がこれ未満の行は
+ * 効率を出さない（「—」）。微小稼働では1日換算レートが
+ * 意味を持たず、表示が0.00日なのに効率だけ出て混乱する
+ * ため。合計・合算効率の計算には影響しない（表示のみ）。
+ */
+export const MIN_ROW_EFFICIENCY_HOURS = 0.1;
+
+/** 行の稼働効率。実質稼働が下限未満・null なら null。 */
+function rowEfficiency(
+	total: number,
+	netDays: number | null,
+): number | null {
+	return netDays !== null && netDays * 24 >= MIN_ROW_EFFICIENCY_HOURS
+		? total / netDays
+		: null;
+}
+
+/**
+ * 行効率のうちマイナス稼働による上乗せ分（表示用）。
+ * 実質効率（合計 ÷ 相殺後日数）− 相殺前効率（合計 ÷ 稼働日数）。
+ * 例えば実質効率30,000・上乗せ12,000なら、本体の生産
+ * レートは18,000。マイナス稼働がない行、相殺前・相殺後の
+ * どちらかが下限未満の行では null（カッコを出さない）。
+ */
+export function rowEfficiencyBonus(
+	total: number,
+	days: number,
+	creditDays: number,
+): number | null {
+	const netDays = days - creditDays;
+	if (
+		creditDays <= 0 ||
+		days * 24 < MIN_ROW_EFFICIENCY_HOURS ||
+		netDays * 24 < MIN_ROW_EFFICIENCY_HOURS
+	) {
+		return null;
+	}
+	return total / netDays - total / days;
+}
+
 export type CombinedTableRole =
 	| "main"
 	| "pot"
@@ -8640,9 +9219,16 @@ export type CombinedTableRow = {
 	days: number | null;
 	/**
 	 * 稼働効率（合計 ÷（日数 − マイナス稼働））。
-	 * 相殺後の日数が 0 以下・null のとき null。
+	 * 相殺後の実質稼働が MIN_ROW_EFFICIENCY_HOURS 未満・
+	 * null のとき null（表示は「—」）。
 	 */
 	efficiency: number | null;
+	/**
+	 * 効率のうちマイナス稼働による上乗せ分（表示用）。
+	 * 実質効率 − 相殺前効率。マイナス稼働がない行・
+	 * 相殺前後のどちらかが下限未満の行では null。
+	 */
+	efficiencyBonus: number | null;
 	/**
 	 * その枠の稼働時間ぶんに集める食材（表示専用・読み出し
 	 * 専用で、本隊の必要数や他の数字には影響しない）。
@@ -9197,8 +9783,10 @@ export type CombinedScenarioTable = {
  *   あわせて持つ。おてぼ効果は、おてつだいボーナス所持者が
  *   在籍中に編成全体の倍率を平均でどれだけ押し上げたか
  *   （その所持者1人ぶんの上乗せ倍率の時間重み平均）で、
- *   本隊はシナリオの割り当て日数での重なりの文脈、各隊は
- *   隊内の所持者数の文脈で計算する参考表示。
+ *   本隊はシナリオの割り当て日数での重なりの文脈、連隊
+ *   （鍋＋チャンス＋回復）は連隊の稼働時間の重なりの文脈、
+ *   すきま隊は期待所持者数の文脈、夜間隊は夜間隊内の
+ *   所持者数の文脈で計算する参考表示。
  *
  * 日数の数え方：
  * - 本隊はシナリオごとの上限なしLP割り当て日数（元気維持の
@@ -9530,36 +10118,102 @@ export function calculateCombinedTables(args: {
 					main.helpingBonusEffectByPokemon[index] ?? null,
 				total,
 				days,
-				efficiency:
-					days !== null && days > 0 ? total / days : null,
+				efficiency: rowEfficiency(total, days),
+				// 本隊行にはマイナス稼働がない。
+				efficiencyBonus: null,
 				ingredients:
 					mainDays === null
 						? []
 						: (main.ingredientTotalsByPokemon[index] ?? []),
 			});
 		});
-		// 各隊のおてつだいボーナス所持者数（おてぼ効果の表示用。
-		// 上限で丸めない生の人数：上限に張り付く場合の1人ぶんの
-		// 上乗せは crewHelpingBonusEffect 側で 1 になる）。
+		// おてぼ効果の表示用。連隊（鍋＋チャンス＋回復）は
+		// 在籍時間の重なりの文脈で、すきま隊は期待所持者数の
+		// 文脈で、夜間隊は夜間隊内の所持者数で計算する。
 		const holderCountOf = (items: PokemonBoxItem[]): number =>
 			items.filter(
 				(item) => item.iv.hasHelpingBonusInActiveSubSkills,
 			).length;
-		const potHolderCount = holderCountOf(
-			args.pot.members.map((member) => member.item),
-		);
-		const chanceHolderCount = holderCountOf(
-			chance.members.map((member) => member.item),
-		);
-		const vigorHolderCount = holderCountOf(
-			vigorCrew.map((member) => member.item),
-		);
 		const nightHolderCount = holderCountOf(
 			(args.night?.members ?? []).map((member) => member.item),
 		);
-		const fillerHolderCount = holderCountOf(
-			filler.members.map((member) => member.item),
+		// 連隊メンバー（このシナリオの稼働時間つき）と、その
+		// 重なりから出したメンバーごとの期待有効人数。
+		const supportEntries = [
+			...args.pot.members.map((member) => ({
+				role: "pot" as const,
+				item: member.item,
+				hours: member.hours,
+			})),
+			...chance.members.map((member) => ({
+				role: "chance" as const,
+				item: member.item,
+				hours: member.hours,
+			})),
+			...vigorCrew.map((member) => ({
+				role: "vigor" as const,
+				item: member.item,
+				hours: member.hours,
+			})),
+		];
+		const supportHolderIndexes = supportEntries.flatMap(
+			(entry, index) =>
+				entry.item.iv.hasHelpingBonusInActiveSubSkills ? [index] : [],
 		);
+		const supportHoursList = supportEntries.map((entry) => entry.hours);
+		const supportExpectedCounts = helpingBonusWeightsByCount(
+			supportHoursList,
+			supportHolderIndexes,
+			Math.min(4, supportHolderIndexes.length),
+		).map((weights) =>
+			[...weights.entries()].reduce(
+				(sum, [count, weight]) => sum + count * weight,
+				0,
+			),
+		);
+		const supportEffectOf = (
+			role: SupportCrewRole,
+			member: { item: PokemonBoxItem; hours: number },
+		): number | null => {
+			const index = supportEntries.findIndex(
+				(entry) => entry.role === role && entry.item === member.item,
+			);
+			return index < 0
+				? null
+				: helpingBonusMarginalEffect(
+						supportHoursList,
+						supportHolderIndexes,
+						index,
+					);
+		};
+		// すきま隊の期待所持者数（本隊＋連隊の稼働時間の母集団）。
+		const fillerExpectedCount = fillerHelpingBonusExpectedCount({
+			fillerItems: filler.members.map((member) => member.item),
+			pool: [
+				...team.map((item, index) => ({
+					item,
+					hours: (main.workDaysByPokemon[index] ?? 0) * 24,
+				})),
+				...supportEntries,
+			],
+		});
+		const fillerEffectOf = (member: {
+			item: PokemonBoxItem;
+			hours: number;
+		}): number | null => {
+			if (
+				!member.item.iv.hasHelpingBonusInActiveSubSkills ||
+				member.hours <= 0 ||
+				fillerExpectedCount <= 0
+			) {
+				return null;
+			}
+			// 限界倍率（もう1人所持者が増えたときの倍率の
+			// 上乗せ分）を期待所持者数で評価する。
+			const before = Math.min(4, fillerExpectedCount);
+			const after = Math.min(4, Math.max(0, fillerExpectedCount - 1));
+			return (1 - 0.05 * after) / (1 - 0.05 * before);
+		};
 		// 夜間隊のスキル効果。他隊の必要量・稼働は変えず、鍋拡張と
 		// 元気回復は浮く人日（マイナス稼働）へ、料理チャンスと
 		// スキル（メンバ依存）の直接生産はエナジーへ換算する。
@@ -9626,33 +10280,19 @@ export function calculateCombinedTables(args: {
 					hours: (main.workDaysByPokemon[index] ?? 0) * 24,
 					helpBonusCount: countTeamHelpingBonus(team),
 				})),
-				...args.pot.members.map((member) => ({
-					item: member.item,
-					hours: member.hours,
-					helpBonusCount: countTeamHelpingBonus(
-						args.pot.members.map((entry) => entry.item),
-					),
-				})),
-				...chance.members.map((member) => ({
-					item: member.item,
-					hours: member.hours,
-					helpBonusCount: countTeamHelpingBonus(
-						chance.members.map((entry) => entry.item),
-					),
-				})),
-				...vigorCrew.map((member) => ({
-					item: member.item,
-					hours: member.hours,
-					helpBonusCount: countTeamHelpingBonus(
-						vigorCrew.map((entry) => entry.item),
+				// 連隊メンバーは重なりから出した期待有効人数
+				// （整数に丸める）、すきま隊は期待所持者数で数える。
+				...supportEntries.map((entry, index) => ({
+					item: entry.item,
+					hours: entry.hours,
+					helpBonusCount: Math.round(
+						supportExpectedCounts[index] ?? 0,
 					),
 				})),
 				...filler.members.map((member) => ({
 					item: member.item,
 					hours: member.hours,
-					helpBonusCount: countTeamHelpingBonus(
-						filler.members.map((entry) => entry.item),
-					),
+					helpBonusCount: Math.round(fillerExpectedCount),
 				})),
 			].filter((entry) => entry.hours > 0);
 			const addScaledIngredients = (
@@ -10169,7 +10809,12 @@ export function calculateCombinedTables(args: {
 				total,
 				days,
 				// 行の効率はマイナス稼働を相殺した日数で割る。
-				efficiency: netDays > 0 ? total / netDays : null,
+				efficiency: rowEfficiency(total, netDays),
+				efficiencyBonus: rowEfficiencyBonus(
+					total,
+					days,
+					creditDays + nightCreditDays,
+				),
 				ingredients,
 			});
 		};
@@ -10186,11 +10831,7 @@ export function calculateCombinedTables(args: {
 				"pot",
 				member,
 				gain,
-				crewHelpingBonusEffect(
-					potHolderCount,
-					member.item.iv.hasHelpingBonusInActiveSubSkills,
-					member.hours,
-				),
+				supportEffectOf("pot", member),
 			);
 		}
 		for (const member of chance.members) {
@@ -10204,11 +10845,7 @@ export function calculateCombinedTables(args: {
 				"chance",
 				member,
 				gain,
-				crewHelpingBonusEffect(
-					chanceHolderCount,
-					member.item.iv.hasHelpingBonusInActiveSubSkills,
-					member.hours,
-				),
+				supportEffectOf("chance", member),
 			);
 		}
 		for (const member of vigorCrew) {
@@ -10216,11 +10853,7 @@ export function calculateCombinedTables(args: {
 				"vigor",
 				member,
 				0,
-				crewHelpingBonusEffect(
-					vigorHolderCount,
-					member.item.iv.hasHelpingBonusInActiveSubSkills,
-					member.hours,
-				),
+				supportEffectOf("vigor", member),
 			);
 		}
 		for (const member of args.night?.members ?? []) {
@@ -10242,11 +10875,7 @@ export function calculateCombinedTables(args: {
 				"filler",
 				member,
 				0,
-				crewHelpingBonusEffect(
-					fillerHolderCount,
-					member.item.iv.hasHelpingBonusInActiveSubSkills,
-					member.hours,
-				),
+				fillerEffectOf(member),
 				{
 					mode: member.mode,
 					modeSelection: member.modeSelection,

@@ -67,14 +67,14 @@ import {
 } from "../calc/Pokeday";
 import {
 	adjustFillerCrewBerryBurst,
-	applySurplusWorkCredit,
 	calculateBoxRecipeResult,
-	calculateChanceCrewResult,
 	calculateCombinedTables,
 	calculateFillerCrewResult,
+	fillerHelpingBonusExpectedCount,
 	calculateNightChanceSources,
 	calculateNightCrewResult,
-	calculatePotVigorPair,
+	calculateSupportCrews,
+	type CrewMemberDataCache,
 	type CollectedIngredient,
 	type CombinedScenario,
 	type CombinedScenarioTable,
@@ -142,6 +142,7 @@ import {
 	NIGHT_TEAM_SIZE,
 	POT_TEAM_SIZE,
 	RECIPE_TEAM_SIZE,
+	VIGOR_STORED_SLOT_COUNT,
 	VIGOR_TEAM_SIZE,
 	type AutoTeams,
 	type BoxDetailMaps,
@@ -1799,6 +1800,12 @@ type VigorSectionProps = {
 	row: RecipeRow;
 	/** 回復要員の候補（他者を回復できるスキル持ちのチェック済みボックス項目）。 */
 	vigorPickerItems: PokemonBoxItem[];
+	/**
+	 * ピッカー全体の項目（保存済みの対象外項目の表示用）。
+	 * 旧仕様で保存された回復要員2枠目は計算対象外のため、
+	 * その項目を対象外と明示して表示するために使う。
+	 */
+	pickerBoxItems: PokemonBoxItem[];
 	onVigorSlotChange: (
 		recipeName: string,
 		slotIndex: number,
@@ -1812,13 +1819,14 @@ type VigorSectionProps = {
 	onToggleSection: (key: CrewSectionKey) => void;
 };
 
-/** 元気維持の表示と回復要員2枠の選択。アプリの既定（元気は
+/** 元気維持の表示と回復要員1枠の選択（旧仕様の2枠目は対象外表示）。アプリの既定（元気は
  * 常時満タン）が「自然な元気曲線と比べて何日浮き、その維持に
  * 回復要員の時間がどれだけかかるか」を切り出す参考表示。
  * 稼働効率には入らない。 */
 const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 	row,
 	vigorPickerItems,
+	pickerBoxItems,
 	onVigorSlotChange,
 	onEditBoxItem,
 	collapsed,
@@ -2091,6 +2099,16 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 					const chosenElsewhere = new Set(
 						row.vigorSlots.filter((_, index) => index !== slotIndex),
 					);
+					// 旧仕様で保存された2枠目は計算対象外。現在の値
+					// として対象外と明示して表示し、「なし」に戻す
+					// ことだけできる（保存データは書き換えない）。
+					const excludedSlot = slotIndex >= VIGOR_TEAM_SIZE;
+					const savedItem =
+						slotValue === null
+							? undefined
+							: pickerBoxItems.find(
+									(item) => item.serialize() === slotValue,
+								);
 					return (
 						<FormControl key={slotIndex} size="small" fullWidth>
 							<InputLabel>{`回復要員${slotIndex + 1}`}</InputLabel>
@@ -2112,7 +2130,36 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 								<MenuItem value="">
 									<em>なし</em>
 								</MenuItem>
-								{vigorPickerItems
+								{excludedSlot && savedItem !== undefined && (
+									<MenuItem value={slotValue ?? ""}>
+										<Box
+											sx={{
+												display: "flex",
+												alignItems: "center",
+												gap: 1,
+												flexWrap: "wrap",
+											}}
+										>
+											<PokemonIconView
+												idForm={savedItem.iv.idForm}
+												size={28}
+												label={boxItemLabel(savedItem)}
+											/>
+											<Typography variant="body2">
+												{boxItemLabel(savedItem)} Lv
+												{savedItem.iv.level}
+											</Typography>
+											<Typography variant="body2">
+												（回復隊は1枠のため対象外）
+											</Typography>
+										</Box>
+										<PickerItemEditButton
+											item={savedItem}
+											onEditBoxItem={handleEditBoxItem}
+										/>
+									</MenuItem>
+								)}
+								{(excludedSlot ? [] : vigorPickerItems)
 									.filter((item) => {
 										const serialized = item.serialize();
 										return (
@@ -3332,9 +3379,34 @@ function CombinedScenarioTableView({
 												: undefined,
 									}}
 								>
-									{tableRow.efficiency === null
-										? "—"
-										: formatNumber(tableRow.efficiency)}
+									{tableRow.efficiency === null ? (
+										"—"
+									) : (
+										<Box
+											component="span"
+											sx={{
+												display: "flex",
+												flexDirection: "column",
+												alignItems: "flex-end",
+												gap: 0.25,
+											}}
+										>
+											<Box component="span">
+												{formatNumber(tableRow.efficiency)}
+											</Box>
+											{tableRow.efficiencyBonus !== null &&
+												tableRow.efficiencyBonus > 0 && (
+													<Typography
+														component="span"
+														variant="caption"
+														color="text.secondary"
+														title="効率のうちマイナス稼働による上乗せ分（実質効率 − 相殺前の生産レート）"
+													>
+														(+{formatNumber(tableRow.efficiencyBonus)})
+													</Typography>
+												)}
+										</Box>
+									)}
 								</TableCell>
 							</TableRow>
 						))}
@@ -4144,7 +4216,8 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 								{
 									heavyAuto[effectiveTab]!.result!.options.workDaysCap
 								}
-								日
+								日（他隊・夜間隊を含む個体合計。起き時間・
+								寝時間それぞれ上限×時間帯の長さまで）
 							</Typography>
 						)}
 					{!tabBest.feasible && (
@@ -4156,6 +4229,8 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 								`（鍋拡張があと${formatNumber(tabBest.potShortfall)}不足）`}
 							{tabBest.vigorShortfall > 0 &&
 								`（95維持の回復があと${formatNumber(tabBest.vigorShortfall)}不足）`}
+							{tabBest.workCapExcessHours > 0 &&
+								`（稼働上限をあと${formatNumber(tabBest.workCapExcessHours)}時間超過）`}
 							。
 						</Typography>
 					)}
@@ -4586,6 +4661,7 @@ const RecipeDetail = React.memo(function RecipeDetail({
 				<RecipeVigorMaintenance
 					row={row}
 					vigorPickerItems={vigorPickerItems}
+					pickerBoxItems={pickerBoxItems}
 					onVigorSlotChange={onVigorSlotChange}
 					onEditBoxItem={onEditBoxItem}
 					collapsed={sectionCollapsed.vigor}
@@ -5189,6 +5265,12 @@ function PokedayAppInner({
 		parameter: StrengthParameter | null;
 		cache: NightRecipientYieldCache;
 	}>({ parameter: null, cache: new Map() });
+	// 連隊・すきま隊の要員生産データ（おてぼ人数ごと）の
+	// キャッシュ。おてつだい条件が変わったら破棄する。
+	const crewMemberDataCacheRef = React.useRef<{
+		parameter: StrengthParameter | null;
+		cache: CrewMemberDataCache;
+	}>({ parameter: null, cache: new Map() });
 
 	// 食材の集める／持ち越し：localStorage（キー PokedayIngredientEnabled）
 	// から読み込み、変更時に保存する。既定はすべて ON。
@@ -5387,7 +5469,9 @@ function PokedayAppInner({
 						checkedBoxItems,
 					).targetActivations,
 				};
-				nextVigorTeams[recipe.name] = slotsOf(selection.vigorCrew);
+				nextVigorTeams[recipe.name] = [
+					selection.vigorCrew[0]?.serialize() ?? null,
+				];
 				nextFillerTeams[recipe.name] = {
 					slots: slotsOf(selection.fillerCrew),
 					modes: Array.from(
@@ -5513,7 +5597,7 @@ function PokedayAppInner({
 				pot: resolveSlots(row.potSlots),
 				chance: resolveSlots(row.chanceSlots),
 				chanceTarget: row.chanceTarget,
-				vigor: resolveSlots(row.vigorSlots),
+				vigor: resolveSlots(row.vigorSlots.slice(0, VIGOR_TEAM_SIZE)),
 				filler: resolveSlots(row.fillerSlots),
 			};
 			// 食材の集める／持ち越しは、軽い自動編成
@@ -5831,15 +5915,15 @@ function PokedayAppInner({
 				// 鍋要員（参考値）：鍋容量はレシピ本来の食材合計で判定する
 				// （持ち越しの食材も鍋には入るため、ON/OFF は見ない）。
 				// 効率・稼働日数には一切入れない。計算自体は元気維持と
-				// セットで、下の calculatePotVigorPair で行う（鍋隊⇔
-				// 回復隊の相互クレジットがあるため）。
+				// セットで、下の calculateSupportCrews で行う（連隊の
+				// おてぼと鍋隊⇔回復隊の相互クレジットがあるため）。
 				const potCrewItems = resolvePotTeam(
 					potTeams[recipe.name],
 					checkedBoxItems,
 				);
 				// 料理チャンス要員（参考値）：常に3食の枠組みで計算する。
 				// 計算自体は鍋隊の結果（マジカルフレイムのチャンス
-				// 発生源）が必要なため、calculatePotVigorPair の後に
+				// 発生源）が必要なため、calculateSupportCrews の中で
 				// 行う。
 				const chanceTeam = resolveChanceTeam(
 					chanceTeams[recipe.name],
@@ -5856,6 +5940,14 @@ function PokedayAppInner({
 						cache: new Map(),
 					};
 				}
+				if (
+					crewMemberDataCacheRef.current.parameter !== helpParameter
+				) {
+					crewMemberDataCacheRef.current = {
+						parameter: helpParameter,
+						cache: new Map(),
+					};
+				}
 				const vigorCrewItems = resolveVigorTeam(
 					vigorTeams[recipe.name],
 					checkedBoxItems,
@@ -5866,97 +5958,74 @@ function PokedayAppInner({
 				// 鍋枠のクレジットになる（相互クレジット。
 				// 解き方は一方向方式：クレジットなしの T で量を
 				// 確定し、1回だけ解き直す）。
-				const vigorArgs = {
-					team: boxResult.team,
-					recipe: teamRecipe,
-					mealCount,
-					finalEnergy,
-					helpParameter,
-					crew: vigorCrewItems,
-					dataCache: vigorDataCacheRef.current.cache,
-				};
-				const { potResult, vigorResult: vigorBaseResult } =
-					calculatePotVigorPair({
-						pot: {
-							recipe,
-							mealCount,
-							baseCapacity: potCapacity,
-							isGoodCampTicketSet:
-								helpSettings.isGoodCampTicketSet,
-							crew: potCrewItems,
-							helpParameter,
-							// 本隊の鍋拡張クレジット：本隊が稼働中に発動する
-							// 鍋拡張ぶんを必要量から先に差し引く。
-							mainTeamCredit: boxResult.potExpansionCredit,
-						},
-						vigor: vigorArgs,
-					});
-				// 料理チャンス要員の計算（参考値）。本隊のチャンス
-				// 持ちの発動も確率の積み上げに含める（本隊の鍋拡張
-				// クレジットと同じ考え方）。本隊分の増加期待値は
-				// mainChanceGain として切り出し、本隊の参考エナジー
-				// 側に加算する。鍋隊のマジカルフレイム持ちの発動も
-				// 本隊分と同じ仕組みで含め、増加期待値は
-				// potChanceGain として切り出す（チャンス要員の
-				// 稼働効率には混ぜない）。
-				const chanceResult = calculateChanceCrewResult({
-					finalEnergy,
-					crew: chanceTeam.members,
-					targetActivations: chanceTeam.targetActivations,
-					helpParameter,
-					mainTeamChance: boxResult.mainTeamChanceSources,
-					potTeamChance: potResult.mysticalFireChanceSources,
-					nightTeamChance: nightChanceSources,
-				});
 				// すきま隊の編成は必要回復量の顔ぶれにも入るため、
-				// 元気維持の最終計算より先に解決する。
+				// 連隊の計算より先に解決する。
 				const fillerSetting = fillerTeams[recipe.name];
 				const fillerCrew = resolveFillerCrew(
 					fillerSetting,
 					checkedBoxItems,
 				);
+				// 鍋・チャンス・回復の3隊は「連隊」（最大5枠）として
+				// まとめて計算する：おてつだいボーナスは連隊全体の
+				// 所持者の在籍時間の重なりで決まり、鍋隊⇔回復隊の
+				// 相互クレジットと、他隊のあまり食材によるマイナス
+				// 稼働クレジット、必要回復量の顔ぶれ（全隊分）も
+				// この中で確定する（自動編成の評価と同じ渡し方）。
+				// 本隊の鍋拡張クレジットとチャンス発生源、夜間隊の
+				// チャンス発生源・あまり食材・顔ぶれもここで渡す。
+				const supportResult = calculateSupportCrews({
+					pot: {
+						recipe,
+						mealCount,
+						baseCapacity: potCapacity,
+						isGoodCampTicketSet:
+							helpSettings.isGoodCampTicketSet,
+						crew: potCrewItems,
+						helpParameter,
+						// 本隊の鍋拡張クレジット：本隊が稼働中に発動する
+						// 鍋拡張ぶんを必要量から先に差し引く。
+						mainTeamCredit: boxResult.potExpansionCredit,
+					},
+					chance: {
+						finalEnergy,
+						crew: chanceTeam.members,
+						targetActivations: chanceTeam.targetActivations,
+						helpParameter,
+						mainTeamChance: boxResult.mainTeamChanceSources,
+						nightTeamChance: nightChanceSources,
+					},
+					vigor: {
+						team: boxResult.team,
+						recipe: teamRecipe,
+						mealCount,
+						finalEnergy,
+						helpParameter,
+						crew: vigorCrewItems,
+						dataCache: vigorDataCacheRef.current.cache,
+					},
+					extraSurplusMembers: nightResult.members,
+					extraFaceWorkDays: nightResult.members.map((member) => ({
+						item: member.item,
+						days: member.hours / 24,
+					})),
+					fillerFace: {
+						crew: fillerCrew,
+						extraUsedDays: nightResult.totalDays,
+						dishParameter: parameter,
+					},
+					mainWorkHours: boxResult.team.map((item, index) => ({
+						item,
+						hours: boxResult.hoursByPokemon[index] ?? 0,
+					})),
+					memberDataCache: crewMemberDataCacheRef.current.cache,
+				});
+				const { potResult, chanceResult, vigorResult } = supportResult;
 				const potUsedDays =
 					potResult.members.reduce(
 						(sum, member) => sum + member.hours,
 						0,
 					) / 24;
 				const chanceUsedDays = chanceResult.totalCrewHours / 24;
-				// 他隊（鍋・チャンス・回復）のあまり食材による
-				// マイナス稼働クレジット：レシピ食材のあまりを
-				// 本隊の必要量から差し引いて本隊日数を減らす
-				// （合計表の会計。チャンス隊の結果が確定してから
-				// 適用する。すきま隊の余り時間も減った本隊日数を
-				// 前提に計算される）。必要回復量の顔ぶれは全隊分を
-				// 渡す（自動編成の評価と同じ渡し方）。
-				const vigorResult = applySurplusWorkCredit({
-					vigor: vigorArgs,
-					vigorResult: vigorBaseResult,
-					otherCrewSurplusMembers: [
-						...potResult.members,
-						...chanceResult.members,
-						...nightResult.members,
-					],
-					otherFaceWorkDays: [
-						...potResult.members.map((member) => ({
-							item: member.item,
-							days: member.hours / 24,
-						})),
-						...chanceResult.members.map((member) => ({
-							item: member.item,
-							days: member.hours / 24,
-						})),
-						...nightResult.members.map((member) => ({
-							item: member.item,
-							days: member.hours / 24,
-						})),
-					],
-					fillerFace: {
-						crew: fillerCrew,
-						usedDaysExcludingMainAndVigor:
-							potUsedDays + chanceUsedDays + nightResult.totalDays,
-						dishParameter: parameter,
-					},
-				});
 				// すきま隊（参考値）：シナリオごとに「使った日数の
 				// 合計」を出し、5人日から引いた残りを余り時間と
 				// する。本隊の日数が出ないシナリオでは余りも
@@ -5986,6 +6055,28 @@ function PokedayAppInner({
 						crew: fillerCrew,
 						helpParameter,
 						dishParameter: parameter,
+						// 期待所持者数：残りの枠が本隊＋連隊の
+						// メンバーで埋まっている前提（シナリオの
+						// 本隊・回復隊の稼働で母集団を作る）。
+						memberDataCache:
+							crewMemberDataCacheRef.current.cache,
+						helpingBonusExpectedCount:
+							fillerHelpingBonusExpectedCount({
+								fillerItems: fillerCrew.map(
+									(entry) => entry.item,
+								),
+								pool: [
+									...boxResult.team.map((item, index) => ({
+										item,
+										hours:
+											(main.workDaysByPokemon[index] ??
+												0) * 24,
+									})),
+									...potResult.members,
+									...chanceResult.members,
+									...crew,
+								],
+							}),
 					});
 				};
 				const filler95 = fillerForScenario(
@@ -6148,9 +6239,27 @@ function PokedayAppInner({
 							referenceEnergy: member.referenceEnergy,
 						})),
 					},
-					vigorSlots: Array.from(
-						{ length: VIGOR_TEAM_SIZE },
-						(_, index) => vigorCrewItems[index]?.serialize() ?? null,
+					// 回復要員は1枠。旧仕様で保存された2枠目は
+					// 対象外表示のためだけに残す（計算には入らない）。
+					vigorSlots: [
+						vigorCrewItems[0]?.serialize() ?? null,
+						...Array.from(
+							{ length: VIGOR_STORED_SLOT_COUNT - VIGOR_TEAM_SIZE },
+							(_, index) => {
+								const stored =
+									vigorTeams[recipe.name]?.[
+										VIGOR_TEAM_SIZE + index
+									] ?? null;
+								return stored !== null &&
+									checkedBoxItems.some(
+										(item) => item.serialize() === stored,
+									)
+									? stored
+									: null;
+							},
+						),
+					].filter(
+						(slot, index) => index < VIGOR_TEAM_SIZE || slot !== null,
 					),
 					vigor: {
 						hasTeam: vigorResult.hasTeam,
@@ -6516,9 +6625,12 @@ function PokedayAppInner({
 			currentSlots: (string | null)[],
 		) => {
 			setVigorTeams((prev) => {
+				// 旧仕様の2枠目（対象外）も含め、保存済みの枠を
+				// 土台にする（表示に出ていない枠を消さないため）。
+				const baseSlots = prev[recipeName] ?? currentSlots;
 				const nextSlots = Array.from(
-					{ length: VIGOR_TEAM_SIZE },
-					(_, index) => currentSlots[index] ?? null,
+					{ length: VIGOR_STORED_SLOT_COUNT },
+					(_, index) => baseSlots[index] ?? null,
 				);
 				nextSlots[slotIndex] = value === "" ? null : value;
 				const next = { ...prev };
