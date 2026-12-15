@@ -861,10 +861,12 @@ describe("PokedayApp", () => {
 			POKEDAY_BOX_STORAGE_KEY,
 			serializeBoxEntries([{ item: gardevoir, enabled: true }]),
 		);
+		// サーナイトがりんご集めで実際に稼働するレシピにする
+		// （回復出力は割り当て稼働日数で按分されるため）。
 		globalThis.localStorage.setItem(
 			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
 			JSON.stringify({
-				みつあつめチョコワッフル: [
+				とくせんリンゴカレー: [
 					gardevoir.serialize(),
 					null,
 					null,
@@ -873,11 +875,11 @@ describe("PokedayApp", () => {
 				],
 			}),
 		);
-		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		saveCheckedRecipes(new Set(["とくせんリンゴカレー"]));
 		render(<PokedayApp />);
-		openRecipeCard("みつあつめチョコワッフル");
+		openRecipeCard("とくせんリンゴカレー");
 		const block = await screen.findByTestId(
-			"vigor-maintenance-みつあつめチョコワッフル",
+			"vigor-maintenance-とくせんリンゴカレー",
 		);
 		// 合計が0でない数字で出て、内訳チップにメンバー名と
 		// 1日あたりの回復量が出る。
@@ -889,12 +891,13 @@ describe("PokedayApp", () => {
 	});
 
 	test("本隊にげんきチャージS持ちがいると自己回復の合計と内訳が出る", async () => {
-		// カイリューはげんきチャージS持ち。回復出力（他人を回復
-		// する分）は0で、自分の発動ぶんは本人の必要回復量から
-		// 自己相殺される。その相殺量を表示でも出す。
-		const dragonite = new PokemonBoxItem(
+		// ラッタはげんきチャージS持ちで、りんご集めで実際に
+		// 稼働する。回復出力（他人を回復する分）は0で、自分の
+		// 発動ぶんは必要回復量から自己相殺される。その相殺量
+		// （割り当て稼働日数で按分）を表示でも出す。
+		const raticate = new PokemonBoxItem(
 			new PokemonIv({
-				pokemonName: "Dragonite",
+				pokemonName: "Raticate",
 				level: 60,
 				skillLevel: 6,
 				ingredient: "AAA",
@@ -902,13 +905,13 @@ describe("PokedayApp", () => {
 		);
 		globalThis.localStorage.setItem(
 			POKEDAY_BOX_STORAGE_KEY,
-			serializeBoxEntries([{ item: dragonite, enabled: true }]),
+			serializeBoxEntries([{ item: raticate, enabled: true }]),
 		);
 		globalThis.localStorage.setItem(
 			POKEDAY_MANUAL_TEAMS_STORAGE_KEY,
 			JSON.stringify({
-				みつあつめチョコワッフル: [
-					dragonite.serialize(),
+				とくせんリンゴカレー: [
+					raticate.serialize(),
 					null,
 					null,
 					null,
@@ -916,17 +919,17 @@ describe("PokedayApp", () => {
 				],
 			}),
 		);
-		saveCheckedRecipes(new Set(["みつあつめチョコワッフル"]));
+		saveCheckedRecipes(new Set(["とくせんリンゴカレー"]));
 		render(<PokedayApp />);
-		openRecipeCard("みつあつめチョコワッフル");
+		openRecipeCard("とくせんリンゴカレー");
 		const block = await screen.findByTestId(
-			"vigor-maintenance-みつあつめチョコワッフル",
+			"vigor-maintenance-とくせんリンゴカレー",
 		);
 		// 自己回復の合計行（相殺である旨のラベルつき）と、内訳
 		// チップ（メンバー名・1日あたりの自己回復量）が出る。
 		expect(block.textContent).toMatch(/げんきチャージSの自己回復：合計 [1-9]/);
 		expect(block.textContent).toContain("必要回復量から相殺");
-		expect(block.textContent).toContain("カイリュー");
+		expect(block.textContent).toContain("ラッタ");
 		expect(block.textContent).toMatch(/自己回復[\d.]+\/日/);
 		// 回復出力のほうは0のまま（自己回復はプールに入らない）。
 		expect(block.textContent).toContain("本隊の回復出力：合計 0ポイント/日");
