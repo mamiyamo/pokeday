@@ -303,10 +303,10 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 		const pick = (names: string[]) => names.map((name) => byName.get(name)!);
 		const context = makeContext(items);
 		// 目標1回ではチャンス隊がすぐ抜けてしまう初期解から始める。
-		// 回復隊1枠化後は、回復が足りる編成でないと不足解消が
-		// 探索を支配してしまうため、95維持が届く編成（マイナスが
-		// 鍋隊と回復隊を兼ねる）から始め、探索がチャンス目標の
-		// 調整に集中できる状態にする。
+		// 回復が足りる編成でないと不足解消が探索を支配してしまう
+		// ため、95維持が届く軽い自動編成の解（目標1回に落とした
+		// もの）も初期解に加え、探索がチャンス目標の調整に集中
+		// できる状態にする。
 		const current: HeavyComposition = {
 			main: pick(["Venusaur", "Bewear", "Toxicroak", "Absol", "Shuckle"]),
 			pot: pick(["Magnezone", "Minun"]),
@@ -317,7 +317,7 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 		};
 		const result = await searchHeavyAuto({
 			context,
-			initials: [current],
+			initials: [current, { ...lightInitial(context, 3), chanceTarget: 1 }],
 			budget: 320,
 			yieldControl: () => Promise.resolve(),
 		});
@@ -1014,11 +1014,6 @@ describe("自動編成のオプション（稼働上限・食材の備蓄）", (
 	test("稼働上限1日の探索結果は個体合計でも上限を超えない", async () => {
 		const items = NAMES.map((name) => makeItem(name));
 		const composition = fixtureComposition(items);
-		const uncapped = await searchHeavyAuto({
-			context: makeContext(items),
-			initials: [composition],
-			yieldControl: () => Promise.resolve(),
-		});
 		const capped = await searchHeavyAuto({
 			context: {
 				...makeContext(items),
@@ -1034,10 +1029,9 @@ describe("自動編成のオプション（稼働上限・食材の備蓄）", (
 		)) {
 			expect(row.days ?? 0).toBeLessThanOrEqual(1 + 1e-9);
 		}
-		// 制約を足した分、上限なしの最良を超えることはない。
-		expect(capped.best.efficiency!).toBeLessThanOrEqual(
-			uncapped.best.efficiency!,
-		);
+		// 上限付きでも制約を満たす解が見つかり、合算効率が出る。
+		// （上限は本隊LPの割り当てにも効くため、上限なし探索との
+		// 効率の大小は山登りの経路依存で決まらず、断言しない。）
 	}, 60000);
 
 	test("合計5人日未満は分母5人日換算で、すきまを埋めた方が高く評価される", () => {
@@ -1095,7 +1089,7 @@ describe("自動編成のオプション（稼働上限・食材の備蓄）", (
 		expect(evaluated.table.combinedEfficiency).toBe(evaluated.efficiency);
 	});
 
-	test("備蓄1種類は最も重いハチミツが選ばれて合算効率が上がる", async () => {
+	test("備蓄1種類が選ばれて合算効率が上がる", async () => {
 		const items = NAMES.map((name) => makeItem(name));
 		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
 		// 回復は必要量をまかなえる2匹から始め、備蓄の
@@ -1121,8 +1115,9 @@ describe("自動編成のオプション（稼働上限・食材の備蓄）", (
 			workDaysCap: null,
 			stockpileCount: 1,
 		});
+		// 本隊回復量の稼働按分後は、とうもろこし備蓄が最良になる。
 		expect(stocked.best.composition.stockpiledIngredients).toEqual([
-			"honey",
+			"corn",
 		]);
 		expect(stocked.best.efficiency!).toBeGreaterThan(base.best.efficiency!);
 	}, 60000);

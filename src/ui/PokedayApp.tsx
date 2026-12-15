@@ -171,6 +171,13 @@ import {
 	type HeavySearchResult,
 } from "../calc/heavyAuto";
 import {
+	DAY_PLAN_VARIANTS,
+	searchDayPlanAuto,
+	type DayPlanComposition,
+	type DayPlanSearchProgress,
+	type DayPlanSearchResult,
+} from "../calc/dayPlanAuto";
+import {
 	loadCheckedRecipes,
 	saveCheckedRecipes,
 	toggleCheckedRecipe,
@@ -441,6 +448,10 @@ type RecipeRow = {
 			faceFreeAllowance: number;
 			/** 実際に働いた顔ぶれの異なり数。 */
 			faceCount: number;
+			/** 本隊の回復量（この下限の割り当て稼働日数で按分）。 */
+			memberRecoveryOutput: number;
+			/** 自己回復の相殺（この下限の割り当て稼働日数で按分）。 */
+			selfRecoveryTotal: number;
 			/** 回復要員がまかなう残り。 */
 			remainder: number;
 			/** 回復要員が24時間以内にまかなえるかどうか。 */
@@ -2006,9 +2017,9 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 								（465 − 顔ぶれ{floorResult.faceCount}匹の無料分 −
 								{formatShortfallCount(floorResult.faceFreeAllowance)}
 								・本隊の回復 −
-								{formatShortfallCount(vigor.memberRecoveryOutput)}
-								{vigor.selfRecoveryTotal > 0 &&
-									`・自己回復 −${formatShortfallCount(vigor.selfRecoveryTotal)}`}
+								{formatShortfallCount(floorResult.memberRecoveryOutput)}
+								{floorResult.selfRecoveryTotal > 0 &&
+									`・自己回復 −${formatShortfallCount(floorResult.selfRecoveryTotal)}`}
 								{vigor.potCrewRecoveryCredit > 0 &&
 									`・鍋隊のマイナス分 −${formatShortfallCount(vigor.potCrewRecoveryCredit)}`}
 								）
@@ -2016,8 +2027,8 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 							{floorResult.remainder <= 0 ? (
 								<Typography variant="body2" color="text.secondary">
 									{vigor.potCrewRecoveryCredit > 0 &&
-									vigor.memberRecoveryOutput +
-										vigor.selfRecoveryTotal <
+									floorResult.memberRecoveryOutput +
+										floorResult.selfRecoveryTotal <
 										floorResult.requiredRecovery
 										? "本隊と鍋隊の回復でまかなえます。"
 										: "本隊の回復でまかなえます。"}
@@ -2571,9 +2582,12 @@ const COMBINED_ROLE_COLOR_KEYS: Record<
 function CombinedRoleChip({
 	role,
 	fillerMode,
+	mealIndex,
 }: {
 	role: CombinedTableRole;
 	fillerMode?: FillerCrewMode;
+	/** 3食1日自動編成の本隊行だけ（0=朝、1=昼、2=夕）。 */
+	mealIndex?: number;
 }): React.JSX.Element {
 	const colorKey = COMBINED_ROLE_COLOR_KEYS[role];
 	return (
@@ -2595,6 +2609,9 @@ function CombinedRoleChip({
 			})}
 		>
 			{COMBINED_ROLE_LABELS[role]}
+			{role === "main" && mealIndex !== undefined
+				? `（${DAY_PLAN_MEAL_LABELS[mealIndex] ?? ""}）`
+				: ""}
 			{role === "filler" && fillerMode !== undefined
 				? fillerMode === "sneaky"
 					? "（いつのまに）"
@@ -3026,7 +3043,7 @@ function CombinedScenarioTableView({
 												{boxItemLabel(tableRow.item)} Lv
 												{tableRow.item.iv.level}
 											</Typography>
-											<CombinedRoleChip role={tableRow.role} fillerMode={tableRow.fillerMode} />
+											<CombinedRoleChip role={tableRow.role} fillerMode={tableRow.fillerMode} mealIndex={tableRow.mealIndex} />
 										</Box>
 									</Box>
 								</TableCell>
@@ -4245,6 +4262,331 @@ const RecipeCombinedTables = React.memo(function RecipeCombinedTables({
 	);
 });
 
+
+/** 3食1日自動編成の実行状態（カテゴリごと・セッション内のみ保持）。 */
+type DayPlanUiState = {
+	status: "running" | "done" | "cancelled" | "error";
+	progress?: DayPlanSearchProgress;
+	result?: DayPlanSearchResult;
+};
+
+type DayPlanUiStates = Partial<Record<HeavyAutoVariant, DayPlanUiState>>;
+
+const DAY_PLAN_MEAL_LABELS = ["朝", "昼", "夕"] as const;
+
+/**
+ * 3食1日自動編成セクション（ステップ3上部）：カテゴリタブごとに、
+ * カテゴリ内のレシピから食ごとのレシピと本隊、1日共通の
+ * 連隊・すきま隊を探索する。レシピ一覧自体は既存の
+ * カテゴリフィルター・アコーディオンのままにし、タブは
+ * このセクションだけに付ける（既存の表示・操作を壊さないため）。
+ * 結果は見比べるためのもので、保存済み編成へは書き込まない。
+ */
+function DayPlanSection({
+	dayPlanByCategory,
+	heavyAutoOptions,
+	onHeavyAutoOptionsChange,
+	hasCheckedBoxItems,
+	onRunDayPlan,
+	onCancelDayPlan,
+	onClearDayPlan,
+}: {
+	dayPlanByCategory: Partial<Record<PokedayRecipeCategory, DayPlanUiStates>>;
+	heavyAutoOptions: HeavyAutoOptions;
+	onHeavyAutoOptionsChange: (options: HeavyAutoOptions) => void;
+	hasCheckedBoxItems: boolean;
+	onRunDayPlan: (
+		category: PokedayRecipeCategory,
+		variant: HeavyAutoVariant,
+	) => void;
+	onCancelDayPlan: (
+		category: PokedayRecipeCategory,
+		variant: HeavyAutoVariant,
+	) => void;
+	onClearDayPlan: (
+		category: PokedayRecipeCategory,
+		variant: HeavyAutoVariant,
+	) => void;
+}): React.JSX.Element {
+	const [category, setCategory] =
+		React.useState<PokedayRecipeCategory>("curry");
+	const [showZeroDays, setShowZeroDays] = React.useState(false);
+	const states = dayPlanByCategory[category];
+	const variants: HeavyAutoVariant[] = ["hill", "anneal"];
+	return (
+		<Paper variant="outlined" sx={{ p: 1.5, mb: 1.5 }}>
+			<Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+				<Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+					3食1日の自動編成
+				</Typography>
+				<Chip label="95維持" size="small" variant="outlined" />
+			</Box>
+			<Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+				カテゴリ内のレシピから朝・昼・夕のレシピと本隊（食ごとに入れ替え可）、
+				1日共通の鍋・チャンス・回復・すきま隊をまとめて探索します。
+				あまり食材は次の料理に回し、大成功は前の料理でした／しないを
+				場合分けした期待値で計算します。食事までの時間制約はない総量モデルで、
+				連隊と本隊の日中稼働が日中枠（起きている時間×5枠）を超えた分は
+				夜間レートで計算します。食材の備蓄オプションは対象外です
+				（集める／持ち越しスイッチ通り）。結果は保存済み編成へ書き込みません。
+			</Typography>
+			<Tabs
+				value={category}
+				onChange={(_, value: PokedayRecipeCategory) => setCategory(value)}
+				sx={{ minHeight: 36, mt: 0.5 }}
+			>
+				{pokedayRecipeGroups.map((group) => (
+					<Tab
+						key={group.category}
+						value={group.category}
+						label={group.title}
+						sx={{ minHeight: 36, py: 0.5 }}
+					/>
+				))}
+			</Tabs>
+			<Box
+				sx={{
+					display: "flex",
+					alignItems: "center",
+					gap: 1,
+					flexWrap: "wrap",
+					mt: 1,
+				}}
+			>
+				<FormControl size="small" sx={{ minWidth: 118 }}>
+					<InputLabel>1匹の稼働上限</InputLabel>
+					<Select
+						label="1匹の稼働上限"
+						value={
+							heavyAutoOptions.workDaysCap === null
+								? "none"
+								: String(heavyAutoOptions.workDaysCap)
+						}
+						onChange={(event) =>
+							onHeavyAutoOptionsChange({
+								...heavyAutoOptions,
+								workDaysCap:
+									event.target.value === "none"
+										? null
+										: Number(event.target.value),
+							})
+						}
+						slotProps={{
+							input: {
+								"aria-label": "1匹の稼働上限（3食1日自動編成）",
+							},
+						}}
+					>
+						<MenuItem value="none">上限なし</MenuItem>
+						<MenuItem value="1">1日</MenuItem>
+						<MenuItem value="1.5">1.5日</MenuItem>
+						<MenuItem value="2">2日</MenuItem>
+					</Select>
+				</FormControl>
+				<FormControlLabel
+					control={
+						<Switch
+							size="small"
+							checked={showZeroDays}
+							onChange={(event) =>
+								setShowZeroDays(event.target.checked)
+							}
+							inputProps={{ "aria-label": "稼働0も表示（3食）" }}
+						/>
+					}
+					label={<Typography variant="body2">稼働0も表示</Typography>}
+				/>
+				{variants.map((variant) => {
+					const state = states?.[variant];
+					return (
+						<React.Fragment key={variant}>
+							<Button
+								size="small"
+								variant="outlined"
+								disabled={
+									state?.status === "running" ||
+									!hasCheckedBoxItems
+								}
+								onClick={() => onRunDayPlan(category, variant)}
+							>
+								{DAY_PLAN_VARIANTS[variant].label}
+							</Button>
+							{state?.status === "running" && (
+								<>
+									<Typography variant="body2" color="text.secondary">
+										探索中…
+										{state.progress !== undefined &&
+											` ${state.progress.evaluations}/${state.progress.budget}`}
+									</Typography>
+									<Button
+										size="small"
+										aria-label={`${DAY_PLAN_VARIANTS[variant].label}を中止`}
+										onClick={() =>
+											onCancelDayPlan(category, variant)
+										}
+									>
+										中止
+									</Button>
+								</>
+							)}
+							{state?.result !== undefined &&
+								state.status !== "running" && (
+									<Button
+										size="small"
+										aria-label={`${DAY_PLAN_VARIANTS[variant].label}の結果を消す`}
+										onClick={() =>
+											onClearDayPlan(category, variant)
+										}
+									>
+										結果を消す
+									</Button>
+								)}
+						</React.Fragment>
+					);
+				})}
+			</Box>
+			{variants.map((variant) => {
+				const state = states?.[variant];
+				if (state?.status !== "running") {
+					return null;
+				}
+				return (
+					<LinearProgress
+						key={variant}
+						variant={
+							state.progress !== undefined
+								? "determinate"
+								: "indeterminate"
+						}
+						value={
+							state.progress !== undefined
+								? Math.min(
+										100,
+										(state.progress.evaluations /
+											state.progress.budget) *
+											100,
+									)
+								: undefined
+						}
+						sx={{ mt: 0.5, height: 3 }}
+					/>
+				);
+			})}
+			{variants.map((variant) =>
+				states?.[variant]?.status === "error" ? (
+					<Typography
+						key={variant}
+						variant="body2"
+						color="error"
+						sx={{ mt: 0.5 }}
+					>
+						{DAY_PLAN_VARIANTS[variant].label}
+						でエラーが発生しました。もう一度お試しください。
+					</Typography>
+				) : null,
+			)}
+			{variants.map((variant) => {
+				const state = states?.[variant];
+				const best = state?.result?.best;
+				if (best === undefined) {
+					return null;
+				}
+				const shortfalls: string[] = [];
+				if (!best.ingredientsFeasible) {
+					shortfalls.push("食材不足");
+				}
+				if (best.potShortfall > 1e-9) {
+					shortfalls.push(
+						`鍋拡張が${best.potShortfall.toFixed(1)}不足`,
+					);
+				}
+				if (best.vigorShortfall > 1e-9) {
+					shortfalls.push(
+						`回復が${best.vigorShortfall.toFixed(1)}不足`,
+					);
+				}
+				if (best.workCapExcessHours > 1e-9) {
+					shortfalls.push(
+						`稼働上限を${best.workCapExcessHours.toFixed(1)}時間超過`,
+					);
+				}
+				return (
+					<Box key={variant} sx={{ mt: 1 }}>
+						<Typography variant="body2" sx={{ fontWeight: 700 }}>
+							{DAY_PLAN_VARIANTS[variant].label}（95維持）の合算効率{" "}
+							{best.efficiency !== null
+								? formatNumber(best.efficiency)
+								: "—"}
+							{best.table.totalDays !== null &&
+								`・合計 ${best.table.totalDays.toFixed(2)}日`}
+							{best.table.combinedEfficiencyFlooredToFiveDays &&
+								"（5人日換算）"}
+							{state?.status === "cancelled" &&
+								"（中止したため途中までの最良）"}
+						</Typography>
+						<Box
+							sx={{
+								display: "flex",
+								flexWrap: "wrap",
+								gap: 1.5,
+								mt: 0.5,
+							}}
+						>
+							{best.composition.recipes.map((recipe, mealIndex) => (
+								<Box
+									key={mealIndex}
+									sx={{
+										display: "flex",
+										alignItems: "center",
+										gap: 0.5,
+										minWidth: 0,
+									}}
+								>
+									<Chip
+										label={DAY_PLAN_MEAL_LABELS[mealIndex]}
+										size="small"
+										variant="outlined"
+									/>
+									<DishImage
+										image={recipe.image}
+										title={recipe.title}
+										size={36}
+									/>
+									<Typography
+										variant="body2"
+										sx={{ fontWeight: 600 }}
+									>
+										{recipe.title}
+									</Typography>
+								</Box>
+							))}
+						</Box>
+						{shortfalls.length > 0 && (
+							<Typography variant="body2" color="error" sx={{ mt: 0.5 }}>
+								{shortfalls.join("・")}
+							</Typography>
+						)}
+						{best.result.daytimeConvertedHours > 0.05 && (
+							<Typography
+								variant="body2"
+								color="text.secondary"
+								sx={{ mt: 0.5 }}
+							>
+								日中枠を超えた本隊の稼働
+								{best.result.daytimeConvertedHours.toFixed(1)}
+								人時は夜間レートで計算しています。
+							</Typography>
+						)}
+						<CombinedScenarioTableView
+							table={best.table}
+							showZeroDays={showZeroDays}
+						/>
+					</Box>
+				);
+			})}
+		</Paper>
+	);
+}
 
 type RecipeDetailProps = {
 	row: RecipeRow;
@@ -5752,6 +6094,255 @@ function PokedayAppInner({
 		],
 	);
 
+
+	// 3食1日自動編成（ステップ3上部）：カテゴリごとに食ごとの
+	// レシピ・本隊と1日共通の各隊を探索する。開始時点の
+	// スナップショットに対してバックグラウンド実行し、結果は
+	// 保存済み編成へ書き込まない。稼働上限オプションは単一
+	// レシピ版と共有し、食材備蓄は3食版では対象外。
+	const [dayPlanByCategory, setDayPlanByCategory] = React.useState<
+		Partial<Record<PokedayRecipeCategory, DayPlanUiStates>>
+	>({});
+	const dayPlanCancelRef = React.useRef<
+		Record<string, { cancelled: boolean }>
+	>({});
+	const dayPlanTokenKey = (
+		category: PokedayRecipeCategory,
+		variant: HeavyAutoVariant,
+	) => `${category}:${variant}`;
+	const setDayPlanState = React.useCallback(
+		(
+			category: PokedayRecipeCategory,
+			variant: HeavyAutoVariant,
+			state: DayPlanUiState | undefined,
+		) => {
+			setDayPlanByCategory((prev) => {
+				const nextForCategory = { ...prev[category] };
+				if (state === undefined) {
+					delete nextForCategory[variant];
+				} else {
+					nextForCategory[variant] = state;
+				}
+				return { ...prev, [category]: nextForCategory };
+			});
+		},
+		[],
+	);
+	const handleCancelDayPlan = React.useCallback(
+		(category: PokedayRecipeCategory, variant: HeavyAutoVariant) => {
+			const token =
+				dayPlanCancelRef.current[dayPlanTokenKey(category, variant)];
+			if (token !== undefined) {
+				token.cancelled = true;
+			}
+		},
+		[],
+	);
+	const handleClearDayPlan = React.useCallback(
+		(category: PokedayRecipeCategory, variant: HeavyAutoVariant) => {
+			const key = dayPlanTokenKey(category, variant);
+			const token = dayPlanCancelRef.current[key];
+			if (token !== undefined) {
+				token.cancelled = true;
+				delete dayPlanCancelRef.current[key];
+			}
+			setDayPlanState(category, variant, undefined);
+		},
+		[setDayPlanState],
+	);
+	const handleRunDayPlan = React.useCallback(
+		(category: PokedayRecipeCategory, variant: HeavyAutoVariant) => {
+			const tokenKey = dayPlanTokenKey(category, variant);
+			if (dayPlanCancelRef.current[tokenKey] !== undefined) {
+				return;
+			}
+			const group = pokedayRecipeGroups.find(
+				(entry) => entry.category === category,
+			);
+			if (group === undefined || checkedBoxItems.length === 0) {
+				return;
+			}
+			const token = { cancelled: false };
+			dayPlanCancelRef.current[tokenKey] = token;
+			setDayPlanState(category, variant, { status: "running" });
+			const workDaysCapSnapshot = heavyAutoOptions.workDaysCap;
+			const items = checkedBoxItems.slice();
+			const ingredientEnabledSnapshot = ingredientEnabled;
+			const teamRecipeOf = (recipe: PokedayRecipe): PokedayRecipe => ({
+				...recipe,
+				ingredients: filterEnabledIngredients(
+					recipe,
+					ingredientEnabledSnapshot[recipe.name],
+				),
+			});
+			const detailMapsSnapshot = boxDetailMaps;
+			const awakeDetailMapsSnapshot = awakeBoxDetailMaps;
+			const vigorDataCache =
+				vigorDataCacheRef.current.parameter === helpParameter
+					? vigorDataCacheRef.current.cache
+					: new Map<string, PokedayMemberScenarioData>();
+			void (async () => {
+				try {
+					await new Promise<void>((resolve) =>
+						setTimeout(resolve, 0),
+					);
+					const crewCandidates = prepareAutoCrewCandidates({
+						items,
+						helpParameter,
+						dishParameter: parameter,
+					});
+					const { awakeHours, asleepHours } =
+						getAwakeAsleepWindow(helpParameter);
+					// 初期解：カテゴリ内上位レシピ×3食（軽い自動編成
+					// 相当）と、上位3品を食ごとに割り当てたもの。
+					const topRecipes = group.recipes
+						.slice()
+						.sort(
+							(a, b) =>
+								b.baseEnergy - a.baseEnergy ||
+								a.name.localeCompare(b.name),
+						)
+						.slice(0, 3);
+					const lightTeamOf = (recipe: PokedayRecipe) =>
+						selectRecipeTeam(
+							items,
+							teamRecipeOf(recipe),
+							detailMapsSnapshot,
+							{
+								awakeDetailMaps: awakeDetailMapsSnapshot,
+								mealCount: 3,
+								awakeHours,
+								asleepHours,
+							},
+						);
+					const topRecipe = topRecipes[0]!;
+					const topTeam = lightTeamOf(topRecipe);
+					const chanceTarget = resolveChanceTeam(
+						chanceTeams[topRecipe.name],
+						items,
+					).targetActivations;
+					const topMainResult = calculateBoxRecipeResult({
+						items,
+						recipe: teamRecipeOf(topRecipe),
+						parameter,
+						helpParameter,
+						mealCount: 3,
+						detailMaps: detailMapsSnapshot,
+						awakeDetailMaps: awakeDetailMapsSnapshot,
+						team: topTeam,
+					});
+					const selection = selectRecipeCrews({
+						candidates: crewCandidates,
+						team: topTeam,
+						recipe: topRecipe,
+						teamRecipe: teamRecipeOf(topRecipe),
+						finalEnergy: getRecipeFinalEnergy(topRecipe, parameter),
+						mealCount: 3,
+						helpParameter,
+						mainResult: topMainResult,
+						potCapacity,
+						isGoodCampTicketSet: helpSettings.isGoodCampTicketSet,
+						chanceTargetActivations: chanceTarget,
+						nightCrew: nightCrewItems,
+						dishParameter: parameter,
+						vigorDataCache,
+					});
+					const crews = {
+						pot: selection.potCrew,
+						chance: selection.chanceCrew,
+						chanceTarget,
+						vigor: selection.vigorCrew,
+						filler: selection.fillerCrew,
+					};
+					const initials: DayPlanComposition[] = [
+						{
+							recipes: [topRecipe, topRecipe, topRecipe],
+							mains: [topTeam, topTeam, topTeam],
+							...crews,
+						},
+					];
+					if (topRecipes.length >= 3) {
+						initials.push({
+							recipes: [
+								topRecipes[0]!,
+								topRecipes[1]!,
+								topRecipes[2]!,
+							],
+							mains: [
+								lightTeamOf(topRecipes[0]!),
+								lightTeamOf(topRecipes[1]!),
+								lightTeamOf(topRecipes[2]!),
+							],
+							...crews,
+						});
+					}
+					const result = await searchDayPlanAuto({
+						context: {
+							items,
+							categoryRecipes: group.recipes,
+							teamRecipeOf,
+							parameter,
+							helpParameter,
+							potCapacity,
+							isGoodCampTicketSet:
+								helpSettings.isGoodCampTicketSet,
+							nightCrew: nightCrewItems.slice(),
+							options: { workDaysCap: workDaysCapSnapshot },
+							detailMaps: detailMapsSnapshot,
+							awakeDetailMaps: awakeDetailMapsSnapshot,
+							vigorDataCache,
+							crewCandidates,
+						},
+						initials,
+						budget: DAY_PLAN_VARIANTS[variant].budget,
+						annealing: DAY_PLAN_VARIANTS[variant].annealing,
+						onProgress: (progress) => {
+							setDayPlanByCategory((prev) =>
+								prev[category]?.[variant]?.status === "running"
+									? {
+											...prev,
+											[category]: {
+												...prev[category],
+												[variant]: {
+													status: "running",
+													progress,
+												},
+											},
+										}
+									: prev,
+							);
+						},
+						shouldCancel: () => token.cancelled,
+					});
+					setDayPlanState(category, variant, {
+						status: result.cancelled ? "cancelled" : "done",
+						result,
+					});
+				} catch {
+					setDayPlanState(category, variant, { status: "error" });
+				} finally {
+					if (dayPlanCancelRef.current[tokenKey] === token) {
+						delete dayPlanCancelRef.current[tokenKey];
+					}
+				}
+			})();
+		},
+		[
+			checkedBoxItems,
+			boxDetailMaps,
+			awakeBoxDetailMaps,
+			ingredientEnabled,
+			helpParameter,
+			parameter,
+			potCapacity,
+			helpSettings.isGoodCampTicketSet,
+			nightCrewItems,
+			heavyAutoOptions.workDaysCap,
+			chanceTeams,
+			setDayPlanState,
+		],
+	);
+
 	// レシピの絞り込み（カテゴリ／食材／チェック）。フィルター条件は
 	// 保存しない（セッション内だけ）。rowsByGroup の計算対象を決める
 	// ため、rowsByGroup より前に置く。
@@ -6300,6 +6891,9 @@ function PokedayAppInner({
 								requiredRecovery: floorResult.requiredRecovery,
 								faceFreeAllowance: floorResult.faceFreeAllowance,
 								faceCount: floorResult.faceCount,
+								memberRecoveryOutput:
+									floorResult.memberRecoveryOutput,
+								selfRecoveryTotal: floorResult.selfRecoveryTotal,
 								remainder: floorResult.remainder,
 								crewFeasible: floorResult.crewFeasible,
 								crewHours: floorResult.crewHours,
@@ -7313,6 +7907,16 @@ function PokedayAppInner({
 						: "ボックスのポケモンで料理ごとのチームを組みます。鍋・チャンス・回復・すきま隊の要員もあわせて決まります。押すまでは「自分」の欄は「—」です。"}
 				</Typography>
 			</Box>
+
+			<DayPlanSection
+				dayPlanByCategory={dayPlanByCategory}
+				heavyAutoOptions={heavyAutoOptions}
+				onHeavyAutoOptionsChange={handleHeavyAutoOptionsChange}
+				hasCheckedBoxItems={checkedBoxItems.length > 0}
+				onRunDayPlan={handleRunDayPlan}
+				onCancelDayPlan={handleCancelDayPlan}
+				onClearDayPlan={handleClearDayPlan}
+			/>
 
 			<Box
 				sx={{

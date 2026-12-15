@@ -5316,17 +5316,21 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 		const actComfey = getMemberSkillStats(comfey, helpParameterB, 0)
 			.skillCount;
 		// げんきオールS：発動回数 × 5 × チーム人数（3）。
-		expect(result.members[0]?.recoveryOutput).toBeCloseTo(
+		expect(result.members[0]?.recoveryOutputPerDay).toBeCloseTo(
 			actGardevoir * 5 * 3,
 			9,
 		);
 		// げんきエールS：発動回数 × 12 × 1。
-		expect(result.members[1]?.recoveryOutput).toBeCloseTo(actComfey * 12, 9);
-		expect(result.members[2]?.recoveryOutput).toBe(0);
-		expect(result.memberRecoveryOutput).toBeCloseTo(
-			actGardevoir * 5 * 3 + actComfey * 12,
+		expect(result.members[1]?.recoveryOutputPerDay).toBeCloseTo(
+			actComfey * 12,
 			9,
 		);
+		expect(result.members[2]?.recoveryOutputPerDay).toBe(0);
+		// この編成では本隊が食材を集め切れず割り当て0日のため、
+		// 按分後の回復量は全員0（置くだけでは数えない）。
+		expect(result.members[0]?.recoveryOutput).toBe(0);
+		expect(result.members[1]?.recoveryOutput).toBe(0);
+		expect(result.memberRecoveryOutput).toBe(0);
 	});
 
 	test("ツボツボのきのみジュースは期待値ぶんが全体回復に加わる（本隊・要員の両経路）", () => {
@@ -5348,14 +5352,13 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 		});
 		const actShuckle = getMemberSkillStats(shuckle, helpParameterB, 0)
 			.skillCount;
-		expect(asMember.members[0]?.recoveryOutput).toBeCloseTo(
+		expect(asMember.members[0]?.recoveryOutputPerDay).toBeCloseTo(
 			actShuckle * (5 * 2 + juice),
 			9,
 		);
-		expect(asMember.memberRecoveryOutput).toBeCloseTo(
-			actShuckle * (5 * 2 + juice),
-			9,
-		);
+		// 本隊が集め切れず割り当て0日のため按分後は0。
+		expect(asMember.members[0]?.recoveryOutput).toBe(0);
+		expect(asMember.memberRecoveryOutput).toBe(0);
 		// 回復要員として：1発動あたりのポイントにも加わる
 		// （本隊4匹なら 5 × 4 + 3.7）。
 		const asCrew = calculateVigorMaintenanceResult({
@@ -5412,10 +5415,12 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 			.skillCount;
 		// 自分分は上流 Energy の曲線に入っていないため、プール側で
 		// 自分1 + 仲間0.5（期待値）= ×1.5 で数える。
-		expect(moonlight.members[0]?.recoveryOutput).toBeCloseTo(
+		expect(moonlight.members[0]?.recoveryOutputPerDay).toBeCloseTo(
 			actUmbreon * 12 * 1.5,
 			9,
 		);
+		// 単独では集め切れず割り当て0日のため按分後は0。
+		expect(moonlight.members[0]?.recoveryOutput).toBe(0);
 
 		const minun = makeItem("Minun");
 		const minus = calculateVigorMaintenanceResult({
@@ -5428,7 +5433,11 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 		});
 		const actMinun = getMemberSkillStats(minun, helpParameterB, 0)
 			.skillCount;
-		expect(minus.members[0]?.recoveryOutput).toBeCloseTo(actMinun * 8, 9);
+		expect(minus.members[0]?.recoveryOutputPerDay).toBeCloseTo(
+			actMinun * 8,
+			9,
+		);
+		expect(minus.members[0]?.recoveryOutput).toBe(0);
 
 		const dragonite = new PokemonBoxItem(
 			new PokemonIv({
@@ -5450,28 +5459,24 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 			.skillCount;
 		// げんきチャージSはプールには入らず（他人を回復できない）、
 		// 自分の発動ぶんが必要回復量の総量から相殺される。
-		// カイリュー単独ではレシピ食材を集め切れず本隊の
-		// 割り当てが0日のため、顔ぶれの無料分も0で総量は465。
+		// ただしカイリュー単独ではレシピ食材を集め切れず本隊の
+		// 割り当てが0日のため、自己回復は按分で0になり相殺も
+		// されない。顔ぶれの無料分も0で総量は465。
 		expect(selfHeal.members[0]?.recoveryOutput).toBe(0);
-		expect(selfHeal.members[0]?.selfRecovery).toBeCloseTo(
+		expect(selfHeal.members[0]?.selfRecoveryPerDay).toBeCloseTo(
 			actDragonite * 43,
 			9,
 		);
-		const selfRecovery = selfHeal.members[0]?.selfRecovery ?? 0;
+		expect(selfHeal.members[0]?.selfRecovery).toBe(0);
+		expect(selfHeal.maintain95.selfRecoveryTotal).toBe(0);
 		expect(selfHeal.maintain95.requiredRecovery).toBe(465);
 		expect(selfHeal.maintain95.faceCount).toBe(0);
 		expect(selfHeal.maintain61.requiredRecovery).toBe(465);
-		expect(selfHeal.maintain95.remainder).toBeCloseTo(
-			Math.max(0, 465 - selfRecovery),
-			9,
-		);
-		expect(selfHeal.maintain61.remainder).toBeCloseTo(
-			Math.max(0, 465 - selfRecovery),
-			9,
-		);
+		expect(selfHeal.maintain95.remainder).toBe(465);
+		expect(selfHeal.maintain61.remainder).toBe(465);
 	});
 
-	test("本隊の回復で61維持をまかなえる場合は要員の時間は0（95維持は残る）", () => {
+	test("本隊の回復持ちが稼働0日なら回復量は数えず61維持も要員がまかなう", () => {
 		const gardevoir6 = new PokemonBoxItem(
 			new PokemonIv({
 				pokemonName: "Gardevoir",
@@ -5489,25 +5494,104 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 			helpParameter,
 			crew: [makeItem("Comfey")],
 		});
-		// 本隊のサーナイトの割り当ては0日のため数えない。
-		// 61維持は回復隊も働かず働く本隊4匹で309、95維持は
-		// 働く本隊4匹＋回復隊1匹＝5匹のため440。
-		// M = サーナイトLv6の発動 × 18 × 5匹 ≈ 370 で、
-		// 61維持はまかなえるが95維持は残る。
+		// 本隊のサーナイトの割り当ては0日のため、顔ぶれにも
+		// 回復量 M にも数えない（24時間ぶん全量は約370だが
+		// 按分で0）。働く本隊4匹＋回復隊1匹＝5匹のため
+		// 必要量は95維持440・61維持270で、残りもそのまま残る。
+		expect(result.members[4]?.recoveryOutputPerDay).toBeGreaterThan(300);
+		expect(result.members[4]?.recoveryOutput).toBe(0);
+		expect(result.memberRecoveryOutput).toBe(0);
 		expect(result.maintain95.requiredRecovery).toBe(440);
 		expect(result.maintain95.faceCount).toBe(5);
-		expect(result.maintain61.requiredRecovery).toBe(309);
-		expect(result.maintain61.faceCount).toBe(4);
-		expect(result.maintain61.remainder).toBe(0);
-		expect(result.maintain61.crewFeasible).toBe(true);
-		expect(result.maintain61.crewHours).toBe(0);
-		expect(result.maintain61.crewDays).toBe(0);
-		expect(result.maintain61.crew[0]?.hours).toBe(0);
-		expect(result.maintain95.remainder).toBeCloseTo(
-			440 - result.memberRecoveryOutput,
+		expect(result.maintain61.requiredRecovery).toBe(270);
+		expect(result.maintain61.faceCount).toBe(5);
+		expect(result.maintain61.remainder).toBe(270);
+		expect(result.maintain95.remainder).toBe(440);
+	});
+
+	test("本隊の回復量・自己回復は割り当て稼働日数に比例する（1日以上で全量）", () => {
+		const gardevoir6 = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Gardevoir",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+		const dragonite6 = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Dragonite",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
+		// サーナイトはりんご、カイリューはハーブを集める
+		// レシピにして、両者とも部分稼働になる形にする。
+		const recipe = {
+			...waffle,
+			ingredients: [
+				{ name: "apple" as const, count: 10 },
+				{ name: "herb" as const, count: 10 },
+			],
+		};
+		const result = calculateVigorMaintenanceResult({
+			team: [gardevoir6, dragonite6],
+			recipe,
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		const days = result.maintain95.main.workDaysByPokemon;
+		expect(days[0] ?? 0).toBeGreaterThan(0);
+		expect(days[0] ?? 0).toBeLessThan(1);
+		expect(days[1] ?? 0).toBeGreaterThan(0);
+		expect(days[1] ?? 0).toBeLessThan(1);
+		// 按分量 = 24時間ぶん全量 × 稼働日数。
+		expect(result.members[0]?.recoveryOutput).toBeCloseTo(
+			(result.members[0]?.recoveryOutputPerDay ?? 0) * (days[0] ?? 0),
 			9,
 		);
-		expect(result.maintain95.remainder).toBeGreaterThan(0);
+		expect(result.memberRecoveryOutput).toBeCloseTo(
+			result.members[0]?.recoveryOutput ?? 0,
+			9,
+		);
+		expect(result.members[1]?.selfRecovery).toBeCloseTo(
+			(result.members[1]?.selfRecoveryPerDay ?? 0) * (days[1] ?? 0),
+			9,
+		);
+		expect(result.maintain95.selfRecoveryTotal).toBeCloseTo(
+			result.members[1]?.selfRecovery ?? 0,
+			9,
+		);
+		// 残りは必要量から按分量を引いたものと一致する。
+		expect(result.maintain95.remainder).toBeCloseTo(
+			Math.max(
+				0,
+				result.maintain95.requiredRecovery -
+					result.maintain95.memberRecoveryOutput -
+					result.maintain95.selfRecoveryTotal,
+			),
+			9,
+		);
+		// 稼働1日以上では全量（頭打ち）。
+		const full = calculateVigorMaintenanceResult({
+			team: [gardevoir6],
+			recipe: {
+				...waffle,
+				ingredients: [{ name: "apple" as const, count: 40 }],
+			},
+			mealCount: 1,
+			finalEnergy,
+			helpParameter,
+			crew: [],
+		});
+		expect(full.maintain95.main.workDaysByPokemon[0] ?? 0).toBeGreaterThan(1);
+		expect(full.members[0]?.recoveryOutput).toBeCloseTo(
+			full.members[0]?.recoveryOutputPerDay ?? 0,
+			9,
+		);
 	});
 
 	test("回復要員の時間 T は下限ごとに区分線形の手計算と一致し、95維持は到達不能になりうる", () => {
@@ -9583,10 +9667,12 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 		mealCount: 1 | 3;
 		potCapacity?: number;
 		chanceTargetActivations?: number;
+		recipeOverride?: typeof recipe;
 	}) {
+		const targetRecipe = args.recipeOverride ?? recipe;
 		const mainResult = calculateBoxRecipeResult({
 			items: args.items,
-			recipe,
+			recipe: targetRecipe,
 			parameter,
 			helpParameter,
 			mealCount: args.mealCount,
@@ -9600,9 +9686,9 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 		const selection = selectRecipeCrews({
 			candidates,
 			team: args.team,
-			recipe,
-			teamRecipe: recipe,
-			finalEnergy,
+			recipe: targetRecipe,
+			teamRecipe: targetRecipe,
+			finalEnergy: getRecipeFinalEnergy(targetRecipe, parameter),
 			mealCount: args.mealCount,
 			helpParameter,
 			mainResult,
@@ -9778,8 +9864,9 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 	});
 
 	test("回復の残りが0以下の場合は回復隊が空になる", () => {
-		// げんきオールS Lv6 のサーナイト2匹が本隊5匹にいれば、
-		// 本隊の回復出力だけで95維持の必要量をまかなえる。
+		// げんきオールS Lv6 のサーナイト（りんご）とつきのひかり
+		// Lv6 のブラッキー（ミルク）がどちらも1日以上働く本隊なら、
+		// 本隊の回復出力（按分後）だけで95維持の必要量をまかなえる。
 		const gardevoir = () =>
 			new PokemonBoxItem(
 				new PokemonIv({
@@ -9789,22 +9876,38 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 					ingredient: "AAA",
 				}),
 			);
+		const umbreon = new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName: "Umbreon",
+				level: 60,
+				skillLevel: 6,
+				ingredient: "AAA",
+			}),
+		);
 		const items = [
 			gardevoir(),
-			gardevoir(),
+			umbreon,
 			makeItem("Venusaur"),
 			makeItem("Bewear"),
 			makeItem("Absol"),
 			makeItem("Minun"),
 		];
+		const appleRecipe = {
+			...recipe,
+			ingredients: [
+				{ name: "apple" as const, count: 30 },
+				{ name: "milk" as const, count: 30 },
+			],
+		};
 		const { selection } = selectFor({
 			items,
 			team: items.slice(0, 5),
 			mealCount: 3,
+			recipeOverride: appleRecipe,
 		});
 		const vigorBase = calculateVigorMaintenanceResult({
 			team: items.slice(0, 5),
-			recipe,
+			recipe: appleRecipe,
 			mealCount: 3,
 			finalEnergy,
 			helpParameter,
