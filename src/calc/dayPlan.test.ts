@@ -22,6 +22,7 @@ import { createHeavyEvaluator } from "./heavyAuto";
 import {
 	createDayPlanEvaluator,
 	dayPlanCompositionKey,
+	normalizeDayPlanComposition,
 	searchDayPlanAuto,
 	type DayPlanAutoContext,
 	type DayPlanComposition,
@@ -154,6 +155,18 @@ function makeFixture() {
 }
 
 describe("3食1日自動編成（calculateDayPlanResult / searchDayPlanAuto）", () => {
+	test("回復隊のマイナスは正規化で落ちる（鍋隊でのみ選択可）", () => {
+		const { composition } = makeFixture();
+		const minun = makeItem("Minun");
+		const normalized = normalizeDayPlanComposition({
+			...composition,
+			pot: [minun],
+			vigor: [minun],
+		});
+		expect(normalized.pot).toEqual([minun]);
+		expect(normalized.vigor).toEqual([]);
+	});
+
 	test("あまり食材が次の食の必要量を減らす（在庫プール）", () => {
 		const { team, detailMaps, composition } = makeFixture();
 		// 他隊のあまり食材が在庫として朝食の必要量を減らす：

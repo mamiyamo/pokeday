@@ -1143,7 +1143,7 @@ describe("PokedayApp", () => {
 		expect(descending[1]).toContain("カメックス");
 	});
 
-	test("鍋隊と回復隊のマイナスが相互クレジットとして表示される", async () => {
+	test("鍋隊のマイナスの回復分が表示され、回復隊のマイナスは対象外になる", async () => {
 		const make = (pokemonName: string, skillLevel = 1) =>
 			new PokemonBoxItem(
 				new PokemonIv({
@@ -1199,12 +1199,13 @@ describe("PokedayApp", () => {
 		saveCheckedRecipes(new Set(["いあいぎりすき焼きカレー"]));
 		render(<PokedayApp />);
 		openRecipeCard("いあいぎりすき焼きカレー");
-		// 鍋枠：回復隊のマイナンの鍋拡張分がクレジットとして出る。
+		// 鍋枠：回復隊のマイナンからのクレジットは無く、鍋隊は
+		// 実際に働く（必要量がそのまま残る）。
 		const potBlock = await screen.findByTestId(
 			"pot-crew-いあいぎりすき焼きカレー",
 		);
-		expect(potBlock.textContent).toMatch(/回復隊分 −[\d.]+/);
-		expect(potBlock.textContent).toContain("（回復隊）");
+		expect(potBlock.textContent).not.toMatch(/回復隊分 −[\d.]+/);
+		expect(potBlock.textContent).toContain("1日 60個分の拡張が必要です");
 		// 元気維持枠：鍋隊のマイナンの回復分が「鍋隊のマイナス分」
 		// として出て、必要回復量の差し引きにも入る。
 		const vigorBlock = await screen.findByTestId(
@@ -1213,6 +1214,10 @@ describe("PokedayApp", () => {
 		expect(vigorBlock.textContent).toMatch(/鍋隊のマイナス分：合計 [\d.]+ポイント\/日/);
 		expect(vigorBlock.textContent).toMatch(/鍋隊のマイナス分 −[\d.]+/);
 		expect(vigorBlock.textContent).toContain("（鍋隊）");
+		// 保存済みの回復隊マイナンは対象外として表示される。
+		expect(vigorBlock.textContent).toContain(
+			"（マイナスは鍋隊でのみ選択可・対象外）",
+		);
 	});
 
 	test("フィールドを選ぶと好きなきのみと島ごとのボーナスが保存される", async () => {

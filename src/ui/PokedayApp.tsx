@@ -365,17 +365,6 @@ type RecipeRow = {
 		dayRequirement: number;
 		/** 本隊の鍋拡張クレジットの充当量。 */
 		mainTeamCredit: number;
-		/** 回復隊の鍋拡張クレジットの充当量（相互クレジット）。 */
-		vigorCrewCredit: number;
-		/** 回復隊クレジットの出どころ（メンバーごとの内訳）。 */
-		vigorCrewCreditMembers: {
-			name: string;
-			idForm: number;
-			level: number;
-			amountPerActivation: number;
-			activations: number;
-			amount: number;
-		}[];
 		/** 鍋要員がまかなう必要量。 */
 		crewRequirement: number;
 		/** 要員が1日に必要な発動回数（整数）。 */
@@ -427,7 +416,7 @@ type RecipeRow = {
 			level: number;
 			selfRecovery: number;
 		}[];
-		/** 鍋隊からの回復クレジット（相互クレジット。元気ポイント/日）。 */
+		/** 鍋隊からの回復クレジット（元気ポイント/日）。 */
 		potCrewRecoveryCredit: number;
 		/** 鍋隊クレジットの出どころ（鍋隊メンバーごとの内訳）。 */
 		potCrewRecoveryMembers: {
@@ -668,13 +657,7 @@ function potSectionSummary(row: RecipeRow): SectionSummary {
 		return { text: "鍋拡張は不要" };
 	}
 	if (pot.crewRequirement <= 0) {
-		return {
-			text:
-				pot.vigorCrewCredit > 0 &&
-				pot.mainTeamCredit < pot.dayRequirement
-					? "本隊と回復隊でまかなえます"
-					: "本隊でまかなえます",
-		};
+		return { text: "本隊でまかなえます" };
 	}
 	if (pot.members.length === 0) {
 		return {
@@ -1184,51 +1167,14 @@ const RecipePotCrew = React.memo(function RecipePotCrew({
 					`・1日 ${pot.dayRequirement}個分の拡張が必要です`}
 				{pot.mainTeamCredit > 0 &&
 					`（本隊分 −${formatShortfallCount(pot.mainTeamCredit)}）`}
-				{pot.vigorCrewCredit > 0 &&
-					`（回復隊分 −${formatShortfallCount(pot.vigorCrewCredit)}）`}
 			</Typography>
-			{pot.vigorCrewCreditMembers.length > 0 && (
-				<Box
-					sx={{
-						display: "flex",
-						flexWrap: "wrap",
-						gap: 1,
-						alignItems: "center",
-						mt: 0.25,
-					}}
-				>
-					{pot.vigorCrewCreditMembers.map((member) => (
-						<Box
-							key={member.idForm + member.name + member.level}
-							sx={{ display: "flex", alignItems: "center", gap: 0.5 }}
-						>
-							<PokemonIconView
-								idForm={member.idForm}
-								size={28}
-								label={member.name}
-							/>
-							<Typography variant="body2">
-								{member.name} Lv{member.level}（回復隊）
-							</Typography>
-							<Typography variant="body2">
-								+{formatShortfallCount(member.amountPerActivation)}
-								個/回 × 約
-								{formatShortfallCount(member.activations)}回
-							</Typography>
-						</Box>
-					))}
-				</Box>
-			)}
 			{!pot.required ? (
 				<Typography variant="body2" color="text.secondary">
 					鍋拡張は不要です。
 				</Typography>
 			) : pot.crewRequirement <= 0 ? (
 				<Typography variant="body2" color="text.secondary">
-					{pot.vigorCrewCredit > 0 &&
-					pot.mainTeamCredit < pot.dayRequirement
-						? "本隊と回復隊の鍋拡張でまかなえます。"
-						: "本隊の鍋拡張でまかなえます。"}
+					本隊の鍋拡張でまかなえます。
 				</Typography>
 			) : pot.members.length === 0 ? (
 				<Typography variant="body2" color="error.main">
@@ -2110,8 +2056,9 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 					const chosenElsewhere = new Set(
 						row.vigorSlots.filter((_, index) => index !== slotIndex),
 					);
-					// 旧仕様で保存された2枠目は計算対象外。現在の値
-					// として対象外と明示して表示し、「なし」に戻す
+					// 旧仕様で保存された2枠目と、回復隊に保存された
+					// マイナス（鍋隊でのみ選択可）は計算対象外。現在の
+					// 値として対象外と明示して表示し、「なし」に戻す
 					// ことだけできる（保存データは書き換えない）。
 					const excludedSlot = slotIndex >= VIGOR_TEAM_SIZE;
 					const savedItem =
@@ -2120,6 +2067,11 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 							: pickerBoxItems.find(
 									(item) => item.serialize() === slotValue,
 								);
+					const savedNotCandidate =
+						savedItem !== undefined &&
+						!vigorPickerItems.some(
+							(item) => item.serialize() === slotValue,
+						);
 					return (
 						<FormControl key={slotIndex} size="small" fullWidth>
 							<InputLabel>{`回復要員${slotIndex + 1}`}</InputLabel>
@@ -2141,7 +2093,8 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 								<MenuItem value="">
 									<em>なし</em>
 								</MenuItem>
-								{excludedSlot && savedItem !== undefined && (
+								{(excludedSlot || savedNotCandidate) &&
+								savedItem !== undefined && (
 									<MenuItem value={slotValue ?? ""}>
 										<Box
 											sx={{
@@ -2161,7 +2114,11 @@ const RecipeVigorMaintenance = React.memo(function RecipeVigorMaintenance({
 												{savedItem.iv.level}
 											</Typography>
 											<Typography variant="body2">
-												（回復隊は1枠のため対象外）
+												{excludedSlot
+													? "（回復隊は1枠のため対象外）"
+													: getVigorRecoveryAmount(savedItem) !== null
+														? "（マイナスは鍋隊でのみ選択可・対象外）"
+														: "（対象外）"}
 											</Typography>
 										</Box>
 										<PickerItemEditButton
@@ -6507,7 +6464,7 @@ function PokedayAppInner({
 				// （持ち越しの食材も鍋には入るため、ON/OFF は見ない）。
 				// 効率・稼働日数には一切入れない。計算自体は元気維持と
 				// セットで、下の calculateSupportCrews で行う（連隊の
-				// おてぼと鍋隊⇔回復隊の相互クレジットがあるため）。
+				// おてぼと鍋隊→回復隊の回復クレジットがあるため）。
 				const potCrewItems = resolvePotTeam(
 					potTeams[recipe.name],
 					checkedBoxItems,
@@ -6543,12 +6500,10 @@ function PokedayAppInner({
 					vigorTeams[recipe.name],
 					checkedBoxItems,
 				);
-				// 鍋枠と元気維持枠はセットで計算する：鍋隊にいる
-				// マイナス等の元気回復の副成分は元気維持枠の回復
-				// ソースに、回復隊にいるマイナス等の鍋拡張分は
-				// 鍋枠のクレジットになる（相互クレジット。
-				// 解き方は一方向方式：クレジットなしの T で量を
-				// 確定し、1回だけ解き直す）。
+				// 鍋枠と元気維持枠はセットで計算する：マイナスは
+				// 鍋隊でのみ選択可で、鍋隊のマイナスの元気回復分は
+				// 元気維持枠の回復ソースになる（鍋隊の最終稼働で
+				// 按分する逐次計算。反復は不要）。
 				// すきま隊の編成は必要回復量の顔ぶれにも入るため、
 				// 連隊の計算より先に解決する。
 				const fillerSetting = fillerTeams[recipe.name];
@@ -6558,8 +6513,8 @@ function PokedayAppInner({
 				);
 				// 鍋・チャンス・回復の3隊は「連隊」（最大5枠）として
 				// まとめて計算する：おてつだいボーナスは連隊全体の
-				// 所持者の在籍時間の重なりで決まり、鍋隊⇔回復隊の
-				// 相互クレジットと、他隊のあまり食材によるマイナス
+				// 所持者の在籍時間の重なりで決まり、鍋隊→回復隊の
+				// 回復クレジットと、他隊のあまり食材によるマイナス
 				// 稼働クレジット、必要回復量の顔ぶれ（全隊分）も
 				// この中で確定する（自動編成の評価と同じ渡し方）。
 				// 本隊の鍋拡張クレジットとチャンス発生源、夜間隊の
@@ -6803,16 +6758,6 @@ function PokedayAppInner({
 						effectiveCapacity: potResult.effectiveCapacity,
 						dayRequirement: potResult.dayRequirement,
 						mainTeamCredit: potResult.mainTeamCredit,
-						vigorCrewCredit: potResult.vigorCrewCredit,
-						vigorCrewCreditMembers:
-							potResult.vigorCrewCreditMembers.map((member) => ({
-								name: boxItemLabel(member.item),
-								idForm: member.item.iv.idForm,
-								level: member.item.iv.level,
-								amountPerActivation: member.amountPerActivation,
-								activations: member.activations,
-								amount: member.amount,
-							})),
 						crewRequirement: potResult.crewRequirement,
 						requiredActivations: potResult.requiredActivations,
 						feasible: potResult.feasible,

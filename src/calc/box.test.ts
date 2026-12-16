@@ -5762,7 +5762,7 @@ describe("元気維持（calculateVigorMaintenanceResult）", () => {
 	});
 });
 
-describe("鍋⇔回復の相互クレジット（calculatePotVigorPair）", () => {
+describe("マイナスは鍋隊でのみ選択可（calculatePotVigorPair）", () => {
 	const parameter = createStrengthParameter({
 		recipeLevel: 30,
 		recipeBonus: 25,
@@ -5843,9 +5843,12 @@ describe("鍋⇔回復の相互クレジット（calculatePotVigorPair）", () =
 		).toBeCloseTo(vigorResult.potCrewRecoveryCredit, 9);
 	});
 
-	test("回復隊のマイナスの鍋拡張分が鍋枠のクレジットになる", () => {
+	test("回復隊のマイナスは対象外で、鍋不足は消えない（相互クレジットの穴の回帰）", () => {
 		const minun = makeItem("Minun");
 		const magnezone = makeItem("Magnezone");
+		// マイナスは鍋隊候補にはなるが回復隊候補にはならない。
+		expect(isPotCrewCandidate(minun)).toBe(true);
+		expect(isVigorCrewCandidate(minun)).toBe(false);
 		const potArgs = {
 			recipe: sukiyaki,
 			mealCount: 1 as const,
@@ -5854,26 +5857,46 @@ describe("鍋⇔回復の相互クレジット（calculatePotVigorPair）", () =
 			crew: [magnezone],
 			helpParameter,
 		};
-		const { potResult } = calculatePotVigorPair({
+		const { potResult, vigorResult } = calculatePotVigorPair({
 			pot: potArgs,
 			vigor: { ...vigorArgs, crew: [minun] },
 		});
 		const base = calculatePotCrewResult(potArgs);
-		// 回復隊のマイナンは95維持が到達不能で24時間働く。
-		// 拡張 5/回 × 24時間の発動約4.66回 ≒ 23.3 が元量で、
-		// 必要量20の範囲で 20 が充当される。
-		expect(potResult.vigorCrewCreditMembers).toHaveLength(1);
-		expect(potResult.vigorCrewCreditMembers[0]?.amount).toBeCloseTo(
-			23.3,
-			0,
-		);
-		expect(potResult.vigorCrewCredit).toBe(20);
-		expect(base.crewRequirement).toBe(20);
-		expect(potResult.crewRequirement).toBe(0);
-		expect(potResult.hours).toBe(0);
+		// 回復隊のマイナスから鍋枠へのクレジット経路は無い。
+		// 鍋隊は実際に働き、必要量も単独計算と一致する
+		// （旧仕様では回復隊マイナンの24時間稼働を根拠に
+		// クレジット20が付き、鍋隊0時間になっていた）。
+		expect(potResult.crewRequirement).toBe(base.crewRequirement);
+		expect(potResult.crewRequirement).toBe(20);
+		expect(potResult.hours).toBe(base.hours);
+		expect(potResult.hours ?? 0).toBeGreaterThan(0);
+		// 回復隊のマイナスは計算から除外され、要員は空になる。
+		expect(vigorResult.maintain95.crew).toEqual([]);
+		expect(vigorResult.maintain61.crew).toEqual([]);
 	});
 
-	test("該当スキル持ちがどちらの隊にもいなければクレジット0で、鍋隊の顔ぶれだけが無料分に入る", () => {
+	test("同じマイナスを鍋隊と回復隊の両方に置いても両枠は無料化しない", () => {
+		const minun = makeItem("Minun");
+		const { potResult, vigorResult } = calculatePotVigorPair({
+			pot: {
+				recipe: sukiyaki,
+				mealCount: 3 as const,
+				baseCapacity: 81,
+				isGoodCampTicketSet: false,
+				crew: [minun],
+				helpParameter,
+			},
+			vigor: { ...vigorArgs, crew: [minun] },
+		});
+		// 鍋隊は実際に働く（旧仕様の穴では鍋隊0h＋回復隊
+		// わずかで両枠を満たせた）。回復クレジットは鍋隊の
+		// 最終稼働で按分され、回復隊のマイナスは除外される。
+		expect(potResult.members[0]?.hours ?? 0).toBeGreaterThan(0);
+		expect(vigorResult.potCrewRecoveryCredit).toBeGreaterThan(0);
+		expect(vigorResult.maintain95.crew).toEqual([]);
+	});
+
+	test("鍋隊に回復成分を持つメンバーがいなければクレジット0で、鍋隊の顔ぶれだけが無料分に入る", () => {
 		const potArgs = {
 			recipe: sukiyaki,
 			mealCount: 3 as const,
@@ -5887,7 +5910,6 @@ describe("鍋⇔回復の相互クレジット（calculatePotVigorPair）", () =
 			pot: potArgs,
 			vigor: vigorFullArgs,
 		});
-		expect(potResult.vigorCrewCredit).toBe(0);
 		expect(vigorResult.potCrewRecoveryCredit).toBe(0);
 		expect(potResult).toEqual(calculatePotCrewResult(potArgs));
 		// 単独計算側にも鍋隊の顔ぶれを渡せば完全に一致する。
@@ -5902,7 +5924,6 @@ describe("鍋⇔回復の相互クレジット（calculatePotVigorPair）", () =
 		);
 	});
 });
-
 
 describe("回復要員の保存（PokedayVigorTeams）", () => {
 	beforeEach(() => {
@@ -9926,7 +9947,7 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 			mealCount: 3,
 		});
 		expect(names(selection.potCrew)).toEqual(["Minun"]);
-		// 相互クレジットの実計算（calculatePotVigorPair）で、
+		// 鍋隊→回復隊クレジットの実計算（calculatePotVigorPair）で、
 		// 鍋隊のマイナスから回復クレジットが出て、95維持の
 		// 残りがクレジットなしより減る。
 		const pair = calculatePotVigorPair({
@@ -9962,8 +9983,7 @@ describe("selectRecipeCrews（自動編成の全隊選択）", () => {
 		);
 		// 回復隊はクレジット込みの残りを前提に選ばれる：
 		// クレジット込みの残りで全組み合わせを実関数評価した
-		// 勝者と一致する（この編成では95維持に届かず、不足
-		// 最小のマイナス＋サーナイトのペアになる）。
+		// 勝者と一致する（マイナスは回復隊候補に入らない）。
 		const creditedScored = combos(
 			items.filter(isVigorCrewCandidate),
 		).map((crew) => {

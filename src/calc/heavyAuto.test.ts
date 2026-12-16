@@ -36,6 +36,7 @@ import {
 	createHeavyEvaluator,
 	loadHeavyAutoOptions,
 	normalizeHeavyAutoOptions,
+	normalizeHeavyComposition,
 	saveHeavyAutoOptions,
 	heavyCompositionKey,
 	searchHeavyAuto,
@@ -180,6 +181,20 @@ function lightInitial(
 }
 
 describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", () => {
+	test("回復隊のマイナスは正規化で落ちる（鍋隊でのみ選択可）", () => {
+		const minun = makeItem("Minun");
+		const normalized = normalizeHeavyComposition({
+			main: [],
+			pot: [minun],
+			chance: [],
+			chanceTarget: 3,
+			vigor: [minun],
+			filler: [],
+		});
+		expect(normalized.pot).toEqual([minun]);
+		expect(normalized.vigor).toEqual([]);
+	});
+
 	test("初期解以上で、硬い制約（鍋・回復・食材）を満たす", async () => {
 		const items = NAMES.map((name) => makeItem(name));
 		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
@@ -312,7 +327,7 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 			pot: pick(["Magnezone", "Minun"]),
 			chance: pick(["Dedenne", "Heracross"]),
 			chanceTarget: 1,
-			vigor: pick(["Minun"]),
+			vigor: pick(["Gardevoir"]),
 			filler: [],
 		};
 		const result = await searchHeavyAuto({
