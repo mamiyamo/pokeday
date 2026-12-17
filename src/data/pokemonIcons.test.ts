@@ -65,9 +65,11 @@ describe("ポケモン顔アイコンの対応", () => {
 		expect(onDisk.sort()).toEqual([...referenced].sort());
 	});
 
-	test("フォールバックは Wiki にアイコンがないダミー行のみ", () => {
+	test("フォールバックは Wiki にアイコンがない行のみ", () => {
 		// 24601 = Pikachu (Low Key)。上流データ内のダミー行で、
 		// Wiki の「ポケモンの一覧」にも載っていない。
-		expect(POKEMON_ICON_FALLBACK_IDFORMS).toEqual([24601]);
+		// 8639 = Riolu (Holiday) / 872 = Snom / 873 = Frosmoth。
+		// 上流 placeholder で顔アイコンがない。
+		expect(POKEMON_ICON_FALLBACK_IDFORMS).toEqual([24601, 8639, 872, 873]);
 	});
 });
