@@ -323,6 +323,7 @@ function isMemberDependentSkillHolder(item: PokemonBoxItem): boolean {
 	return (
 		skillName === "Extra Helpful S" ||
 		skillName === "Helper Boost" ||
+		skillName === "Skillful Help S" ||
 		skillName === "Energizing Cheer S (Nuzzle)" ||
 		skillName.startsWith("Skill Copy")
 	);

@@ -280,7 +280,7 @@ export default function CalculationGuideDialog(props: {
 					<Typography variant="body2" sx={{ mb: 1 }}>
 						数値が編成メンバ次第で変わるスキル効果を
 						「スキル（メンバ依存）」と呼びます。対象は
-						次の4つです。
+						次の5つです。
 					</Typography>
 					<Bullet>
 						おてつだいサポートS：発動回数 × 1回で付与する
@@ -288,6 +288,13 @@ export default function CalculationGuideDialog(props: {
 						あたりの食材の平均」が、追加の食材になります。
 						平均は、各メンバーが働いている時間で重み付け
 						します。
+					</Bullet>
+					<Bullet>
+						おてつだいカバーS（ヒスイガーディ系統）：
+						サポートSと同じ付与おてつだいに加え、
+						ランダムな1匹への追加発動抽選（ほっぺすりすりと
+						同じ形で、指数はスキルレベルの副値）も
+						期待値で加えます。
 					</Bullet>
 					<Bullet>
 						おてつだいブースト：付与する回数は、所持者と

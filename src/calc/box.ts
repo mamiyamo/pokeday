@@ -2114,13 +2114,23 @@ export function calculateTeamSkillBonus(args: {
 	const totalWeight = team.reduce((sum, _item, index) => sum + weightOf(index), 0);
 	const holders = team.filter((item) => {
 		const skillName = resolveMainSkillName(item);
-		return skillName === "Extra Helpful S" || skillName === "Helper Boost";
+		return (
+			skillName === "Extra Helpful S" ||
+			skillName === "Helper Boost" ||
+			skillName === "Skillful Help S"
+		);
 	});
 	const copiers = team.filter((item) =>
 		isSkillCopySkill(resolveMainSkillName(item)),
 	);
 	const nuzzlers = team.filter(
-		(item) => resolveMainSkillName(item) === "Energizing Cheer S (Nuzzle)",
+		(item) => {
+			const name = resolveMainSkillName(item);
+			return (
+				name === "Energizing Cheer S (Nuzzle)" ||
+				name === "Skillful Help S"
+			);
+		},
 	);
 	if (
 		team.length === 0 ||
@@ -2239,17 +2249,21 @@ export function calculateTeamSkillBonus(args: {
 			if (stats === undefined || stats.skillCount <= 0) {
 				continue;
 			}
-			if (resolveMainSkillName(holder) === "Extra Helpful S") {
+			const holderSkillName = resolveMainSkillName(holder);
+			if (
+				holderSkillName === "Extra Helpful S" ||
+				holderSkillName === "Skillful Help S"
+			) {
 				// スキルレベルは解決したスキルの最大レベルで丸める
 				// （上流 PokemonStrength の扱いと同じ。ミュウの
 				// スキルレベルは最大8だが、おてつだいサポートSの
 				// 最大は7で、そのまま getSkillValue に渡すと
 				// 上流が例外を投げる。鍋・チャンス・元気と同じ方針）。
 				const grantsPerActivation = getSkillValue(
-					"Extra Helpful S",
+					holderSkillName,
 					Math.min(
 						holder.iv.skillLevel,
-						getMaxSkillLevel("Extra Helpful S"),
+						getMaxSkillLevel(holderSkillName),
 					),
 				);
 				// 発動回数は所持者の稼働率で按分する。
@@ -2382,7 +2396,16 @@ export function calculateTeamSkillBonus(args: {
 		// 評価した detailMaps の skill 成分と調整済みスキル
 		// エナジー）。対象がサポートS／ブースト／コピーの場合は
 		// 単価が0なので自然に0になる（再帰しない）。
-		const exponent = nuzzler.iv.skillLevel + 1;
+		const exponent =
+			resolveMainSkillName(nuzzler) === "Skillful Help S"
+				? getSkillSubValue(
+						"Skillful Help S",
+						Math.min(
+							nuzzler.iv.skillLevel,
+							getMaxSkillLevel("Skillful Help S"),
+						),
+					)
+				: nuzzler.iv.skillLevel + 1;
 		const weightedSumVectors = new Array<number>(
 			ingredientNames.length,
 		).fill(0);
@@ -9659,7 +9682,8 @@ function getNightRecipientYield(args: {
 		!nonCopyableSkillNames.has(skillName) &&
 		!isSkillCopySkill(skillName) &&
 		skillName !== "Extra Helpful S" &&
-		skillName !== "Helper Boost"
+		skillName !== "Helper Boost" &&
+		skillName !== "Skillful Help S"
 	) {
 		if (args.copyLevel === args.item.iv.skillLevel) {
 			copyIngredients = new Map(perActivationIngredients);
@@ -10587,6 +10611,7 @@ export function calculateCombinedTables(args: {
 				const isMemberDependent =
 					skillName === "Extra Helpful S" ||
 					skillName === "Helper Boost" ||
+					skillName === "Skillful Help S" ||
 					isSkillCopySkill(skillName) ||
 					skillName === "Energizing Cheer S (Nuzzle)";
 				if (!isMemberDependent || member.skillActivations <= 0) {
@@ -10627,12 +10652,15 @@ export function calculateCombinedTables(args: {
 				];
 				const granted = new Map<IngredientName, number>();
 				let directEnergy = 0;
-				if (skillName === "Extra Helpful S") {
+				if (
+					skillName === "Extra Helpful S" ||
+					skillName === "Skillful Help S"
+				) {
 					const grantsPerActivation = getSkillValue(
-						"Extra Helpful S",
+						skillName,
 						Math.min(
 							member.item.iv.skillLevel,
-							getMaxSkillLevel("Extra Helpful S"),
+							getMaxSkillLevel(skillName),
 						),
 					);
 					const totalGrants = member.skillActivations * grantsPerActivation;
@@ -10644,6 +10672,30 @@ export function calculateCombinedTables(args: {
 						);
 						directEnergy +=
 							(totalGrants * slot.yield.perHelpBerryEnergy) / slots.length;
+					}
+					if (skillName === "Skillful Help S") {
+						// おてつだいカバーSは付与おてつだいに加え、
+						// ランダムな1匹へ追加発動抽選（ほっぺすりすりと
+						// 同じ形、指数は副値）も行う（上流 SkillfulHelp）。
+						const exponent = getSkillSubValue(
+							"Skillful Help S",
+							Math.min(
+								member.item.iv.skillLevel,
+								getMaxSkillLevel("Skillful Help S"),
+							),
+						);
+						for (const slot of slots) {
+							const probability =
+								1 - (1 - slot.yield.skillRate) ** exponent;
+							const scale =
+								(member.skillActivations * probability) / slots.length;
+							addScaledIngredients(
+								granted,
+								slot.yield.perActivationIngredients,
+								scale,
+							);
+							directEnergy += scale * slot.yield.perActivationEnergy;
+						}
 					}
 				} else if (skillName === "Helper Boost") {
 					const nightSpecies = new Set(
