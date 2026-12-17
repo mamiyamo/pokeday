@@ -29,7 +29,7 @@ jobs:
         # git submodule のまま。
         run: |
           git clone https://github.com/nitoyon/pokesleep-tool.git upstream
-          git -C upstream checkout b3688fda26caff6e9babbed3a0478e56f70ce542
+          git -C upstream checkout 59b08da54e29bcda9f877be31dc832a4618bdc1a
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

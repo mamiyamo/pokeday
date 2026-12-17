@@ -1158,6 +1158,7 @@ export function referenceSkillEnergy(
         skillName.startsWith("Cooking Advance S") ||
         skillName === "Extra Helpful S" ||
         skillName === "Helper Boost" ||
+        skillName === "Skillful Help S" ||
         skillName === "Metronome" ||
         skillName === "Dream Shard Magnet S (Random)") {
         return 0;

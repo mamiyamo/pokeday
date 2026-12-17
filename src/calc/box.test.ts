@@ -14,6 +14,7 @@ import {
 	SubSkill,
 	SubSkillList,
 	type IngredientName,
+	upstreamEvents,
 } from "./upstream";
 import {
 	buildBerryBurstTeamParameter,
@@ -1436,6 +1437,33 @@ describe("オールマイティー・ほっぺすりすり・コピーのレベ�
 			mewStats.skillCount * getSkillValue("Extra Helpful S", 1) * meanYield;
 		expect(expected).toBeGreaterThan(0);
 		expect(directBonusOf(team, "honey")).toBeCloseTo(expected, 6);
+	});
+
+	test("おてつだいカバーS（ヒスイウインディ）：付与おてつだい＋追加発動がスキル（メンバ依存）に入り、参考エナジーでは二重計上しない", () => {
+		const team = [
+			makeItem("Arcanine (Hisui)"),
+			makeItem("Venusaur"),
+			makeItem("Bewear"),
+			makeItem("Toxicroak"),
+		];
+		const stats = getMemberSkillStats(team[0]!, helpParameter, 0);
+		expect(stats.skillCount).toBeGreaterThan(0);
+		// 上流の skillStrength（付与分）はメンバ依存側で数えるため
+		// 参考エナジーでは 0。
+		expect(stats.skillEnergy).toBe(0);
+		// 付与おてつだい分だけでも正のボーナスになる。
+		expect(directBonusOf(team, "honey")).toBeGreaterThan(0);
+	});
+
+	test("holiday 2026 イベントが上流定義に含まれ、効果が引ける", () => {
+		const holiday = upstreamEvents.bonus.find(
+			(event) => event.name === "holiday 2026",
+		);
+		expect(holiday).toBeDefined();
+		const bonus = getEventBonus("holiday 2026", helpParameter.customEventBonus);
+		expect(bonus.ingredient).toBe(1);
+		expect(bonus.skillTrigger).toBe(1.25);
+		expect(bonus.skillLevel).toBe(3);
 	});
 
 	test("オールマイティー：おてつだいサポートSをスキルLv8でセットしても落ちず、Lv7として計算する", () => {
