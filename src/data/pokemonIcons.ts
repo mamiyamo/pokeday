@@ -266,7 +266,12 @@ export const POKEMON_ICON_FILES: Readonly<Record<number, string>> = {
  * Wiki に顔アイコンがないため、上流 SVG にフォールバックする idForm。
  * 24601 = Pikachu (Low Key): 上流データ内のダミー行
  * （実在のポケモンではなく、Wiki の一覧にも載っていない）。
+ * 8639 = Riolu (Holiday) / 872 = Snom / 873 = Frosmoth:
+ * 上流 placeholder で Wiki に顔アイコンがない。
  */
 export const POKEMON_ICON_FALLBACK_IDFORMS: readonly number[] = [
 	24601, // Pikachu (Low Key)
+	8639, // Riolu (Holiday)
+	872, // Snom
+	873, // Frosmoth
 ];
