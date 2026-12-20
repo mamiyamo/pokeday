@@ -1,0 +1,53 @@
+name: Upstream check
+
+# 上流 nitoyon/pokesleep-tool（参照のみ）に新しいコミットがないか毎朝確認し、
+# ピン（deploy.yml の clone SHA）より進んでいたら Issue で知らせる。
+# 上流リポジトリへは一切書き込まない（ls-remote の読み取りのみ）。
+
+on:
+  schedule:
+    - cron: "17 23 * * *" # 08:17 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare upstream HEAD with pinned commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin=$(grep -oE 'git -C upstream checkout [0-9a-f]{40}' .github/workflows/deploy.yml | awk '{print $NF}')
+          latest=$(git ls-remote https://github.com/nitoyon/pokesleep-tool.git HEAD | cut -f1)
+          echo "pin:    $pin"
+          echo "latest: $latest"
+          title="上流 nitoyon/pokesleep-tool に新しいコミットがあります"
+          open_issue=$(gh issue list --state open --search "in:title $title" --json number --jq '.[0].number // empty')
+          if [ "$pin" = "$latest" ]; then
+            echo "Up to date."
+            if [ -n "$open_issue" ]; then
+              gh issue close "$open_issue" --comment "ピンが上流最新（$latest）に追いついたため閉じます。"
+            fi
+            exit 0
+          fi
+          if [ -n "$open_issue" ]; then
+            echo "Issue #$open_issue already open; skipping."
+            exit 0
+          fi
+          gh issue create --title "$title" --body "$(cat <<EOF
+          上流 nitoyon/pokesleep-tool の最新コミットが、pokeday のピンより進んでいます。
+
+          - ピン: \`$pin\`
+          - 上流最新: \`$latest\`
+          - 差分: https://github.com/nitoyon/pokesleep-tool/compare/$pin...$latest
+
+          ピン更新が必要か確認してください（deploy.yml の clone SHA と submodule gitlink）。
+          ピンが追いつくと、この Issue は次回チェックで自動的に閉じます。
+          EOF
+          )"
