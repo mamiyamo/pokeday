@@ -39,7 +39,7 @@ jobs:
           fi
           # ピンを進める（deploy.yml の clone SHA と submodule gitlink の両方）
           sed -i "s/$pin/$latest/" .github/workflows/deploy.yml
-          git update-index --cacheinfo "160000,$latest,upstream"
+          git update-index --add --cacheinfo "160000,$latest,upstream"
           # 新しい上流でテストを通す（結果はPR本文に書く。落ちてもPRは作る）
           git clone https://github.com/nitoyon/pokesleep-tool.git upstream
           git -C upstream checkout "$latest"
