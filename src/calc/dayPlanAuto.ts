@@ -16,6 +16,7 @@ import {
 	calculateNightChanceSources,
 	calculateNightCrewResult,
 	clampChanceTargetActivations,
+	fillerScreeningEnergyPerDay,
 	isChanceCrewCandidate,
 	isPotCrewCandidate,
 	isVigorCrewCandidate,
@@ -30,6 +31,7 @@ import {
 import {
 	getAwakeAsleepWindow,
 	getDailyIngredientDetailMap,
+	getRecipeFinalEnergy,
 	type PokedayMemberScenarioData,
 } from "./Pokeday";
 import {
@@ -517,10 +519,18 @@ export function screenDayPlanCandidates(args: {
 			.flatMap((composition) => composition.vigor)
 			.filter(isVigorCrewCandidate),
 	);
+	const screeningFinalEnergy =
+		args.initials[0] === undefined
+			? 0
+			: Math.max(
+					...args.initials[0].recipes.map((recipe) =>
+						getRecipeFinalEnergy(recipe, context.parameter),
+					),
+				);
 	const fillerPool = byScore(
 		crewCandidates.filler.map((entry) => ({
 			item: entry.item,
-			score: entry.autoEnergyPerDay,
+			score: fillerScreeningEnergyPerDay(entry, screeningFinalEnergy),
 		})),
 		crewPoolSize,
 		args.initials.flatMap((composition) => composition.filler),

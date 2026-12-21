@@ -27,12 +27,11 @@
 import {
 	calculateBoxRecipeResult,
 	calculateCombinedTables,
-	calculateFillerCrewResult,
-	fillerHelpingBonusExpectedCount,
 	calculateNightChanceSources,
 	calculateNightCrewResult,
 	calculateSupportCrews,
 	clampChanceTargetActivations,
+	fillerScreeningEnergyPerDay,
 	isChanceCrewCandidate,
 	isPotCrewCandidate,
 	isVigorCrewCandidate,
@@ -620,46 +619,10 @@ export function createHeavyEvaluator(context: HeavyAutoContext): {
 			memberDataCache,
 		});
 		const { potResult, chanceResult, vigorResult } = supportResult;
+		// すきま隊は鍋クレジット・回復出力の循環を解いた連隊側の
+		// 最終解（表示側と同一計算）。
+		const fillerResult = supportResult.fillerResults!.maintain95;
 		const mainDays = vigorResult.maintain95.main.totalDays;
-		const usedDays =
-			mainDays === null
-				? null
-				: mainDays +
-					potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
-					chanceResult.totalCrewHours / 24 +
-					vigorResult.maintain95.crew.reduce(
-						(sum, m) => sum + m.hours,
-						0,
-					) /
-						24 +
-					nightResult.totalDays;
-		const fillerResult = calculateFillerCrewResult({
-			remainingDays:
-				usedDays === null ? null : Math.max(0, 5 - usedDays),
-			crew: composition.filler.map((item, slotIndex) => ({
-				item,
-				slotIndex,
-				modeSelection: "auto" as const,
-			})),
-			helpParameter: context.helpParameter,
-			dishParameter: context.parameter,
-			// 期待所持者数：残りの枠が本隊＋連隊のメンバーで
-			// 埋まっている前提（表示側と同じ母集団）。
-			helpingBonusExpectedCount: fillerHelpingBonusExpectedCount({
-				fillerItems: composition.filler,
-				pool: [
-					...composition.main.map((item, index) => ({
-						item,
-						hours:
-							(vigorResult.maintain95.main.workDaysByPokemon[
-								index
-							] ?? 0) * 24,
-					})),
-					...supportResult.supportMembers,
-				],
-			}),
-			memberDataCache,
-		});
 		const tables = calculateCombinedTables({
 			team: composition.main,
 			finalEnergy,
@@ -935,7 +898,10 @@ export function screenHeavyCandidates(args: {
 	const fillerPool = byScore(
 		crewCandidates.filler.map((entry) => ({
 			item: entry.item,
-			score: entry.autoEnergyPerDay,
+			score: fillerScreeningEnergyPerDay(
+				entry,
+				getRecipeFinalEnergy(context.recipe, context.parameter),
+			),
 		})),
 		crewPoolSize,
 		initialOf("filler"),

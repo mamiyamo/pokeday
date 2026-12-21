@@ -69,8 +69,6 @@ import {
 	adjustFillerCrewBerryBurst,
 	calculateBoxRecipeResult,
 	calculateCombinedTables,
-	calculateFillerCrewResult,
-	fillerHelpingBonusExpectedCount,
 	calculateNightChanceSources,
 	calculateNightCrewResult,
 	calculateSupportCrews,
@@ -365,6 +363,8 @@ type RecipeRow = {
 		dayRequirement: number;
 		/** 本隊の鍋拡張クレジットの充当量。 */
 		mainTeamCredit: number;
+		/** すきま隊の鍋拡張クレジットの充当量。 */
+		fillerCredit: number;
 		/** 鍋要員がまかなう必要量。 */
 		crewRequirement: number;
 		/** 要員が1日に必要な発動回数（整数）。 */
@@ -441,6 +441,8 @@ type RecipeRow = {
 			memberRecoveryOutput: number;
 			/** 自己回復の相殺（この下限の割り当て稼働日数で按分）。 */
 			selfRecoveryTotal: number;
+			/** すきま隊の回復出力（実稼働で按分）。 */
+			fillerRecoveryOutput: number;
 			/** 回復要員がまかなう残り。 */
 			remainder: number;
 			/** 回復要員が24時間以内にまかなえるかどうか。 */
@@ -486,8 +488,13 @@ type RecipeRow = {
 		totalActivations: number;
 		/** 持ち越しの開始ボーナス（%）。 */
 		carryoverBonus: number;
-		/** 要員の限界貢献としてのエナジー増加期待値（1日分）。 */
+		/**
+		 * 要員の限界貢献としてのエナジー増加期待値（1日分）。
+		 * すきま隊の発生源を先に積んだ後で測った分。
+		 */
 		incrementalGain: number;
+		/** すきま隊のチャンス増加期待値（1日分、95維持）。 */
+		fillerChanceGain: number;
 		/** 稼働効率（要員の限界貢献 ÷ 稼働日数）。稼働なしのとき null。 */
 		gainPerWorkDay: number | null;
 		/** クルー合計の参考エナジー。 */
@@ -6566,77 +6573,13 @@ function PokedayAppInner({
 					memberDataCache: crewMemberDataCacheRef.current.cache,
 				});
 				const { potResult, chanceResult, vigorResult } = supportResult;
-				const potUsedDays =
-					potResult.members.reduce(
-						(sum, member) => sum + member.hours,
-						0,
-					) / 24;
-				const chanceUsedDays = chanceResult.totalCrewHours / 24;
-				// すきま隊（参考値）：シナリオごとに「使った日数の
-				// 合計」を出し、5人日から引いた残りを余り時間と
-				// する。本隊の日数が出ないシナリオでは余りも
-				// 定義できない。すきま隊セクションの表示には主表
-				// （95維持）の結果を使う。
-				const fillerForScenario = (
-					main: VigorScenarioMain,
-					crew: VigorCrewMemberResult[],
-				) => {
-					const usedDays =
-						main.totalDays === null
-							? null
-							: main.totalDays +
-								potUsedDays +
-								chanceUsedDays +
-								nightResult.totalDays +
-								crew.reduce(
-									(sum, member) => sum + member.hours,
-									0,
-								) /
-									24;
-					return calculateFillerCrewResult({
-						remainingDays:
-							usedDays === null
-								? null
-								: Math.max(0, 5 - usedDays),
-						crew: fillerCrew,
-						helpParameter,
-						dishParameter: parameter,
-						// 期待所持者数：残りの枠が本隊＋連隊の
-						// メンバーで埋まっている前提（シナリオの
-						// 本隊・回復隊の稼働で母集団を作る）。
-						memberDataCache:
-							crewMemberDataCacheRef.current.cache,
-						helpingBonusExpectedCount:
-							fillerHelpingBonusExpectedCount({
-								fillerItems: fillerCrew.map(
-									(entry) => entry.item,
-								),
-								pool: [
-									...boxResult.team.map((item, index) => ({
-										item,
-										hours:
-											(main.workDaysByPokemon[index] ??
-												0) * 24,
-									})),
-									...potResult.members,
-									...chanceResult.members,
-									...crew,
-								],
-							}),
-					});
-				};
-				const filler95 = fillerForScenario(
-					vigorResult.maintain95.main,
-					vigorResult.maintain95.crew,
-				);
-				const filler61 = fillerForScenario(
-					vigorResult.maintain61.main,
-					vigorResult.maintain61.crew,
-				);
-				const fillerNoRecovery = fillerForScenario(
-					vigorResult.noCrewMain,
-					[],
-				);
+				// すきま隊（参考値）：鍋クレジット・回復出力の循環を
+				// 解いた連隊側の最終解を使う（自動編成の評価と同一）。
+				// すきま隊セクションの表示には主表（95維持）の結果を使う。
+				const filler95 = supportResult.fillerResults!.maintain95;
+				const filler61 = supportResult.fillerResults!.maintain61;
+				const fillerNoRecovery =
+					supportResult.fillerResults!.noRecovery;
 				// すきま隊の表示用：きのみバースト系所持者のスキル
 				// エナジーを、その日の編成平均（合計表の主表＝
 				// 95維持と同じ日の割り当て時間）で評価し直す。
@@ -6758,6 +6701,7 @@ function PokedayAppInner({
 						effectiveCapacity: potResult.effectiveCapacity,
 						dayRequirement: potResult.dayRequirement,
 						mainTeamCredit: potResult.mainTeamCredit,
+						fillerCredit: potResult.fillerCredit,
 						crewRequirement: potResult.crewRequirement,
 						requiredActivations: potResult.requiredActivations,
 						feasible: potResult.feasible,
@@ -6839,6 +6783,8 @@ function PokedayAppInner({
 								memberRecoveryOutput:
 									floorResult.memberRecoveryOutput,
 								selfRecoveryTotal: floorResult.selfRecoveryTotal,
+								fillerRecoveryOutput:
+									floorResult.fillerRecoveryOutput,
 								remainder: floorResult.remainder,
 								crewFeasible: floorResult.crewFeasible,
 								crewHours: floorResult.crewHours,
@@ -6873,8 +6819,13 @@ function PokedayAppInner({
 						totalCrewHours: chanceResult.totalCrewHours,
 						totalActivations: chanceResult.totalActivations,
 						carryoverBonus: chanceResult.carryoverBonus,
-						incrementalGain: chanceResult.incrementalGain,
-						gainPerWorkDay: chanceResult.gainPerWorkDay,
+						incrementalGain: tables[0]!.chanceCrewGain,
+						fillerChanceGain: tables[0]!.fillerChanceGain,
+						gainPerWorkDay:
+							chanceResult.totalCrewHours > 0
+								? tables[0]!.chanceCrewGain /
+									(chanceResult.totalCrewHours / 24)
+								: null,
 						totalReferenceEnergy: chanceResult.totalReferenceEnergy,
 						members: chanceResult.members.map((member) => ({
 							name: boxItemLabel(member.item),

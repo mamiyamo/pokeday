@@ -402,6 +402,59 @@ describe("3食1日自動編成（calculateDayPlanResult / searchDayPlanAuto）",
 		);
 	});
 
+	test("すきま隊のチャンス・鍋・回復が効き、評価と表示が一致する", () => {
+		const { team, context, detailMaps } = makeFixture();
+		const smallRecipe = {
+			...recipe,
+			ingredients: [{ name: "honey" as const, count: 20 }],
+		};
+		const composition: DayPlanComposition = {
+			recipes: [smallRecipe, smallRecipe, smallRecipe],
+			mains: [team, team, team],
+			pot: [makeItem("Magnezone")],
+			chance: [makeItem("Dedenne")],
+			chanceTarget: 1,
+			vigor: [makeItem("Gardevoir")],
+			filler: [makeItem("Dedenne"), makeItem("Minun")],
+		};
+		const direct = calculateDayPlanResult({
+			composition: {
+				recipes: composition.recipes,
+				teamRecipes: composition.recipes,
+				mains: composition.mains,
+				pot: composition.pot,
+				chance: composition.chance,
+				chanceTarget: composition.chanceTarget,
+				vigor: composition.vigor,
+				filler: composition.filler,
+			},
+			parameter,
+			helpParameter,
+			potCapacity: 10,
+			isGoodCampTicketSet: false,
+			detailMaps,
+		});
+		expect(direct.table.fillerChanceGain).toBeGreaterThan(0);
+		expect(direct.potResult.fillerCredit).toBeGreaterThan(0);
+		expect(direct.vigor.fillerRecoveryOutput).toBeGreaterThan(0);
+		const evaluated = createDayPlanEvaluator({
+			...context,
+			potCapacity: 10,
+		}).evaluate(composition);
+		expect(evaluated.table.totalEnergy).toBeCloseTo(
+			direct.table.totalEnergy,
+			6,
+		);
+		expect(evaluated.table.totalDays).toBeCloseTo(
+			direct.table.totalDays!,
+			9,
+		);
+		expect(evaluated.table.fillerChanceGain).toBeCloseTo(
+			direct.table.fillerChanceGain,
+			9,
+		);
+	});
+
 	test("稼働上限が3食合計に効く", () => {
 		const { composition, context } = makeFixture();
 		const noCap = createDayPlanEvaluator(context).evaluate(composition);
