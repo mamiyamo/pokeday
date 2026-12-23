@@ -15,12 +15,10 @@ import {
 import {
 	calculateBoxRecipeResult,
 	calculateCombinedTables,
-	calculateFillerCrewResult,
 	calculateNightChanceSources,
 	calculateNightCrewResult,
 	calculateSupportCrews,
 	calculateVigorMaintenanceResult,
-	fillerHelpingBonusExpectedCount,
 	prepareAutoCrewCandidates,
 	selectRecipeCrews,
 	selectRecipeTeam,
@@ -435,34 +433,7 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 		const { potResult, chanceResult, vigorResult } = support;
 		// 連隊内に所持者がいるので反復が回っていること。
 		expect(support.iterations).toBeGreaterThan(1);
-		const usedDays =
-			(vigorResult.maintain95.main.totalDays ?? 0) +
-			potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
-			chanceResult.totalCrewHours / 24 +
-			vigorResult.maintain95.crew.reduce((sum, m) => sum + m.hours, 0) / 24;
-		const fillerResult = calculateFillerCrewResult({
-			remainingDays: Math.max(0, 5 - usedDays),
-			crew: composition.filler.map((item, slotIndex) => ({
-				item,
-				slotIndex,
-				modeSelection: "auto" as const,
-			})),
-			helpParameter,
-			dishParameter: parameter,
-			helpingBonusExpectedCount: fillerHelpingBonusExpectedCount({
-				fillerItems: composition.filler,
-				pool: [
-					...composition.main.map((item, index) => ({
-						item,
-						hours:
-							(vigorResult.maintain95.main.workDaysByPokemon[
-								index
-							] ?? 0) * 24,
-					})),
-					...support.supportMembers,
-				],
-			}),
-		});
+		const fillerResult = support.fillerResults!.maintain95;
 		const tables = calculateCombinedTables({
 			team: composition.main,
 			finalEnergy,
@@ -607,36 +578,7 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 		expect(vigorResult.maintain95.crewHours).not.toBeNull();
 		expect(vigorResult.maintain95.crewHours!).toBeGreaterThan(0);
 		expect(vigorResult.maintain95.crewHours!).toBeLessThan(24);
-		const usedDays =
-			(vigorResult.maintain95.main.totalDays ?? 0) +
-			potResult.members.reduce((sum, m) => sum + m.hours, 0) / 24 +
-			chanceResult.totalCrewHours / 24 +
-			vigorResult.maintain95.crew.reduce((sum, m) => sum + m.hours, 0) /
-				24 +
-			nightResult.totalDays;
-		const fillerResult = calculateFillerCrewResult({
-			remainingDays: Math.max(0, 5 - usedDays),
-			crew: composition.filler.map((item, slotIndex) => ({
-				item,
-				slotIndex,
-				modeSelection: "auto" as const,
-			})),
-			helpParameter,
-			dishParameter: parameter,
-			helpingBonusExpectedCount: fillerHelpingBonusExpectedCount({
-				fillerItems: composition.filler,
-				pool: [
-					...composition.main.map((item, index) => ({
-						item,
-						hours:
-							(vigorResult.maintain95.main.workDaysByPokemon[
-								index
-							] ?? 0) * 24,
-					})),
-					...support.supportMembers,
-				],
-			}),
-		});
+		const fillerResult = support.fillerResults!.maintain95;
 		const tables = calculateCombinedTables({
 			team: composition.main,
 			finalEnergy,
@@ -673,6 +615,97 @@ describe("自動編成（480回試行・2400回試行）（searchHeavyAuto）", 
 			9,
 		);
 		expect(evaluated.table.totalDays).toBeCloseTo(tables[0]!.totalDays!, 9);
+	});
+
+	test("すきま隊のチャンス持ちでも評価と表示が一致する", () => {
+		const items = NAMES.map((name) => makeItem(name));
+		const byName = new Map(items.map((item) => [item.iv.pokemonName, item]));
+		const pick = (names: string[]) => names.map((name) => byName.get(name)!);
+		const context = { ...makeContext(items), potCapacity: 115 };
+		// 余り時間のある編成を軽い自動編成から取り、すきま隊だけ
+		// デデンネ（チャンス）とマイナス（鍋＋回復）に差し替える。
+		const initial = lightInitial(context, 3);
+		const composition: HeavyComposition = {
+			...initial,
+			pot: pick(["Magnezone"]),
+			chance: pick(["Dedenne"]),
+			chanceTarget: 1,
+			vigor: [],
+			filler: pick(["Dedenne", "Minun"]),
+		};
+		const evaluated = createHeavyEvaluator(context).evaluate(composition);
+		const finalEnergy = getRecipeFinalEnergy(recipe, parameter);
+		const mainResult = calculateBoxRecipeResult({
+			items,
+			recipe,
+			parameter,
+			helpParameter,
+			mealCount: 3,
+			detailMaps: context.detailMaps,
+			team: composition.main,
+		});
+		const support = calculateSupportCrews({
+			pot: {
+				recipe,
+				mealCount: 3,
+				baseCapacity: 115,
+				isGoodCampTicketSet: false,
+				crew: composition.pot,
+				helpParameter,
+				mainTeamCredit: mainResult.potExpansionCredit,
+			},
+			chance: {
+				finalEnergy,
+				crew: composition.chance,
+				targetActivations: composition.chanceTarget,
+				helpParameter,
+				mainTeamChance: mainResult.mainTeamChanceSources,
+			},
+			vigor: {
+				team: composition.main,
+				recipe,
+				mealCount: 3,
+				finalEnergy,
+				helpParameter,
+				crew: composition.vigor,
+			},
+			fillerFace: {
+				crew: composition.filler.map((item, slotIndex) => ({
+					item,
+					slotIndex,
+					modeSelection: "auto" as const,
+				})),
+				dishParameter: parameter,
+			},
+			mainWorkHours: composition.main.map((item, index) => ({
+				item,
+				hours: mainResult.hoursByPokemon[index] ?? 0,
+			})),
+		});
+		const tables = calculateCombinedTables({
+			team: composition.main,
+			finalEnergy,
+			mealCount: 3,
+			recipeIngredients: recipe.ingredients,
+			greatSuccessExpectedEnergy: finalEnergy * 3 * 1.1,
+			helpParameter,
+			dishParameter: parameter,
+			vigor: support.vigorResult,
+			pot: support.potResult,
+			chance: support.chanceResult,
+			fillers: support.fillerResults!,
+		});
+		// すきま隊の効果が実際に効いていること。
+		expect(tables[0]!.fillerChanceGain).toBeGreaterThan(0);
+		expect(evaluated.table.totalEnergy).toBeCloseTo(
+			tables[0]!.totalEnergy,
+			9,
+		);
+		expect(evaluated.table.totalDays).toBeCloseTo(tables[0]!.totalDays!, 9);
+		expect(evaluated.table.fillerChanceGain).toBeCloseTo(
+			tables[0]!.fillerChanceGain,
+			9,
+		);
 	});
 
 	test("対象外メンバーは編成から落として表示と合計表を一致させる", () => {
