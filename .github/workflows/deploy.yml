@@ -24,12 +24,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Clone upstream (pinned commit)
-        # リポジトリ側に submodule の gitlink を置かないため、CI では上流を
-        # ピン留めコミットで直接 clone する。ローカル開発では upstream/ は
-        # git submodule のまま。
+        # ピンは .github/upstream-pin.txt に置き、CI では上流をそのコミットで
+        # 直接 clone する。ローカル開発では upstream/ は git submodule のまま。
+        # ピンをワークフローファイル内に置くと、自動ピン更新PRの push が
+        # ワークフローファイル変更として GITHUB_TOKEN に拒否されるため、
+        # ピンだけを別ファイルに分けている。
         run: |
+          pin=$(cat .github/upstream-pin.txt)
           git clone https://github.com/nitoyon/pokesleep-tool.git upstream
-          git -C upstream checkout 59b08da54e29bcda9f877be31dc832a4618bdc1a
+          git -C upstream checkout "$pin"
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
