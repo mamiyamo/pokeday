@@ -400,9 +400,11 @@
 
 - `upstream/` — [nitoyon/pokesleep-tool](https://github.com/nitoyon/pokesleep-tool) の
   git submodule（ローカル開発用）。計算部品（ポケモンごとの食材供給量など）とデータ（ポケモン・イベント・
-  フィールド）をここから参照する。ピン留めコミットは `git ls-files -s upstream` で確認できる。
-  GitHub 上のリポジトリには submodule の gitlink を置かず、CI（`.github/workflows/deploy.yml`）
-  では同じピン留めコミットを直接 clone して使う。
+  フィールド）をここから参照する。ピン留めコミットは `.github/upstream-pin.txt`
+  （CI が読む）と submodule の gitlink（`git ls-files -s upstream`）の両方に置く。
+  CI（`.github/workflows/deploy.yml`）ではピンtxtのコミットで上流を直接 clone して使う。
+  ピンをワークフローファイル内に置くと、毎朝の自動ピン更新PRの push が
+  ワークフローファイル変更として拒否されるため、ピンは別ファイルに分けている。
 - `src/calc/Pokeday.ts` — 食材シミュの計算本体。稼働日数の最小化は線形計画法
   （ガウス・ジョルダン＋組み合わせ列挙）で行う。自分のチームの必要時間は
   `calculateTeamWorkHours`（時間モデル：LP の割り当てを起きている時間→
@@ -434,9 +436,11 @@ npm test   # Pokeday.test.ts が回帰ゲート
 npm run build
 ```
 
-新しいピン留めコミットは `.github/workflows/deploy.yml` の clone ステップにも
-同じ SHA で反映する（CI は submodule ではなく直接 clone する）。
-**上げる場所はこの2か所で、両方の SHA を必ず同じ値にすること。**
+新しいピン留めコミットは `.github/upstream-pin.txt` にも同じ SHA で反映する
+（CI は submodule ではなく、ピンtxtを読んで直接 clone する）。
+**上げる場所は gitlink とピンtxtの2か所で、両方の SHA を必ず同じ値にすること。**
+通常は毎朝の上流確認ワークフロー（`.github/workflows/upstream-check.yml`）が
+変化を検知してピン更新PRを自動で作るので、手作業はそのPRの確認とマージだけ。
 
 ### 新しいポケモンはコード変更なしで入る
 
