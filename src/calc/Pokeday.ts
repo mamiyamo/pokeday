@@ -836,6 +836,22 @@ export function getRecipeFinalEnergy(recipe: PokedayRecipe, parameter: StrengthP
     return roundHalfUp(getRecipeDisplayEnergy(recipe, parameter) * (1 + parameter.fieldBonus / 100) * eventBonus);
 }
 
+/**
+ * pokeday 内部の「おてつだいボーナス人数」（自分を含む合計、上限5）を、
+ * 上流 StrengthParameter.helpBonusCount（自分以外の所持者数、上限4）へ
+ * 変換する。上流の単体計算は所持者本人の分を内部で +1 するため、
+ * 合計人数をそのまま渡すと所持者本人が二重に数えられる。
+ * 本家仕様では5人全員分まで重複し（25%短縮）、上限は
+ * おてぼ＋おてつだいスピードS・Mの合計短縮率35%（上流計算側で適用）。
+ */
+export function toUpstreamHelpBonusCount(
+    boxItem: PokemonBoxItem,
+    totalHelpBonusCount: number,
+): 0|1|2|3|4 {
+    const self = boxItem.iv.hasHelpingBonusInActiveSubSkills ? 1 : 0;
+    return Math.max(0, Math.min(4, Math.floor(totalHelpBonusCount) - self)) as 0|1|2|3|4;
+}
+
 export function createPokedayHelpParameter(): StrengthParameter {
     return createPokedayHelpParameterWith({
         helpBonusCount: 0,
@@ -846,6 +862,7 @@ export function createPokedayHelpParameterWith({
     helpBonusCount,
     baseParameter,
 }: {
+    /** 上流の定義どおり「自分以外の」おてつだいボーナス所持者数（0〜4）。 */
     helpBonusCount: number;
     baseParameter?: Partial<Pick<StrengthParameter,
         'event'|'fieldIndex'|'favoriteType'|'expertEffect'|'fieldBonus'|'isGoodCampTicketSet'|
@@ -1060,7 +1077,7 @@ export function getDailyIngredientDetailMap(
 ): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
     const helpBonusCount = options?.helpBonusCount ?? 0;
     const strength = new PokemonStrength(boxItem.iv, createPokedayHelpParameterWith({
-        helpBonusCount,
+        helpBonusCount: toUpstreamHelpBonusCount(boxItem, helpBonusCount),
         baseParameter: options?.parameter,
     }));
     const result = strength.calculate();
@@ -1073,7 +1090,7 @@ export function getDailyIngredientDetailMapWithStrengthParameter(
     helpBonusCount: number = 0,
     periodHours: number = 24,
 ): Partial<Record<IngredientName, PokedayIngredientDailyDetail>> {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const strength = new PokemonStrength(boxItem.iv, {
         ...parameter,
         period: periodHours,
@@ -1185,7 +1202,7 @@ export function getMemberSkillStats(
     parameter: StrengthParameter,
     helpBonusCount: number = 0,
 ): PokedayMemberSkillStats {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const strength = new PokemonStrength(boxItem.iv, {
         ...parameter,
         period: 24,
@@ -1470,7 +1487,7 @@ export function getMemberScenarioData(
     parameter: StrengthParameter,
     helpBonusCount: number = 0,
 ): PokedayMemberScenarioData {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const strength = new PokemonStrength(boxItem.iv, {
         ...parameter,
         period: 24,
@@ -1522,7 +1539,7 @@ export function getMemberAwakeEnergySplit(
     parameter: StrengthParameter,
     helpBonusCount: number = 0,
 ): { berry: number; skill: number } {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const { awakeHours } = getAwakeAsleepWindow(parameter);
     const strength = new PokemonStrength(boxItem.iv, {
         ...parameter,
@@ -1553,7 +1570,7 @@ export function getMemberAwakeSkillCount(
     parameter: StrengthParameter,
     helpBonusCount: number = 0,
 ): number {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const { awakeHours } = getAwakeAsleepWindow(parameter);
     const strength = new PokemonStrength(boxItem.iv, {
         ...parameter,
@@ -1585,7 +1602,7 @@ export function getMemberAwakeData(
     parameter: StrengthParameter,
     helpBonusCount: number = 0,
 ): PokedayMemberAwakeData {
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const { awakeHours } = getAwakeAsleepWindow(parameter);
     const strength = new PokemonStrength(boxItem.iv, {
         ...parameter,
@@ -1647,7 +1664,7 @@ export function getSneakySnackingEnergy(
     if (hours <= 0) {
         return { berryEnergy: 0, skillEnergy: 0 };
     }
-    const helpBonus = Math.max(0, Math.min(4, Math.floor(helpBonusCount))) as 0|1|2|3|4;
+    const helpBonus = toUpstreamHelpBonusCount(boxItem, helpBonusCount);
     const fullParameter: StrengthParameter = {
         ...parameter,
         isEnergyAlwaysFull: true,
