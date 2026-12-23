@@ -606,8 +606,8 @@ describe("calculateBoxRecipeResult", () => {
 			"honey",
 			"oil",
 		]);
-		expect(result.shortfall[0]?.count).toBeCloseTo(0.6907999686542325, 6);
-		expect(result.shortfall[1]?.count).toBeCloseTo(7.864097262005416, 6);
+		expect(result.shortfall[0]?.count).toBeCloseTo(6.652130207204891, 6);
+		expect(result.shortfall[1]?.count).toBeCloseTo(7.698876989116371, 6);
 		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
 		expect(hoursSum(result)).toBeLessThan(hoursSum(plain));
 	});
@@ -664,7 +664,7 @@ describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間�
 		// 24時間では集め切れず、上限なしで解き直される
 		// （フシギバナが突出して長く働く編成）。
 		expect(result.exceedsDayLimit).toBe(true);
-		expect(result.hoursByPokemon[0]).toBeCloseTo(2258.7686115752963, 6);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(2384.255756662815, 6);
 		expect(result.hoursByPokemon[0]).toBeGreaterThan(
 			result.hoursByPokemon[1] ?? 0,
 		);
@@ -673,7 +673,7 @@ describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間�
 		);
 		// 上限ありの解（24時間時点の不足）は従来方式の値と
 		// 一致する（重なりが効かずフル人数のまま計算される）。
-		expect(shortfallSum(result)).toBeCloseTo(79.73759036872198, 6);
+		expect(shortfallSum(result)).toBeCloseTo(85.48702307720584, 6);
 		// 参考エナジーは上限なしの稼働時間で按分されるため、
 		// 従来（全員24時間前提の 24254.96…）より大きくなる。
 		expect(result.totalEnergy).toBeCloseTo(774181.0057515219, 4);
@@ -2028,7 +2028,7 @@ describe("countTeamHelpingBonus", () => {
 		expect(countTeamHelpingBonus(team)).toBe(0);
 	});
 
-	test("別のサブスキルは数えず、上限は4", () => {
+	test("別のサブスキルは数えず、上限は5", () => {
 		expect(
 			countTeamHelpingBonus([
 				withSubSkill("Venusaur", 60, "lv10", "Helping Speed M"),
@@ -2037,7 +2037,54 @@ describe("countTeamHelpingBonus", () => {
 		const five = ["Venusaur", "Bewear", "Toxicroak", "Absol", "Pikachu"].map(
 			(name) => withSubSkill(name, 60, "lv10", "Helping Bonus"),
 		);
-		expect(countTeamHelpingBonus(five)).toBe(4);
+		expect(countTeamHelpingBonus(five)).toBe(5);
+	});
+});
+
+describe("おてつだいボーナス人数の上流変換", () => {
+	const withBonus = (pokemonName: string) =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+		);
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+
+	test("所持者本人は二重に数えず、合計人数でレートが決まる", () => {
+		// 同種・同レベルでサブスキルだけ違う2匹は、同じ合計人数
+		// では同じおてつだい回数になる（上流は本人の分を内部で
+		// +1 するため、pokeday 側で合計から本人分を引いて渡す）。
+		const holder = withBonus("Venusaur");
+		const plain = makeItem("Venusaur");
+		for (const total of [1, 2, 3, 4]) {
+			expect(
+				getMemberSkillStats(holder, helpParameter, total).helpCount,
+			).toBeCloseTo(
+				getMemberSkillStats(plain, helpParameter, total).helpCount,
+				9,
+			);
+		}
+	});
+
+	test("5人全員おてぼでは25%短縮（レート1/0.75）が効く", () => {
+		const holder = withBonus("Venusaur");
+		const at = (total: number) =>
+			getMemberSkillStats(holder, helpParameter, total).helpCount;
+		// 人数4→5でも増える。合計1人（本人だけ）との比は
+		// 間隔比 0.95/0.75 に近い（元気帯域等の非線形で
+		// 完全な比例にはならない）。
+		expect(at(5)).toBeGreaterThan(at(4));
+		expect(at(5) / at(1)).toBeCloseTo(0.95 / 0.75, 1);
+		expect(at(4) / at(1)).toBeCloseTo(0.95 / 0.8, 1);
 	});
 });
 
@@ -6634,7 +6681,9 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			}),
 		);
 		const fieldParameter = createPokedayHelpParameterWith({
-			helpBonusCount: 1,
+			// 上流の定義は「自分以外」の人数。ジュカイン本人が
+			// 所持者なので、合計1人分は上流へは0で渡る。
+			helpBonusCount: 0,
 			baseParameter: { fieldIndex: 4, fieldBonus: 86 },
 		});
 		expect(fieldParameter.fieldBonus).toBe(86);
@@ -6642,7 +6691,7 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 		const upstream = new PokemonStrength(sceptile.iv, {
 			...fieldParameter,
 			period: 24,
-			helpBonusCount: 1,
+			helpBonusCount: 0,
 		}).calculate();
 		// 参考エナジー（getMemberSkillStats）は上流の値と一致する。
 		const stats = getMemberSkillStats(sceptile, fieldParameter, 1);
@@ -6655,7 +6704,7 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			),
 			6,
 		);
-		// 目安：きのみ ≈127,960（フィールドボーナスなしでは約34,000）。
+		// 目安：きのみ ≈120,689（フィールドボーナスなしでは約34,000）。
 		expect(stats.berryStrength).toBeGreaterThan(120_000);
 		expect(stats.berryStrength).toBeLessThan(135_000);
 		// フィールドボーナスは個数・回数には効かない（上流は
@@ -7019,7 +7068,7 @@ describe("要員枠のおてつだいボーナス（連隊・すきま隊の期�
 		);
 	});
 
-	test("すきま隊：期待所持者数の計算（仮想枠・上限4）", () => {
+	test("すきま隊：期待所持者数の計算（仮想枠・上限5）", () => {
 		const holder = withBonus("Venusaur");
 		const plain = makeItem("Pikachu");
 		// 本人1枠＋仮想4枠。母集団の半分が所持者なら k=2。
@@ -7039,13 +7088,13 @@ describe("要員枠のおてつだいボーナス（連隊・すきま隊の期�
 				pool: [{ item: plain, hours: 24 }],
 			}),
 		).toBeCloseTo(1, 9);
-		// 上限4で頭打ち。
+		// 上限5で頭打ち（2人＋仮想3枠全て所持者）。
 		expect(
 			fillerHelpingBonusExpectedCount({
 				fillerItems: [holder, withBonus("Bewear")],
 				pool: [{ item: holder, hours: 24 }],
 			}),
-		).toBe(4);
+		).toBe(5);
 		// 母集団が空ならすきま隊内の人数だけ。
 		expect(
 			fillerHelpingBonusExpectedCount({
