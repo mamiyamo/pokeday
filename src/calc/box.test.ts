@@ -606,8 +606,8 @@ describe("calculateBoxRecipeResult", () => {
 			"honey",
 			"oil",
 		]);
-		expect(result.shortfall[0]?.count).toBeCloseTo(0.6907999686542325, 6);
-		expect(result.shortfall[1]?.count).toBeCloseTo(7.864097262005416, 6);
+		expect(result.shortfall[0]?.count).toBeCloseTo(6.652130207204891, 6);
+		expect(result.shortfall[1]?.count).toBeCloseTo(7.698876989116371, 6);
 		expect(shortfallSum(result)).toBeLessThan(shortfallSum(plain));
 		expect(hoursSum(result)).toBeLessThan(hoursSum(plain));
 	});
@@ -664,7 +664,7 @@ describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間�
 		// 24時間では集め切れず、上限なしで解き直される
 		// （フシギバナが突出して長く働く編成）。
 		expect(result.exceedsDayLimit).toBe(true);
-		expect(result.hoursByPokemon[0]).toBeCloseTo(2258.7686115752963, 6);
+		expect(result.hoursByPokemon[0]).toBeCloseTo(2384.255756662815, 6);
 		expect(result.hoursByPokemon[0]).toBeGreaterThan(
 			result.hoursByPokemon[1] ?? 0,
 		);
@@ -673,7 +673,7 @@ describe("calculateBoxRecipeResult（おてつだいボーナスの在籍時間�
 		);
 		// 上限ありの解（24時間時点の不足）は従来方式の値と
 		// 一致する（重なりが効かずフル人数のまま計算される）。
-		expect(shortfallSum(result)).toBeCloseTo(79.73759036872198, 6);
+		expect(shortfallSum(result)).toBeCloseTo(85.48702307720584, 6);
 		// 参考エナジーは上限なしの稼働時間で按分されるため、
 		// 従来（全員24時間前提の 24254.96…）より大きくなる。
 		expect(result.totalEnergy).toBeCloseTo(774181.0057515219, 4);
@@ -2028,7 +2028,7 @@ describe("countTeamHelpingBonus", () => {
 		expect(countTeamHelpingBonus(team)).toBe(0);
 	});
 
-	test("別のサブスキルは数えず、上限は4", () => {
+	test("別のサブスキルは数えず、上限は5", () => {
 		expect(
 			countTeamHelpingBonus([
 				withSubSkill("Venusaur", 60, "lv10", "Helping Speed M"),
@@ -2037,7 +2037,54 @@ describe("countTeamHelpingBonus", () => {
 		const five = ["Venusaur", "Bewear", "Toxicroak", "Absol", "Pikachu"].map(
 			(name) => withSubSkill(name, 60, "lv10", "Helping Bonus"),
 		);
-		expect(countTeamHelpingBonus(five)).toBe(4);
+		expect(countTeamHelpingBonus(five)).toBe(5);
+	});
+});
+
+describe("おてつだいボーナス人数の上流変換", () => {
+	const withBonus = (pokemonName: string) =>
+		new PokemonBoxItem(
+			new PokemonIv({
+				pokemonName,
+				level: 60,
+				skillLevel: 1,
+				ingredient: "AAA",
+				subSkills: new SubSkillList({
+					lv10: new SubSkill("Helping Bonus"),
+				}),
+			}),
+		);
+	const helpParameter = createPokedayHelpParameterWith({
+		helpBonusCount: 0,
+		baseParameter: { event: "none" },
+	});
+
+	test("所持者本人は二重に数えず、合計人数でレートが決まる", () => {
+		// 同種・同レベルでサブスキルだけ違う2匹は、同じ合計人数
+		// では同じおてつだい回数になる（上流は本人の分を内部で
+		// +1 するため、pokeday 側で合計から本人分を引いて渡す）。
+		const holder = withBonus("Venusaur");
+		const plain = makeItem("Venusaur");
+		for (const total of [1, 2, 3, 4]) {
+			expect(
+				getMemberSkillStats(holder, helpParameter, total).helpCount,
+			).toBeCloseTo(
+				getMemberSkillStats(plain, helpParameter, total).helpCount,
+				9,
+			);
+		}
+	});
+
+	test("5人全員おてぼでは25%短縮（レート1/0.75）が効く", () => {
+		const holder = withBonus("Venusaur");
+		const at = (total: number) =>
+			getMemberSkillStats(holder, helpParameter, total).helpCount;
+		// 人数4→5でも増える。合計1人（本人だけ）との比は
+		// 間隔比 0.95/0.75 に近い（元気帯域等の非線形で
+		// 完全な比例にはならない）。
+		expect(at(5)).toBeGreaterThan(at(4));
+		expect(at(5) / at(1)).toBeCloseTo(0.95 / 0.75, 1);
+		expect(at(4) / at(1)).toBeCloseTo(0.95 / 0.8, 1);
 	});
 });
 
@@ -6634,7 +6681,9 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			}),
 		);
 		const fieldParameter = createPokedayHelpParameterWith({
-			helpBonusCount: 1,
+			// 上流の定義は「自分以外」の人数。ジュカイン本人が
+			// 所持者なので、合計1人分は上流へは0で渡る。
+			helpBonusCount: 0,
 			baseParameter: { fieldIndex: 4, fieldBonus: 86 },
 		});
 		expect(fieldParameter.fieldBonus).toBe(86);
@@ -6642,7 +6691,7 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 		const upstream = new PokemonStrength(sceptile.iv, {
 			...fieldParameter,
 			period: 24,
-			helpBonusCount: 1,
+			helpBonusCount: 0,
 		}).calculate();
 		// 参考エナジー（getMemberSkillStats）は上流の値と一致する。
 		const stats = getMemberSkillStats(sceptile, fieldParameter, 1);
@@ -6655,7 +6704,7 @@ describe("すきま隊（calculateFillerCrewResult）", () => {
 			),
 			6,
 		);
-		// 目安：きのみ ≈127,960（フィールドボーナスなしでは約34,000）。
+		// 目安：きのみ ≈120,689（フィールドボーナスなしでは約34,000）。
 		expect(stats.berryStrength).toBeGreaterThan(120_000);
 		expect(stats.berryStrength).toBeLessThan(135_000);
 		// フィールドボーナスは個数・回数には効かない（上流は
@@ -7019,7 +7068,7 @@ describe("要員枠のおてつだいボーナス（連隊・すきま隊の期�
 		);
 	});
 
-	test("すきま隊：期待所持者数の計算（仮想枠・上限4）", () => {
+	test("すきま隊：期待所持者数の計算（仮想枠・上限5）", () => {
 		const holder = withBonus("Venusaur");
 		const plain = makeItem("Pikachu");
 		// 本人1枠＋仮想4枠。母集団の半分が所持者なら k=2。
@@ -7039,13 +7088,13 @@ describe("要員枠のおてつだいボーナス（連隊・すきま隊の期�
 				pool: [{ item: plain, hours: 24 }],
 			}),
 		).toBeCloseTo(1, 9);
-		// 上限4で頭打ち。
+		// 上限5で頭打ち（2人＋仮想3枠全て所持者）。
 		expect(
 			fillerHelpingBonusExpectedCount({
 				fillerItems: [holder, withBonus("Bewear")],
 				pool: [{ item: holder, hours: 24 }],
 			}),
-		).toBe(4);
+		).toBe(5);
 		// 母集団が空ならすきま隊内の人数だけ。
 		expect(
 			fillerHelpingBonusExpectedCount({
@@ -7342,12 +7391,10 @@ describe("合計表（calculateCombinedTables）", () => {
 			(main.totalDays ?? 1);
 		expect(mainRows[1]?.cookingEnergy).toBeGreaterThan(daysRatioCooking);
 		// 配分の総量は日数比率だった頃と一致する（変わるのは
-		// 行ごとの配分だけ）。総エナジー・総合効率は、あまり
-		// 食材を全行で数えるようになった分だけ従来値
-		// （総エナジー 57413.36590089072・総合効率
-		// 39056.50527456309）から増えている：差分は本隊の
-		// あまり食材（必要数を超えて集まった分。倍率なし＝
-		// dishParameter 未指定）の合計と一致する。
+		// 行ごとの配分だけ）。本隊のあまり食材はエナジーに
+		// 数えないため（2026-12-27監査）、他隊のいないこの
+		// 編成ではあまり食材エナジーは0で、総エナジー・
+		// 総合効率はあまり計上前の値に戻る。
 		const cookingSum = mainRows.reduce(
 			(sum, row) => sum + row.cookingEnergy,
 			0,
@@ -7357,13 +7404,9 @@ describe("合計表（calculateCombinedTables）", () => {
 			(sum, row) => sum + row.ingredientEnergy,
 			0,
 		);
-		expect(surplusSum).toBeGreaterThan(0);
-		expect(table.totalEnergy).toBeCloseTo(
-			57413.36590089072 + surplusSum,
-			3,
-		);
-		expect(table.totalEnergy).toBeCloseTo(57967.36406202675, 3);
-		expect(table.combinedEfficiency).toBeCloseTo(39433.37278203267, 3);
+		expect(surplusSum).toBe(0);
+		expect(table.totalEnergy).toBeCloseTo(57413.36590089072, 3);
+		expect(table.combinedEfficiency).toBeCloseTo(39056.50527456309, 3);
 	});
 
 	test("料理按分：スキル（メンバ依存）の付与分は発生源の届けた分として数える", () => {
@@ -7835,7 +7878,7 @@ describe("合計表（calculateCombinedTables）", () => {
 		expect(blastoiseInfo.strengthBonus).toBe(2.4);
 	});
 
-	test("あまり食材は全行が対象で、本隊は充当量と二重計上にならない", () => {
+	test("あまり食材は本隊行では数えず、他隊は従来どおり数える", () => {
 		const items = makeBox();
 		const pot = calculatePotCrewResult({
 			recipe: recipeByName("いあいぎりすき焼きカレー"),
@@ -7878,27 +7921,23 @@ describe("合計表（calculateCombinedTables）", () => {
 		const table = build(parameter);
 		const main = vigor.maintain95.main;
 		const mainRows = table.rows.filter((row) => row.role === "main");
-		// 本隊：あまり食材（倍率1）＋料理按分の重み（充当量 ×
-		// 食材エナジー）＝ 集めた量（全食材）× 食材エナジー。
-		// この編成には付与分がないため、「集めた量」は
-		// ingredientTotalsByPokemon そのもの。料理側と二重に
-		// 数えていないことの確認になる。
-		mainRows.forEach((row, index) => {
-			const gatheredBase = (
-				main.ingredientTotalsByPokemon[index] ?? []
-			).reduce(
-				(sum, entry) => sum + entry.count * ingredientStrength[entry.name],
-				0,
-			);
-			expect(
-				row.ingredientEnergy +
-					(main.deliveredIngredientEnergyByPokemon[index] ?? 0),
-			).toBeCloseTo(gatheredBase, 4);
+		// 本隊：あまり食材はエナジーに数えない（2026-12-27
+		// 監査。単一レシピ版・手動編成も3食版と同じ会計）。
+		// 充当量は料理按分の重みとして残り、あまりの個数
+		// 内訳も表示用に残る。
+		mainRows.forEach((row) => {
+			expect(row.ingredientEnergy).toBe(0);
 		});
-		// 本隊のうち少なくとも1匹は必要数を超えて集めている。
+		// 本隊のうち少なくとも1匹は必要数を超えて集めている
+		// （個数の内訳では見える）。
 		expect(
-			mainRows.some((row) => row.ingredientEnergy > 0),
+			mainRows.some((row) =>
+				row.surplusIngredients.some((entry) => entry.count > 0),
+			),
 		).toBe(true);
+		expect(main.deliveredIngredientEnergyByPokemon.some((v) => v > 0)).toBe(
+			true,
+		);
 		// 他隊（鍋・チャンス・回復）の行：集めた食材は料理に
 		// 使われないため全量があまり食材になる（集めた食材 ×
 		// 食材エナジー × 料理倍率1）。
@@ -7918,7 +7957,8 @@ describe("合計表（calculateCombinedTables）", () => {
 			expect(row.ingredientEnergy).toBeGreaterThan(0);
 		});
 		// 料理倍率が掛かる：フィールドボーナス100%の
-		// dishParameter では、あまり食材だけが2倍になる。
+		// dishParameter では、他隊のあまり食材だけが2倍に
+		// なる（本隊は0のまま）。
 		const doubled = build({ ...parameter, fieldBonus: 100 });
 		doubled.rows.forEach((row, index) => {
 			expect(row.ingredientEnergy).toBeCloseTo(
@@ -8683,13 +8723,13 @@ describe("合計表（calculateCombinedTables）", () => {
 		// ため、代表値の総エナジー・合計日数・合算効率は不変。
 		expect(vigor.maintain95.faceCount).toBe(8);
 		expect(vigor.maintain95.requiredRecovery).toBe(425);
-		// 代表値（会計変更後。変更前は総エナジー 234,481・
-		// 合計日数 8.12・合算効率 28,867 で、鍋隊のオイルあまりが
-		// 隙間エナジーとして数えられていた）。
-		expect(tables[0]?.totalEnergy).toBeCloseTo(222081.8000441534, 6);
+		// 代表値（本隊あまりを数えない会計。従来は本隊あまり
+		// 1,662ぶん多く総エナジー 222,082・合算効率 30,188
+		// だった。合計日数は不変）。
+		expect(tables[0]?.totalEnergy).toBeCloseTo(220419.8055607453, 6);
 		expect(tables[0]?.totalDays).toBeCloseTo(7.356515103381254, 9);
 		expect(tables[0]?.combinedEfficiency).toBeCloseTo(
-			30188.451586550622,
+			29962.530146840098,
 			6,
 		);
 	});
