@@ -170,7 +170,10 @@ import {
 } from "../calc/heavyAuto";
 import {
 	DAY_PLAN_VARIANTS,
+	loadDayPlanAutoOptions,
+	saveDayPlanAutoOptions,
 	searchDayPlanAuto,
+	type DayPlanAutoOptions,
 	type DayPlanComposition,
 	type DayPlanSearchProgress,
 	type DayPlanSearchResult,
@@ -4248,16 +4251,16 @@ const DAY_PLAN_MEAL_LABELS = ["朝", "昼", "夕"] as const;
  */
 function DayPlanSection({
 	dayPlanByCategory,
-	heavyAutoOptions,
-	onHeavyAutoOptionsChange,
+	dayPlanOptions,
+	onDayPlanOptionsChange,
 	hasCheckedBoxItems,
 	onRunDayPlan,
 	onCancelDayPlan,
 	onClearDayPlan,
 }: {
 	dayPlanByCategory: Partial<Record<PokedayRecipeCategory, DayPlanUiStates>>;
-	heavyAutoOptions: HeavyAutoOptions;
-	onHeavyAutoOptionsChange: (options: HeavyAutoOptions) => void;
+	dayPlanOptions: DayPlanAutoOptions;
+	onDayPlanOptionsChange: (options: DayPlanAutoOptions) => void;
 	hasCheckedBoxItems: boolean;
 	onRunDayPlan: (
 		category: PokedayRecipeCategory,
@@ -4292,7 +4295,9 @@ function DayPlanSection({
 				場合分けした期待値で計算します。食事までの時間制約はない総量モデルで、
 				連隊と本隊の日中稼働が日中枠（起きている時間×5枠）を超えた分は
 				夜間レートで計算します。食材の備蓄オプションは対象外です
-				（集める／持ち越しスイッチ通り）。結果は保存済み編成へ書き込みません。
+				（集める／持ち越しスイッチ通り）。1匹の稼働上限は
+				単一レシピ版とは別に保存し、既定は1日です。
+				結果は保存済み編成へ書き込みません。
 			</Typography>
 			<Tabs
 				value={category}
@@ -4322,13 +4327,12 @@ function DayPlanSection({
 					<Select
 						label="1匹の稼働上限"
 						value={
-							heavyAutoOptions.workDaysCap === null
+							dayPlanOptions.workDaysCap === null
 								? "none"
-								: String(heavyAutoOptions.workDaysCap)
+								: String(dayPlanOptions.workDaysCap)
 						}
 						onChange={(event) =>
-							onHeavyAutoOptionsChange({
-								...heavyAutoOptions,
+							onDayPlanOptionsChange({
 								workDaysCap:
 									event.target.value === "none"
 										? null
@@ -5828,6 +5832,18 @@ function PokedayAppInner({
 		},
 		[],
 	);
+	// 3食1日自動編成の稼働上限は単一レシピ版と分けて保存し、
+	// 既定は1日（保存が無ければ1日で始まる。単一版の保存済み
+	// オプションはそのまま残す）。
+	const [dayPlanOptions, setDayPlanOptions] =
+		React.useState<DayPlanAutoOptions>(() => loadDayPlanAutoOptions());
+	const handleDayPlanOptionsChange = React.useCallback(
+		(options: DayPlanAutoOptions) => {
+			setDayPlanOptions(options);
+			saveDayPlanAutoOptions(options);
+		},
+		[],
+	);
 	const heavyCancelRef = React.useRef<
 		Record<string, { cancelled: boolean }>
 	>({});
@@ -6129,7 +6145,7 @@ function PokedayAppInner({
 			const token = { cancelled: false };
 			dayPlanCancelRef.current[tokenKey] = token;
 			setDayPlanState(category, variant, { status: "running" });
-			const workDaysCapSnapshot = heavyAutoOptions.workDaysCap;
+			const workDaysCapSnapshot = dayPlanOptions.workDaysCap;
 			const items = checkedBoxItems.slice();
 			const ingredientEnabledSnapshot = ingredientEnabled;
 			const teamRecipeOf = (recipe: PokedayRecipe): PokedayRecipe => ({
@@ -6301,7 +6317,7 @@ function PokedayAppInner({
 			potCapacity,
 			helpSettings.isGoodCampTicketSet,
 			nightCrewItems,
-			heavyAutoOptions.workDaysCap,
+			dayPlanOptions.workDaysCap,
 			chanceTeams,
 			setDayPlanState,
 		],
@@ -7806,8 +7822,8 @@ function PokedayAppInner({
 
 			<DayPlanSection
 				dayPlanByCategory={dayPlanByCategory}
-				heavyAutoOptions={heavyAutoOptions}
-				onHeavyAutoOptionsChange={handleHeavyAutoOptionsChange}
+				dayPlanOptions={dayPlanOptions}
+				onDayPlanOptionsChange={handleDayPlanOptionsChange}
 				hasCheckedBoxItems={checkedBoxItems.length > 0}
 				onRunDayPlan={handleRunDayPlan}
 				onCancelDayPlan={handleCancelDayPlan}

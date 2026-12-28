@@ -20,9 +20,13 @@ import {
 } from "./box";
 import { createHeavyEvaluator } from "./heavyAuto";
 import {
+	DEFAULT_DAY_PLAN_AUTO_OPTIONS,
 	createDayPlanEvaluator,
 	dayPlanCompositionKey,
+	loadDayPlanAutoOptions,
+	normalizeDayPlanAutoOptions,
 	normalizeDayPlanComposition,
+	saveDayPlanAutoOptions,
 	searchDayPlanAuto,
 	type DayPlanAutoContext,
 	type DayPlanComposition,
@@ -455,10 +459,19 @@ describe("3食1日自動編成（calculateDayPlanResult / searchDayPlanAuto）",
 		);
 	});
 
-	test("稼働上限が3食合計に効く", () => {
+	test("稼働上限が3食合計に効く（既定は1日）", () => {
 		const { composition, context } = makeFixture();
-		const noCap = createDayPlanEvaluator(context).evaluate(composition);
+		const noCap = createDayPlanEvaluator({
+			...context,
+			options: { workDaysCap: null },
+		}).evaluate(composition);
 		expect(noCap.workCapExcessHours).toBe(0);
+		// オプション省略時は既定の1日が効く（単一版の上限なし
+		// 既定とは別。明示した null のときだけ上限なし）。
+		const byDefault = createDayPlanEvaluator(context).evaluate(
+			composition,
+		);
+		expect(byDefault.workCapExcessHours).toBeGreaterThan(0);
 		const cap1 = createDayPlanEvaluator({
 			...context,
 			options: { workDaysCap: 1 },
@@ -719,4 +732,167 @@ describe("3食1日自動編成（calculateDayPlanResult / searchDayPlanAuto）",
 			dayPlanCompositionKey(first.best.composition),
 		);
 	}, 60000);
+
+	test("3食版オプション：既定1日・保存は単一版と別キー", () => {
+		const store = new Map<string, string>();
+		const original = globalThis.localStorage;
+		globalThis.localStorage = {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				store.set(key, value);
+			},
+			removeItem: (key: string) => {
+				store.delete(key);
+			},
+			clear: () => store.clear(),
+			key: () => null,
+			length: 0,
+		} as Storage;
+		try {
+			// 保存が無ければ既定の1日。単一版の保存済み値
+			// （上限なし）があっても3食版は1日で始まる。
+			store.set(
+				"PokedayHeavyAutoOptions",
+				JSON.stringify({ workDaysCap: null, stockpileCount: null }),
+			);
+			expect(loadDayPlanAutoOptions()).toEqual(
+				DEFAULT_DAY_PLAN_AUTO_OPTIONS,
+			);
+			expect(DEFAULT_DAY_PLAN_AUTO_OPTIONS.workDaysCap).toBe(1);
+			saveDayPlanAutoOptions({ workDaysCap: null });
+			expect(loadDayPlanAutoOptions()).toEqual({ workDaysCap: null });
+			// 単一版の保存値は書き換えていない。
+			expect(store.get("PokedayHeavyAutoOptions")).toBe(
+				JSON.stringify({ workDaysCap: null, stockpileCount: null }),
+			);
+			saveDayPlanAutoOptions({ workDaysCap: 1.5 });
+			expect(loadDayPlanAutoOptions()).toEqual({ workDaysCap: 1.5 });
+			// 壊れた値・未指定は既定の1日に寄せる。
+			expect(normalizeDayPlanAutoOptions(undefined)).toEqual({
+				workDaysCap: 1,
+			});
+			expect(
+				normalizeDayPlanAutoOptions({ workDaysCap: 3 as never }),
+			).toEqual({ workDaysCap: 1 });
+			store.set("PokedayDayPlanAutoOptions", "not json");
+			expect(loadDayPlanAutoOptions()).toEqual(
+				DEFAULT_DAY_PLAN_AUTO_OPTIONS,
+			);
+		} finally {
+			globalThis.localStorage = original;
+		}
+	});
+
+	test("食材ゲットS系のあまり稼ぎ退化解が通常編成を上回らない", () => {
+		// 2026-12-27監査の退化解の縮小再現：朝の本隊を
+		// 「レシピ食材をほぼ集められない4匹＋ストリンダー
+		// （ハイ）（食材ゲットS（プラス））」にして長時間
+		// 働かせ、あまり食材を大量に出す形。本隊の最終あまりは
+		// エナジーに数えず、既定の稼働上限1日でも縛るため、
+		// 通常編成を上回らない。
+		const { composition, context, team } = makeFixture();
+		const salad = pokedayRecipeGroups.find(
+			(group) => group.category === "salad",
+		)!;
+		const byName = (name: string) =>
+			salad.recipes.find((entry) => entry.name === name)!;
+		const recipes: DayPlanComposition["recipes"] = [
+			byName("りんごさんヨーグルト"),
+			byName("ごろごろねっとうサラダ"),
+			byName("じならしワカモレチップス"),
+		];
+		const weakMorning = [
+			"Typhlosion",
+			"Sceptile",
+			"Gengar",
+			"Luxio",
+			"Toxtricity (Amped)",
+		].map(makeItem);
+		const degenerate: DayPlanComposition = {
+			recipes,
+			mains: [weakMorning, team, team],
+			pot: [],
+			chance: [],
+			chanceTarget: 3,
+			vigor: [],
+			filler: composition.filler,
+		};
+		// 通常編成はフィクスチャの編成（最大級×3食＋連隊・
+		// すきま隊つき）。退化解はこれを上回らない。
+		const normal: DayPlanComposition = composition;
+		// 上限なしでも本隊あまりエナジーは0で、通常編成を
+		// 上回らない（案Bの効果を単独で見る）。
+		const evaluator = createDayPlanEvaluator({
+			...context,
+			options: { workDaysCap: null },
+		});
+		const degenerateEval = evaluator.evaluate(degenerate);
+		const normalEval = evaluator.evaluate(normal);
+		const mainRows = degenerateEval.table.rows.filter(
+			(row) => row.role === "main",
+		);
+		for (const row of mainRows) {
+			expect(row.ingredientEnergy).toBe(0);
+		}
+		// あまり自体は大量に出ていて、個数の内訳は残る。
+		const surplusCount = mainRows.reduce(
+			(sum, row) =>
+				sum +
+				row.surplusIngredients.reduce(
+					(inner, entry) => inner + entry.count,
+					0,
+				),
+			0,
+		);
+		expect(surplusCount).toBeGreaterThan(100);
+		expect(degenerateEval.efficiency).not.toBeNull();
+		expect(normalEval.efficiency).not.toBeNull();
+		expect(degenerateEval.efficiency!).toBeLessThan(
+			normalEval.efficiency!,
+		);
+		// 在庫相殺は維持される：朝のあまりで昼の本隊日数は
+		// 在庫なしの単独計算より小さい。
+		const lunchStandalone = calculateVigorMaintenanceResult({
+			team,
+			recipe: recipes[1],
+			mealCount: 1,
+			finalEnergy: getRecipeFinalEnergy(recipes[1], parameter),
+			helpParameter,
+			crew: [],
+			maintain95Only: true,
+		});
+		expect(degenerateEval.result.mainDaysByMeal[1]!).toBeLessThan(
+			lunchStandalone.maintain95.main.totalDays!,
+		);
+		// 既定（上限1日）では退化解は本隊LPが解けず
+		// （1匹1日では食材が集まらない）実行可能にならない。
+		const byDefault = createDayPlanEvaluator(context).evaluate(
+			degenerate,
+		);
+		expect(byDefault.feasible).toBe(false);
+		expect(byDefault.efficiency).toBeNull();
+	});
+
+	test("探索（既定）で退化解が最適にならず上限も超えない", async () => {
+		const { composition, context } = makeFixture();
+		const result = await searchDayPlanAuto({
+			context,
+			initials: [composition],
+			budget: 480,
+			yieldControl: () => Promise.resolve(),
+		});
+		expect(result.best.efficiency).not.toBeNull();
+		// 初期解は上限1日を超えているため、罰則込みで選ばれる
+		// 最良解の効率は初期解を下回ってよい。代わりに上限超過
+		// が初期解より減っていることを見る。
+		expect(result.best.workCapExcessHours).toBeLessThan(
+			result.initialBest.workCapExcessHours,
+		);
+		expect(result.best.workCapExcessHours).toBeLessThanOrEqual(1e-9);
+		for (const row of result.best.table.rows) {
+			if (row.role === "main") {
+				expect(row.ingredientEnergy).toBe(0);
+			}
+		}
+	}, 120000);
 });

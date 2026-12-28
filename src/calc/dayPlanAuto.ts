@@ -39,10 +39,90 @@ import {
 	HEAVY_AUTO_DEFAULT_BUDGET,
 	HEAVY_AUTO_EFFICIENCY_FLOOR_DAYS,
 	calculateWorkCapExcessHours,
-	type HeavyAutoOptions,
 } from "./heavyAuto";
 import type { PokemonBoxItem, StrengthParameter } from "./upstream";
 import type { PokedayRecipe } from "../data/pokedayRecipes";
+
+/**
+ * 3食1日自動編成のオプション。稼働上限の既定は1日で、
+ * 単一レシピ版（上限なし既定）とは別に保存する。3食版は
+ * すきま隊が分母を5人日に固定するため、上限なしだと
+ * 1匹を何日も働かせる分布の不可能な編成が最適になりやすい
+ * （2026-12-27監査）。上限なしも選択できる。
+ */
+export type DayPlanAutoOptions = {
+	/** 1匹の稼働上限（日）。null は上限なし。 */
+	workDaysCap: number | null;
+};
+
+/** 3食版オプションの既定値（稼働上限1日）。 */
+export const DEFAULT_DAY_PLAN_AUTO_OPTIONS: DayPlanAutoOptions = {
+	workDaysCap: 1,
+};
+
+/**
+ * 3食版オプションの保存キー。単一レシピ版の
+ * PokedayHeavyAutoOptions とは別キーで、既存の保存値は
+ * 単一版の設定としてそのまま残す（3食版はこのキーが無い
+ * 間は既定の1日で始まる）。
+ */
+export const DAY_PLAN_AUTO_OPTIONS_STORAGE_KEY =
+	"PokedayDayPlanAutoOptions";
+
+/**
+ * オプションを正規化する。未指定・壊れた値は既定（1日）に
+ * 寄せ、明示された null（上限なし）はそのまま尊重する。
+ */
+export function normalizeDayPlanAutoOptions(
+	options: Partial<DayPlanAutoOptions> | undefined,
+): DayPlanAutoOptions {
+	const cap = options?.workDaysCap;
+	if (cap === null) {
+		return { workDaysCap: null };
+	}
+	return {
+		workDaysCap: cap === 1 || cap === 1.5 || cap === 2 ? cap : 1,
+	};
+}
+
+/** 保存済み3食版オプションを読み込む。無い・壊れている場合は既定。 */
+export function loadDayPlanAutoOptions(): DayPlanAutoOptions {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return { ...DEFAULT_DAY_PLAN_AUTO_OPTIONS };
+		}
+		const raw = globalThis.localStorage.getItem(
+			DAY_PLAN_AUTO_OPTIONS_STORAGE_KEY,
+		);
+		if (raw === null) {
+			return { ...DEFAULT_DAY_PLAN_AUTO_OPTIONS };
+		}
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null) {
+			return { ...DEFAULT_DAY_PLAN_AUTO_OPTIONS };
+		}
+		return normalizeDayPlanAutoOptions(
+			parsed as Partial<DayPlanAutoOptions>,
+		);
+	} catch {
+		return { ...DEFAULT_DAY_PLAN_AUTO_OPTIONS };
+	}
+}
+
+/** 3食版オプションを保存する（保存できない環境では諦める）。 */
+export function saveDayPlanAutoOptions(options: DayPlanAutoOptions): void {
+	try {
+		if (typeof globalThis.localStorage === "undefined") {
+			return;
+		}
+		globalThis.localStorage.setItem(
+			DAY_PLAN_AUTO_OPTIONS_STORAGE_KEY,
+			JSON.stringify(normalizeDayPlanAutoOptions(options)),
+		);
+	} catch {
+		// 保存できない環境では諦める。
+	}
+}
 
 /** 探索の変数：食ごとのレシピと本隊、1日共通の各隊。 */
 export type DayPlanComposition = {
@@ -71,8 +151,11 @@ export type DayPlanAutoContext = {
 	isGoodCampTicketSet: boolean;
 	/** 夜間編成（固定。評価に含める）。 */
 	nightCrew?: readonly PokemonBoxItem[];
-	/** 稼働上限（日）。null は上限なし。備蓄は3食版では使わない。 */
-	options?: Pick<HeavyAutoOptions, "workDaysCap">;
+	/**
+	 * 稼働上限（日）。省略時は既定の1日、null は上限なし。
+	 * 備蓄は3食版では使わない。
+	 */
+	options?: DayPlanAutoOptions;
 	detailMaps?: BoxDetailMaps;
 	awakeDetailMaps?: BoxDetailMaps;
 	vigorDataCache?: Map<string, PokedayMemberScenarioData>;
@@ -222,7 +305,10 @@ export function createDayPlanEvaluator(context: DayPlanAutoContext): {
 				}),
 			]),
 		);
-	const workDaysCap = context.options?.workDaysCap ?? null;
+	// 省略時は既定の1日（明示された null のときだけ上限なし）。
+	const workDaysCap = normalizeDayPlanAutoOptions(
+		context.options,
+	).workDaysCap;
 	const window = getAwakeAsleepWindow(context.helpParameter);
 	const cache = new Map<string, DayPlanEvaluation>();
 	let evaluations = 0;
