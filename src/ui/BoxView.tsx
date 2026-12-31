@@ -939,7 +939,8 @@ const BoxView = React.memo(function BoxView({
 		}
 	};
 
-	// エクスポート：取り込みと同じ PstPokeBox 形式で出力する。
+	// エクスポート：改行区切り（1行1匹）で出力する。上流ツールの
+	// インポートにも pokeday の取り込みにもそのまま貼れる形式。
 	// ホーム画面アプリ等、保存場所が別の環境へ移すための手段。
 	const handleExportCopy = async () => {
 		const text = exportBoxEntriesText(entries);
@@ -967,9 +968,9 @@ const BoxView = React.memo(function BoxView({
 			.replace(/[\\/:*?"<>|\s]+/g, "-")
 			.replace(/^-+|-+$/g, "");
 		const fileName = safeProfileName
-			? `pokeday-box-${safeProfileName}.json`
-			: "pokeday-box.json";
-		const blob = new Blob([text], { type: "application/json" });
+			? `pokeday-box-${safeProfileName}.txt`
+			: "pokeday-box.txt";
+		const blob = new Blob([text], { type: "text/plain" });
 		const url = URL.createObjectURL(blob);
 		const anchor = document.createElement("a");
 		anchor.href = url;
@@ -1100,8 +1101,9 @@ const BoxView = React.memo(function BoxView({
 				<Chip label="ステップ 2" size="small" variant="outlined" />
 			</Box>
 			<Typography variant="body2" color="text.secondary" gutterBottom>
-				既存ツール（PstPokeBox）の JSON
-				を貼り付けて取り込むか、下のフォームから手入力で追加できます。
+				既存ツールのボックスデータ（PstPokeBox の JSON 配列、または
+				改行区切り）を貼り付けて取り込むか、下のフォームから
+				手入力で追加できます。
 				「候補」にチェックしたポケモンだけが計算に使われます。
 				一覧の「編集」からレベル・スキルレベル・性格・食材タイプ・
 				サブスキルを変えられます。編集は変更した瞬間に保存されます
@@ -1123,7 +1125,7 @@ const BoxView = React.memo(function BoxView({
 				</AccordionSummary>
 				<AccordionDetails>
 					<TextField
-						label="ボックスJSONを貼り付け（PstPokeBox の内容）"
+						label="ボックスデータを貼り付け（JSON配列／改行区切り）"
 						multiline
 						minRows={3}
 						fullWidth
@@ -1174,8 +1176,9 @@ const BoxView = React.memo(function BoxView({
 						color="text.secondary"
 						gutterBottom
 					>
-						現在のボックスを取り込みと同じ形式（PstPokeBox
-						のJSON）で出力します。ホーム画面に追加したアプリなど、
+						現在のボックスを改行区切り（1行1匹）で出力します。
+						既存ツールのインポートにもそのまま貼れます。
+						ホーム画面に追加したアプリなど、
 						保存場所が別の環境へ移すときに、移行先の取り込みへ
 						貼り付けてください。候補チェックは引き継がれず、
 						取り込み後は全員候補になります。
@@ -1211,7 +1214,7 @@ const BoxView = React.memo(function BoxView({
 					)}
 					{exportFallbackText !== "" && (
 						<TextField
-							label="エクスポートしたボックスJSON"
+							label="エクスポートしたボックスデータ"
 							multiline
 							minRows={3}
 							fullWidth

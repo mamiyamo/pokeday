@@ -53,7 +53,7 @@ describe("BoxView", () => {
 		});
 		render(<BoxView entries={entries} onChange={onChange} />);
 		fireEvent.change(
-			screen.getByLabelText(/ボックスJSONを貼り付け/),
+			screen.getByLabelText(/ボックスデータを貼り付け/),
 			{ target: { value: JSON.stringify([serialized("Venusaur")]) } },
 		);
 		fireEvent.click(screen.getByRole("button", { name: "取り込む" }));
@@ -67,7 +67,7 @@ describe("BoxView", () => {
 	test("壊れたJSONはエラーを出して落とさない", () => {
 		const onChange = vi.fn();
 		render(<BoxView entries={[]} onChange={onChange} />);
-		fireEvent.change(screen.getByLabelText(/ボックスJSONを貼り付け/), {
+		fireEvent.change(screen.getByLabelText(/ボックスデータを貼り付け/), {
 			target: { value: "this is not json" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "取り込む" }));
@@ -799,7 +799,7 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 		expect(mint.disabled).toBe(true);
 	});
 
-	test("エクスポートでクリップボードに PstPokeBox 形式をコピーできる", async () => {
+	test("エクスポートでクリップボードに改行区切り形式をコピーできる", async () => {
 		const writeText = vi.fn(async (_text: string) => undefined);
 		Object.defineProperty(navigator, "clipboard", {
 			value: { writeText },
@@ -844,7 +844,7 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 			);
 			await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
 			const copied = writeText.mock.calls[0]?.[0] as string;
-			expect(JSON.parse(copied)).toEqual(
+			expect(copied.split("\n")).toEqual(
 				entries.map((entry) => entry.item.serialize()),
 			);
 			expect(
@@ -886,11 +886,9 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 				screen.getByRole("button", { name: "クリップボードにコピー" }),
 			);
 			const field = (await screen.findByLabelText(
-				/エクスポートしたボックスJSON/,
+				/エクスポートしたボックスデータ/,
 			)) as HTMLTextAreaElement;
-			expect(JSON.parse(field.value)).toEqual([
-				entries[0]?.item.serialize(),
-			]);
+			expect(field.value).toBe(entries[0]?.item.serialize());
 		} finally {
 			Object.defineProperty(navigator, "clipboard", {
 				value: undefined,
@@ -940,9 +938,9 @@ describe("BoxView の1日供給・お気に入り・ミント", () => {
 			fireEvent.click(screen.getByRole("button", { name: "ファイルに保存" }));
 			expect(createObjectURL).toHaveBeenCalledTimes(1);
 			expect(clicked?.href).toBe("blob:mock");
-			expect(clicked?.download).toBe("pokeday-box-実ボックス.json");
+			expect(clicked?.download).toBe("pokeday-box-実ボックス.txt");
 			expect(
-				screen.getByText(/pokeday-box-実ボックス\.json として保存しました/),
+				screen.getByText(/pokeday-box-実ボックス\.txt として保存しました/),
 			).toBeTruthy();
 		} finally {
 			clickSpy.mockRestore();
