@@ -3,6 +3,7 @@ import {
 	berryJuiceRate,
 	calculateBerryBurstStrength,
 	createStrengthParameter,
+	deserializeBoxItem,
 	Energy,
 	getEventBonus,
 	getSkillValue,
@@ -235,7 +236,7 @@ describe("parseBoxImportText", () => {
 });
 
 describe("exportBoxEntriesText", () => {
-	test("PstPokeBox 形式（文字列の JSON 配列）で出力し、取り込みで往復できる", () => {
+	test("改行区切り（1行1匹）で出力し、取り込みで往復できる", () => {
 		const entries: BoxEntry[] = [
 			{ item: makeItem("Venusaur"), enabled: true },
 			{
@@ -255,12 +256,19 @@ describe("exportBoxEntriesText", () => {
 			{ item: makeItem("Absol", 70), enabled: true },
 		];
 		const text = exportBoxEntriesText(entries);
-		// 上流 PstPokeBox と同じ「シリアライズ文字列の JSON 配列」。
-		const parsed: unknown = JSON.parse(text);
-		expect(Array.isArray(parsed)).toBe(true);
-		expect(
-			(parsed as unknown[]).every((value) => typeof value === "string"),
-		).toBe(true);
+		// 上流インポートと同じ「改行区切り・1行1匹」。
+		const lines = text.split("\n");
+		expect(lines).toEqual(
+			entries.map((entry) => entry.item.serialize()),
+		);
+		// 上流の deserializeBoxItem で各行がそのまま読める。
+		for (const [index, line] of lines.entries()) {
+			const item = deserializeBoxItem(line);
+			expect(item).not.toBeNull();
+			expect(item?.serialize()).toBe(
+				entries[index]?.item.serialize(),
+			);
+		}
 		// 空のボックスへ取り込み直すと項目が一致する。
 		const result = parseBoxImportText(text);
 		expect(result.error).toBeUndefined();
@@ -273,8 +281,8 @@ describe("exportBoxEntriesText", () => {
 		expect(result.entries.every((entry) => entry.enabled)).toBe(true);
 	});
 
-	test("空のボックスは空配列になる", () => {
-		expect(exportBoxEntriesText([])).toBe("[]");
+	test("空のボックスは空文字列になる", () => {
+		expect(exportBoxEntriesText([])).toBe("");
 	});
 });
 

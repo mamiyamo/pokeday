@@ -227,15 +227,14 @@ export function parseBoxImportText(text: string): BoxImportResult {
 
 /**
  * ボックスをエクスポート形式のテキストに変換する。
- * 形式は取り込み（parseBoxImportText）が受け付ける PstPokeBox 形式
- * （シリアライズ文字列の JSON 配列）で、上流 nitoyon ツールの
- * localStorage `PstPokeBox` の内容そのもの。pokeday の取り込みで
- * 往復でき、上流ツール側でも読める。
+ * 形式はシリアライズ文字列の改行区切り（1行1匹）で、上流 nitoyon
+ * ツールのインポート（改行区切りで deserializeBoxItem する形式）にも
+ * pokeday の取り込み（parseBoxImportText）にもそのまま貼れる。
  * 注意：候補フラグ（enabled）はこの形式に無いため引き継がれない
  * （取り込み後は全員候補になる）。
  */
 export function exportBoxEntriesText(entries: BoxEntry[]): string {
-	return JSON.stringify(entries.map((entry) => entry.item.serialize()));
+	return entries.map((entry) => entry.item.serialize()).join("\n");
 }
 
 /** ボックスを保存形式（{s: シリアライズ文字列, enabled} の配列）に変換する。 */
